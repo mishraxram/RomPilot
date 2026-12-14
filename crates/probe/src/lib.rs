@@ -1,11 +1,36 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod pairing;
+pub mod qr;
+pub mod report;
+
+pub use pairing::{
+    discover_devices, discover_mdns_services, pair_and_connect_with_code, pair_from_qr_mdns,
+    parse_adb_devices, parse_mdns_services, DeviceConnectionState, DiscoveredDevice, MdnsService,
+    MdnsServiceType, PairingOutcome, PairingQrPayload,
+};
+pub use qr::render_qr_svg;
+pub use report::{ScoutEvidenceItem, ScoutReport};
+
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use thiserror::Error;
 use transport::{CommandSpec, Transport, TransportError};
 
 const SENSITIVE_KEY_TOKENS: &[&str] = &["serial", "imei", "meid", "iccid", "account", "mac"];
+
+const EXTRA_READ_ONLY_PROPS: &[&str] = &[
+    "ro.product.manufacturer",
+    "ro.product.brand",
+    "ro.product.cpu.abi",
+    "ro.boot.verifiedbootstate",
+    "ro.boot.dynamic_partitions",
+    "ro.treble.enabled",
+    "ro.oem_unlock_supported",
+    "sys.oem_unlock_allowed",
+    "ro.build.fingerprint",
+    "ro.boot.serialno",
+];
 
 /// Physical or logical transport mode used during a device probe.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -74,40 +99,55 @@ pub fn scan_read_only(
     transport: &dyn Transport,
     mode: TransportMode,
 ) -> Result<ProbeReport, ProbeError> {
+    scan_read_only_for(transport, None, mode)
+}
+
+/// Performs a strictly read-only device scan targeting an optional ADB device serial/endpoint.
+pub fn scan_read_only_for(
+    transport: &dyn Transport,
+    target: Option<&str>,
+    mode: TransportMode,
+) -> Result<ProbeReport, ProbeError> {
     let mut properties = BTreeMap::new();
     let mut warnings = Vec::new();
 
-    let codename = query_prop(transport, "ro.product.device", &mut properties)?
+    let codename = query_prop_for(transport, target, "ro.product.device", &mut properties)?
         .ok_or(ProbeError::MissingRequiredField("codename"))?;
-    let model = query_prop(transport, "ro.product.model", &mut properties)?
+    let model = query_prop_for(transport, target, "ro.product.model", &mut properties)?
         .ok_or(ProbeError::MissingRequiredField("model"))?;
 
-    let sku = query_prop(transport, "ro.boot.hardware.sku", &mut properties)?;
-    let android_version = query_prop(transport, "ro.build.version.release", &mut properties)?;
-    let security_patch = query_prop(
+    let sku = query_prop_for(transport, target, "ro.boot.hardware.sku", &mut properties)?;
+    let android_version = query_prop_for(
         transport,
+        target,
+        "ro.build.version.release",
+        &mut properties,
+    )?;
+    let security_patch = query_prop_for(
+        transport,
+        target,
         "ro.build.version.security_patch",
         &mut properties,
     )?;
 
-    let bootloader_unlocked =
-        match query_prop(transport, "ro.boot.flash.locked", &mut properties)?.as_deref() {
-            Some("0") => Some(true),
-            Some("1") => Some(false),
-            Some(other) => {
-                return Err(ProbeError::UnparsableOutput(format!(
-                    "unexpected ro.boot.flash.locked value: {other}"
-                )));
-            }
-            None => {
-                warnings.push(
-                    "ro.boot.flash.locked unavailable; bootloader lock state unknown".to_string(),
-                );
-                None
-            }
-        };
+    let flash_locked = query_prop_for(transport, target, "ro.boot.flash.locked", &mut properties)?;
+    let bootloader_unlocked = match flash_locked.as_deref() {
+        Some("0") => Some(true),
+        Some("1") => Some(false),
+        Some(other) => {
+            return Err(ProbeError::UnparsableOutput(format!(
+                "unexpected ro.boot.flash.locked value: {other}"
+            )));
+        }
+        None => {
+            warnings.push(
+                "ro.boot.flash.locked unavailable; bootloader lock state unknown".to_string(),
+            );
+            None
+        }
+    };
 
-    let ab_prop = query_prop(transport, "ro.build.ab_update", &mut properties)?;
+    let ab_prop = query_prop_for(transport, target, "ro.build.ab_update", &mut properties)?;
     let ab_slots = match ab_prop.as_deref() {
         Some("true") => Some(true),
         Some("false") => Some(false),
@@ -119,13 +159,32 @@ pub fn scan_read_only(
         None => None,
     };
 
-    let _serial = query_prop(transport, "ro.serialno", &mut properties)?;
+    let _serial = query_prop_for(transport, target, "ro.serialno", &mut properties)?;
 
-    let battery_output = transport.execute(&CommandSpec::adb_dumpsys_battery())?;
+    for &extra_key in EXTRA_READ_ONLY_PROPS {
+        let _ = query_prop_for(transport, target, extra_key, &mut properties)?;
+    }
+
+    let battery_spec = CommandSpec::adb_dumpsys_battery_for(target)?;
+    let battery_output = transport.execute(&battery_spec)?;
     let battery_percent = Some(parse_battery_level(&battery_output.stdout)?);
 
     warnings.push("Anti-rollback index requires fastboot verification".to_string());
-    let redacted = redact_sensitive_fields(&mut properties);
+
+    let raw_secrets = collect_raw_secrets(&properties);
+    let mut redacted = redact_sensitive_fields(&mut properties);
+    if !raw_secrets.is_empty() {
+        for value in properties.values_mut() {
+            if scrub_secrets_in_text(value, &raw_secrets) {
+                redacted = true;
+            }
+        }
+        for warning in &mut warnings {
+            if scrub_secrets_in_text(warning, &raw_secrets) {
+                redacted = true;
+            }
+        }
+    }
 
     let profile = DeviceProfile {
         codename,
@@ -148,12 +207,40 @@ pub fn scan_read_only(
     })
 }
 
-fn query_prop(
+pub(crate) fn scrub_secrets_in_text(text: &mut String, secrets: &[String]) -> bool {
+    let mut changed = false;
+    for secret in secrets {
+        if !secret.is_empty() && text.contains(secret.as_str()) {
+            *text = text.replace(secret.as_str(), "[REDACTED]");
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn collect_raw_secrets(properties: &BTreeMap<String, String>) -> Vec<String> {
+    let mut secrets = Vec::new();
+    for (key, value) in properties {
+        let lower = key.to_ascii_lowercase();
+        if SENSITIVE_KEY_TOKENS
+            .iter()
+            .any(|token| lower.contains(token))
+            && !value.is_empty()
+            && value != "[REDACTED]"
+        {
+            secrets.push(value.clone());
+        }
+    }
+    secrets
+}
+
+fn query_prop_for(
     transport: &dyn Transport,
+    target: Option<&str>,
     key: &str,
     properties: &mut BTreeMap<String, String>,
 ) -> Result<Option<String>, ProbeError> {
-    let spec = CommandSpec::adb_getprop(key)?;
+    let spec = CommandSpec::adb_getprop_for(target, key)?;
     let output = transport.execute(&spec)?;
     let trimmed = output.stdout.trim();
     if trimmed.chars().any(|c| c == '\u{FFFD}' || c.is_control()) {
@@ -222,6 +309,10 @@ mod tests {
             responses.insert("ro.boot.flash.locked".to_string(), "1\n".to_string());
             responses.insert("ro.build.ab_update".to_string(), "true\n".to_string());
             responses.insert("ro.serialno".to_string(), "FAKESERIAL999\n".to_string());
+            responses.insert(
+                "ro.build.fingerprint".to_string(),
+                "sim/FAKESERIAL999/release-keys\n".to_string(),
+            );
             Self {
                 responses,
                 battery: "Current Battery Service state:\n  level: 85\n".to_string(),
@@ -232,20 +323,19 @@ mod tests {
     impl Transport for StubTransport {
         fn execute(&self, spec: &CommandSpec) -> Result<CommandOutput, TransportError> {
             assert!(spec.read_only);
-            match (spec.program, spec.args.as_slice()) {
-                (TransportProgram::Adb, [shell, getprop, key])
-                    if shell == "shell" && getprop == "getprop" =>
-                {
-                    let stdout = self.responses.get(key).cloned().unwrap_or_default();
+            let args: Vec<&str> = spec.args.iter().map(String::as_str).collect();
+            match (spec.program, args.as_slice()) {
+                (TransportProgram::Adb, ["shell", "getprop", key])
+                | (TransportProgram::Adb, ["-s", _, "shell", "getprop", key]) => {
+                    let stdout = self.responses.get(*key).cloned().unwrap_or_default();
                     Ok(CommandOutput {
                         status_code: 0,
                         stdout,
                         stderr: String::new(),
                     })
                 }
-                (TransportProgram::Adb, [shell, dumpsys, battery])
-                    if shell == "shell" && dumpsys == "dumpsys" && battery == "battery" =>
-                {
+                (TransportProgram::Adb, ["shell", "dumpsys", "battery"])
+                | (TransportProgram::Adb, ["-s", _, "shell", "dumpsys", "battery"]) => {
                     Ok(CommandOutput {
                         status_code: 0,
                         stdout: self.battery.clone(),
@@ -312,10 +402,14 @@ mod tests {
     }
 
     #[test]
-    fn scan_read_only_parses_profile_and_redacts_serial() {
+    fn scan_read_only_parses_profile_and_scrubs_raw_serial_across_props() {
         let transport = StubTransport::healthy_fixture();
-        let report = super::scan_read_only(&transport, TransportMode::WirelessAdb)
-            .expect("healthy stub probe should succeed");
+        let report = super::scan_read_only_for(
+            &transport,
+            Some("192.168.1.42:41234"),
+            TransportMode::WirelessAdb,
+        )
+        .expect("healthy stub probe should succeed");
         assert!(report.redacted);
         assert_eq!(report.profile.codename, "sim-fixture");
         assert_eq!(report.profile.model, "Sim Fixture 1");
@@ -330,6 +424,14 @@ mod tests {
                 .get("ro.serialno")
                 .map(String::as_str),
             Some("[REDACTED]")
+        );
+        assert_eq!(
+            report
+                .profile
+                .properties
+                .get("ro.build.fingerprint")
+                .map(String::as_str),
+            Some("sim/[REDACTED]/release-keys")
         );
     }
 

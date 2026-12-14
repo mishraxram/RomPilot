@@ -1,14 +1,21 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import App, { type SimScanResponse } from './App';
+import App, {
+  type PairingOutcome,
+  type PairingQrResponse,
+  type ScoutDiscoveryResponse,
+  type ScoutScanResultDto,
+} from './App';
 
 const mockInvoke = vi.fn();
+const originalCreateObjectUrl = URL.createObjectURL;
+const originalRevokeObjectUrl = URL.revokeObjectURL;
 
 vi.mock('@tauri-apps/api/core', () => ({
   invoke: (...args: unknown[]) => mockInvoke(...args),
 }));
 
-describe('App', () => {
+describe('App (v0.1 Scout)', () => {
   beforeEach(() => {
     mockInvoke.mockReset();
     Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
@@ -16,86 +23,285 @@ describe('App', () => {
 
   afterEach(() => {
     Reflect.deleteProperty(window, '__TAURI_INTERNALS__');
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: originalCreateObjectUrl,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: originalRevokeObjectUrl,
+      configurable: true,
+      writable: true,
+    });
+    vi.restoreAllMocks();
   });
 
-  it('renders honest v0.0 Bedrock heading, badge, and hardware/safety notices', () => {
+  it('renders honest v0.1 Scout heading, badge, and safety/privacy notices', () => {
     render(<App />);
 
     expect(screen.getByRole('heading', { name: 'RomPilot' })).toBeInTheDocument();
-    expect(screen.getByText('v0.0 Bedrock — Simulator Only')).toBeInTheDocument();
+    expect(screen.getByText('v0.1 Scout — Read-Only Discovery')).toBeInTheDocument();
     expect(
       screen.getByText(/Wi-Fi for read-only discovery only; USB for flashing/i),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/Fail-closed verdicts carry evidence/i),
+      screen.getByText(/Zero write commands & redacted serials/i),
     ).toBeInTheDocument();
     expect(
-      screen.getByText(/No real hardware access in v0\.0/i),
+      screen.getByText(/No real phone is scanned unless you explicitly click Pair, Discover, or Scan Device/i),
     ).toBeInTheDocument();
+    expect(mockInvoke).not.toHaveBeenCalled();
   });
 
-  it('shows deterministic offline simulator preview outside Tauri without calling invoke', () => {
+  it('generates a pairing QR safely via data URI in both browser preview and Tauri IPC', async () => {
     render(<App />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Run Simulator Scan' }));
-
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Pairing QR' }));
     expect(mockInvoke).not.toHaveBeenCalled();
     expect(
-      screen.getByText(/Offline Simulator Preview \(outside Tauri\)/i),
+      screen.getByText(/Offline Simulator Preview \(outside Tauri\): preview QR shown/i),
     ).toBeInTheDocument();
-    expect(screen.getByText('UnknownDevice')).toBeInTheDocument();
-    expect(screen.getByText(/No real phone was scanned/i)).toBeInTheDocument();
-  });
+    const previewImg = screen.getByRole('img', { name: /Wireless ADB pairing QR code/i });
+    expect(previewImg).toHaveAttribute('src', expect.stringMatching(/^data:image\/svg\+xml;charset=utf-8,/));
 
-  it('invokes run_sim_scan inside Tauri and displays the simulator verdict', async () => {
     Object.defineProperty(window, '__TAURI_INTERNALS__', {
       value: {},
       configurable: true,
     });
 
-    const tauriResponse: SimScanResponse = {
-      codename: 'sim-phone',
-      model: 'SimPhone v0',
-      verdict_kind: 'UnknownDevice',
-      verdict_reason: 'No signed registry recipe matched simulated device',
-      evidence_count: 2,
-      redacted: true,
-      all_commands_read_only: true,
-      recorded_commands_count: 4,
+    const tauriQr: PairingQrResponse = {
+      qr_uri: 'WIFI:T:ADB;S:rompilot-aabbccddeeff;P:ABCDEF234567;;',
+      qr_svg: '<svg xmlns="http://www.w3.org/2000/svg"><rect width="10" height="10"/></svg>',
+      service_name: 'rompilot-aabbccddeeff',
     };
-    mockInvoke.mockResolvedValueOnce(tauriResponse);
+    mockInvoke.mockResolvedValueOnce(tauriQr);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Generate Pairing QR' }));
+
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'generate_pairing_qr',
+        expect.objectContaining({
+          serviceName: expect.stringMatching(/^rompilot-[0-9a-f]{12}$/),
+          password: expect.stringMatching(/^[A-Z2-9]{12}$/),
+        }),
+      );
+    });
+
+    const tauriImg = await screen.findByRole('img', {
+      name: 'Wireless ADB pairing QR code for rompilot-aabbccddeeff',
+    });
+    expect(tauriImg).toHaveAttribute(
+      'src',
+      `data:image/svg+xml;charset=utf-8,${encodeURIComponent(tauriQr.qr_svg)}`,
+    );
+  });
+
+  it('submits manual pairing code via mocked Tauri invoke', async () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+
+    const pairingOutcome: PairingOutcome = {
+      method: 'pairing_code',
+      paired_endpoint: '192.168.50.10:37123',
+      connected_endpoint: '192.168.50.10:41234',
+      device_redacted: '192.168.50.10:41234',
+    };
+    mockInvoke.mockResolvedValueOnce(pairingOutcome);
 
     render(<App />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Run Simulator Scan' }));
+    fireEvent.change(screen.getByLabelText('Pairing IP:port'), {
+      target: { value: '192.168.50.10:37123' },
+    });
+    fireEvent.change(screen.getByLabelText('6-Digit Pairing Code'), {
+      target: { value: '654321' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Pair with Code' }));
 
     await waitFor(() => {
-      expect(mockInvoke).toHaveBeenCalledWith('run_sim_scan');
+      expect(mockInvoke).toHaveBeenCalledWith('pair_wireless_with_code', {
+        endpoint: '192.168.50.10:37123',
+        pairingCode: '654321',
+        connectEndpoint: null,
+        useSimulator: true,
+      });
     });
 
     expect(
-      await screen.findByText(/Tauri Simulator Result \(crates\/sim\)/i),
+      await screen.findByText(/Tauri Simulator Pairing \(crates\/sim\)/i),
     ).toBeInTheDocument();
-    expect(screen.getByText('UnknownDevice')).toBeInTheDocument();
-    expect(screen.getByText('sim-phone')).toBeInTheDocument();
-    expect(screen.getByText('SimPhone v0')).toBeInTheDocument();
-    expect(screen.getByText('4')).toBeInTheDocument();
+    expect(screen.getByText('pairing_code')).toBeInTheDocument();
+    expect(screen.getByText('192.168.50.10:37123')).toBeInTheDocument();
   });
 
-  it('reports an error honestly if Tauri invoke rejects', async () => {
+  it('discovers and runs simulator Scout scan in browser preview and via Tauri IPC with redacted exports', async () => {
+    const createObjectUrlMock = vi.fn().mockReturnValue('blob:mock-scout-url');
+    const revokeObjectUrlMock = vi.fn();
+    Object.defineProperty(URL, 'createObjectURL', {
+      value: createObjectUrlMock,
+      configurable: true,
+      writable: true,
+    });
+    Object.defineProperty(URL, 'revokeObjectURL', {
+      value: revokeObjectUrlMock,
+      configurable: true,
+      writable: true,
+    });
+    const anchorClickSpy = vi
+      .spyOn(HTMLAnchorElement.prototype, 'click')
+      .mockImplementation(() => {});
+    const writeTextMock = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, 'clipboard', {
+      value: { writeText: writeTextMock },
+      configurable: true,
+    });
+
+    render(<App />);
+
+    // Browser preview scan outside Tauri
+    fireEvent.click(screen.getByRole('button', { name: 'Run Simulator Scout Scan' }));
+    expect(mockInvoke).not.toHaveBeenCalled();
+    expect(
+      screen.getByText(/Offline Simulator Preview \(outside Tauri\): Tauri IPC is unavailable/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText('UnknownDevice')).toBeInTheDocument();
+
+    // Tauri IPC discovery + scan + export
     Object.defineProperty(window, '__TAURI_INTERNALS__', {
       value: {},
       configurable: true,
     });
 
-    mockInvoke.mockRejectedValueOnce(new Error('IPC error'));
+    const discoveryResp: ScoutDiscoveryResponse = {
+      devices: [
+        {
+          target: '192.168.50.10:41234',
+          display_target: '192.168.50.10:41234',
+          state: 'Device',
+          product: 'sim_prod',
+          model: 'RomPilot_Sim_Phone',
+          device: 'sim-device',
+          transport_mode: 'WirelessAdb',
+          is_wireless: true,
+        },
+      ],
+      mdns_services: [
+        {
+          instance_name: 'rompilot-sim-pair',
+          service_type: 'TlsPairing',
+          endpoint: '192.168.50.10:37123',
+        },
+      ],
+      m_dns_error_or_note: 'Simulator mode active.',
+    };
+
+    const scanDto: ScoutScanResultDto = {
+      report: {
+        schema_version: 'rompilot.scout.v1',
+        generated_by: 'RomPilot v0.1 Scout',
+        hardware_verified: false,
+        read_only_verified: true,
+        commands_executed: 18,
+        pairing_method: 'qr_mdns',
+        target_display: '192.168.50.10:41234',
+        profile: {
+          codename: 'sim-device',
+          model: 'RomPilot Sim Phone',
+          sku: 'SIM-01',
+          android_version: '16',
+          security_patch: '2026-10-05',
+          bootloader_unlocked: false,
+          battery_percent: 85,
+          ab_slots: true,
+          anti_rollback_index: null,
+          transport_mode: 'WirelessAdb',
+          properties: {
+            'ro.serialno': '[REDACTED]',
+          },
+        },
+        warnings: ['Anti-rollback index requires fastboot verification'],
+        redacted: true,
+        verdict_kind: 'UnknownDevice',
+        verdict_reason: 'Device registry signature is unverified; failing closed.',
+        evidence: [
+          { source: 'registry', key: 'signature_status', value: 'Unverified' },
+          { source: 'probe', key: 'codename', value: 'sim-device' },
+        ],
+      },
+      json_export: '{\n  "schema_version": "rompilot.scout.v1",\n  "redacted": true\n}\n',
+      markdown_export: '# RomPilot Scout Report\n\n- **Sensitive Fields Redacted:** true\n',
+    };
+
+    mockInvoke.mockResolvedValueOnce(discoveryResp).mockResolvedValueOnce(scanDto);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discover Devices' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('discover_scout_devices', {
+        useSimulator: true,
+      });
+    });
+    expect(await screen.findByText('rompilot-sim-pair')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Scan Selected Device' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_scout_scan', {
+        target: '192.168.50.10:41234',
+        pairingMethod: null,
+        useSimulator: true,
+      });
+    });
+
+    expect(
+      await screen.findByText(/Tauri Simulator Scan \(crates\/sim\)/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText('Commands Executed: 18')).toBeInTheDocument();
+    expect(screen.getByText('Redacted: Yes')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Download JSON' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Download Markdown' }));
+    expect(createObjectUrlMock).toHaveBeenCalledTimes(2);
+    expect(anchorClickSpy).toHaveBeenCalledTimes(2);
+    expect(revokeObjectUrlMock).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Copy Markdown' }));
+    await waitFor(() => {
+      expect(writeTextMock).toHaveBeenCalledWith(scanDto.markdown_export);
+    });
+    expect(await screen.findByText('Copied Markdown report to clipboard.')).toBeInTheDocument();
+  });
+
+  it('reports an error honestly if Tauri Scout IPC rejects', async () => {
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+
+    mockInvoke.mockRejectedValueOnce(new Error('adb daemon unavailable'));
 
     render(<App />);
 
-    fireEvent.click(screen.getByRole('button', { name: 'Run Simulator Scan' }));
+    fireEvent.click(screen.getByRole('button', { name: 'Run Simulator Scout Scan' }));
 
     expect(await screen.findByRole('alert')).toHaveTextContent(
-      'Simulator scan failed: IPC error',
+      'Scout scan failed: adb daemon unavailable',
     );
+  });
+
+  it('clears simulator pairing/discovery state when switching to Live Wireless ADB mode', () => {
+    render(<App />);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Discover Devices' }));
+    expect(screen.getByText('Selected')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Live Wireless ADB (Real Hardware)' }));
+
+    expect(
+      screen.getByText(/Live Wireless ADB selected: real/i),
+    ).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: 'Scan Selected Device' })).toBeDisabled();
+    expect(screen.queryByText('Selected')).not.toBeInTheDocument();
   });
 });
