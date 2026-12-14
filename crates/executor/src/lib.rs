@@ -5,20 +5,38 @@ pub mod lifeline;
 
 use planner::{validate_plan_invariants, FlashPlan, PlanAction, PlanStep, PlannerError};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File};
-use std::io::Write;
+use std::fs::{self, File, OpenOptions};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
+
+const MAX_JOURNAL_FILE_BYTES: u64 = 8 * 1024 * 1024;
+static JOURNAL_TMP_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Lifecycle phase recorded in an [`ExecutionJournal`] for each step.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum StepPhase {
     Pending,
+    DryRunValidated,
     PreLogged,
     Applied,
     PostVerified,
     Failed,
     Recovered,
+}
+
+/// Immutable execution context bound into an [`ExecutionJournal`] to block cross-device or
+/// stale-image resume replays (P0-3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct JournalContext {
+    pub operation_kind: String,
+    pub codename: String,
+    pub model: String,
+    pub sku: Option<String>,
+    pub target_fingerprint: Option<String>,
+    pub stock_version: Option<String>,
+    pub rom_sha256: Option<String>,
 }
 
 /// Append-only journal record for a single plan step transition.
@@ -38,6 +56,12 @@ pub enum ExecutorError {
     DestructiveStepRequiresDryRun(String),
     #[error("explicit plain-language data erasure consent is required before execution (S12)")]
     ConsentRequired,
+    #[error("dry-run validation journal cannot be replayed as an execution resume checkpoint")]
+    DryRunJournalNotResumable,
+    #[error("execution journal context mismatch: {0}")]
+    JournalContextMismatch(String),
+    #[error("refusing unsafe symlink, oversized, or non-regular journal file at '{0}'")]
+    UnsafeJournalFile(String),
     #[error("plan safety invariant failed: {0}")]
     PlanInvariant(#[from] PlannerError),
     #[error("journal persistence error: {0}")]
@@ -46,9 +70,11 @@ pub enum ExecutorError {
     JournalSerialization(#[from] serde_json::Error),
 }
 
-/// Ordered audit trail of step validations and transitions.
+/// Ordered audit trail of step validations and transitions, optionally bound to a [`JournalContext`].
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionJournal {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<JournalContext>,
     pub entries: Vec<JournalEntry>,
 }
 
@@ -62,25 +88,103 @@ impl ExecutionJournal {
             .map(|entry| entry.phase)
     }
 
-    /// Atomically persists the journal to `path` via `<path>.tmp`, `sync_all`, and rename.
+    /// Rejects dry-run phases and ensures any non-empty journal matches `expected` [`JournalContext`].
+    pub fn bind_or_verify_context(&mut self, expected: JournalContext) -> Result<(), String> {
+        if self
+            .entries
+            .iter()
+            .any(|entry| entry.phase == StepPhase::DryRunValidated)
+        {
+            return Err(
+                "Refusing to resume from a dry-run journal (DryRunValidated != PostVerified; P0-3)."
+                    .to_string(),
+            );
+        }
+        if self.entries.is_empty() && self.context.is_none() {
+            self.context = Some(expected);
+            return Ok(());
+        }
+        match &self.context {
+            Some(existing) if existing == &expected => Ok(()),
+            Some(existing) => Err(format!(
+                "Execution journal context mismatch: expected {} / '{}' (rom={:?}), found {} / '{}' (rom={:?}).",
+                expected.operation_kind,
+                expected.codename,
+                expected.rom_sha256,
+                existing.operation_kind,
+                existing.codename,
+                existing.rom_sha256
+            )),
+            None => Err(
+                "Non-empty execution journal lacks immutable context binding; refusing unsafe resume (P0-3)."
+                    .to_string(),
+            ),
+        }
+    }
+
+    /// Atomically persists the journal to `path` via a unique `0600` temp file, `sync_all`,
+    /// rename, and parent-directory sync without following symlinks.
     pub fn save_atomic(&self, path: &Path) -> Result<(), ExecutorError> {
+        match fs::symlink_metadata(path) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                    return Err(ExecutorError::UnsafeJournalFile(path.display().to_string()));
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+            Err(err) => return Err(ExecutorError::JournalIo(err)),
+        }
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent)?;
         }
         let tmp_path = temp_journal_path(path);
         let json = serde_json::to_string_pretty(self)?;
-        {
-            let mut file = File::create(&tmp_path)?;
+        let write_result: Result<(), ExecutorError> = (|| {
+            let mut opts = OpenOptions::new();
+            opts.write(true).create_new(true);
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::OpenOptionsExt;
+                opts.mode(0o600);
+            }
+            let mut file = opts.open(&tmp_path)?;
             file.write_all(json.as_bytes())?;
             file.sync_all()?;
+            Ok(())
+        })();
+        if let Err(err) = write_result {
+            let _ = fs::remove_file(&tmp_path);
+            return Err(err);
         }
         fs::rename(&tmp_path, path)?;
+        sync_parent_dir(path);
         Ok(())
     }
 
-    /// Loads an [`ExecutionJournal`] from disk.
+    /// Loads an [`ExecutionJournal`] from disk after rejecting symlinks, special files, and oversized payloads.
     pub fn load_from_path(path: &Path) -> Result<Self, ExecutorError> {
-        let raw = fs::read_to_string(path)?;
+        let link_meta = fs::symlink_metadata(path)?;
+        if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+            return Err(ExecutorError::UnsafeJournalFile(path.display().to_string()));
+        }
+        let file = File::open(path)?;
+        let open_meta = file.metadata()?;
+        if !open_meta.file_type().is_file() || open_meta.len() > MAX_JOURNAL_FILE_BYTES {
+            return Err(ExecutorError::UnsafeJournalFile(path.display().to_string()));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if link_meta.dev() != open_meta.dev() || link_meta.ino() != open_meta.ino() {
+                return Err(ExecutorError::UnsafeJournalFile(path.display().to_string()));
+            }
+        }
+        let mut raw = String::new();
+        file.take(MAX_JOURNAL_FILE_BYTES + 1)
+            .read_to_string(&mut raw)?;
+        if raw.len() as u64 > MAX_JOURNAL_FILE_BYTES {
+            return Err(ExecutorError::UnsafeJournalFile(path.display().to_string()));
+        }
         Ok(serde_json::from_str(&raw)?)
     }
 }
@@ -179,13 +283,24 @@ pub fn dry_run_validate(plan: &FlashPlan) -> Result<ExecutionJournal, ExecutorEr
         });
         entries.push(JournalEntry {
             step_id: step.id.clone(),
-            phase: StepPhase::PostVerified,
-            detail: format!("dry-run verified postcondition: {}", step.postcondition),
+            phase: StepPhase::DryRunValidated,
+            detail: format!("dry-run validated postcondition: {}", step.postcondition),
         });
     }
 
     validate_plan_invariants(plan)?;
-    Ok(ExecutionJournal { entries })
+    Ok(ExecutionJournal {
+        context: Some(JournalContext {
+            operation_kind: "dry_run_validate".to_string(),
+            codename: plan.codename.clone(),
+            model: String::new(),
+            sku: None,
+            target_fingerprint: None,
+            stock_version: None,
+            rom_sha256: None,
+        }),
+        entries,
+    })
 }
 
 /// Executes `plan` from the beginning with a fresh [`ExecutionJournal`].
@@ -214,6 +329,25 @@ pub fn resume_plan(
     journal_path: Option<&Path>,
 ) -> Result<ExecutorOutcome, ExecutorError> {
     let _dry_run = dry_run_validate(plan)?;
+    let expected_ctx = JournalContext {
+        operation_kind: "plan".to_string(),
+        codename: plan.codename.clone(),
+        model: String::new(),
+        sku: None,
+        target_fingerprint: None,
+        stock_version: None,
+        rom_sha256: None,
+    };
+    if journal
+        .entries
+        .iter()
+        .any(|entry| entry.phase == StepPhase::DryRunValidated)
+    {
+        return Err(ExecutorError::DryRunJournalNotResumable);
+    }
+    if let Err(reason) = journal.bind_or_verify_context(expected_ctx) {
+        return Err(ExecutorError::JournalContextMismatch(reason));
+    }
     let has_destructive = plan.steps.iter().any(|s| s.destructive);
     if has_destructive && !config.erasure_consent_granted {
         return Err(ExecutorError::ConsentRequired);
@@ -278,7 +412,13 @@ pub fn resume_plan(
                     }
                 }
             }
-            None | Some(StepPhase::Pending | StepPhase::PreLogged | StepPhase::Failed) => {}
+            None
+            | Some(
+                StepPhase::Pending
+                | StepPhase::DryRunValidated
+                | StepPhase::PreLogged
+                | StepPhase::Failed,
+            ) => {}
         }
 
         if let Err(err) = driver.check_preconditions(step) {
@@ -470,9 +610,40 @@ fn is_injected(config: &ExecutionConfig, step_id: &str, point: InterruptPoint) -
 }
 
 fn temp_journal_path(path: &Path) -> PathBuf {
+    let seq = JOURNAL_TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
     let mut os = path.as_os_str().to_os_string();
-    os.push(".tmp");
+    os.push(format!(".{}.{seq}.tmp", std::process::id()));
     PathBuf::from(os)
+}
+
+fn sync_parent_dir(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+pub(crate) fn format_vault_error_without_host_paths(err: &vault::VaultError) -> String {
+    match err {
+        vault::VaultError::UnsafeFileType(_) => {
+            "unsafe symlink or non-regular file rejected".to_string()
+        }
+        vault::VaultError::TruncatedFile { expected, actual } => {
+            format!("truncated artifact (expected {expected} bytes, got {actual})")
+        }
+        vault::VaultError::HashMismatch { expected, actual } => {
+            format!("SHA-256 mismatch (expected {expected}, got {actual})")
+        }
+        vault::VaultError::MissingStockRestore(_) => {
+            "missing verified stock restore image on disk (S4)".to_string()
+        }
+        vault::VaultError::Io(io_err) => format!("local artifact I/O error ({:?})", io_err.kind()),
+        other => other.to_string(),
+    }
 }
 
 #[cfg(test)]
@@ -594,12 +765,27 @@ mod tests {
         let plan = supported_plan(true);
         let journal = super::dry_run_validate(&plan).expect("valid plan should pass dry-run");
         assert_eq!(journal.entries.len(), plan.steps.len() * 2);
-        assert!(journal
-            .entries
-            .iter()
-            .all(|entry| entry.phase != StepPhase::Applied));
+        assert!(journal.entries.iter().all(
+            |entry| entry.phase != StepPhase::Applied && entry.phase != StepPhase::PostVerified
+        ));
         assert_eq!(journal.entries[0].phase, StepPhase::PreLogged);
-        assert_eq!(journal.entries[1].phase, StepPhase::PostVerified);
+        assert_eq!(journal.entries[1].phase, StepPhase::DryRunValidated);
+
+        // Passing a dry-run journal into resume_plan must fail closed (P0-3).
+        let mut driver = MockDriver::default();
+        assert!(matches!(
+            resume_plan(
+                &plan,
+                &mut driver,
+                journal,
+                &ExecutionConfig {
+                    erasure_consent_granted: true,
+                    inject: None,
+                },
+                None,
+            ),
+            Err(ExecutorError::DryRunJournalNotResumable)
+        ));
     }
 
     #[test]

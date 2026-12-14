@@ -23,10 +23,13 @@ jobs:
         with:
           fetch-depth: 0
       - name: Tag must match app version and be on main
+        env:
+          TAG_NAME: ${{ github.ref_name }}
+          TARGET_SHA: ${{ github.sha }}
         run: |
           VERSION=$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)
-          [ "v$VERSION" = "$GITHUB_REF_NAME" ] || { echo "::error::Tag $GITHUB_REF_NAME != app version v$VERSION"; exit 1; }
-          git merge-base --is-ancestor "$GITHUB_SHA" origin/main || { echo "::error::Tagged commit is not on main"; exit 1; }
+          [ "v$VERSION" = "$TAG_NAME" ] || { echo "::error::Tag $TAG_NAME != app version v$VERSION"; exit 1; }
+          git merge-base --is-ancestor "$TARGET_SHA" origin/main || { echo "::error::Tagged commit is not on main"; exit 1; }
 
   build:
     needs: verify
@@ -57,15 +60,84 @@ jobs:
 
       - name: Rust toolchain
         run: |
-          rustup toolchain install stable --profile minimal && rustup default stable
+          rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
           if [ "$RUNNER_OS" = "macOS" ]; then rustup target add aarch64-apple-darwin x86_64-apple-darwin; fi
 
-      - uses: Swatinem/rust-cache@v2
+      # Pin third-party cache action to immutable commit SHA (# v2).
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
 
-      # Export Apple signing variables only when set: empty values make the bundler fail.
-      - name: macOS signing (optional)
-        if: runner.os == 'macOS'
+      # Run dependency install, tests, lints, and core build WITHOUT signing secrets in env.
+      - name: Verify web, clippy, and Rust workspace without signing secrets
+        working-directory: apps/desktop
+        run: |
+          npm ci --ignore-scripts
+          npm run lint
+          npm run typecheck
+          npm test
+          npm run build
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+
+      - name: Validate signing configuration before bundling
         env:
+          REQUIRE_SIGNED_RELEASE: ${{ vars.REQUIRE_SIGNED_RELEASE }}
+          APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
+          APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if [ "$RUNNER_OS" = "macOS" ]; then
+            any_apple=0
+            all_apple=1
+            for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+              if [ -n "${!name}" ]; then any_apple=1; else all_apple=0; fi
+            done
+            if [ "$any_apple" -eq 1 ] && [ "$all_apple" -eq 0 ]; then
+              echo "::error::Partial Apple signing/notarisation secrets configured; failing closed."
+              exit 1
+            fi
+            if [ "$REQUIRE_SIGNED_RELEASE" = "true" ] && [ "$all_apple" -eq 0 ]; then
+              echo "::error::REQUIRE_SIGNED_RELEASE=true but macOS signing/notarisation secrets are missing."
+              exit 1
+            fi
+            if [ "$all_apple" -eq 0 ]; then
+              echo "::warning::Apple signing/notarisation secrets absent; building unsigned test draft bundle."
+            fi
+          elif [ "$RUNNER_OS" = "Windows" ]; then
+            has_cert=0; has_pass=0
+            [ -z "$WINDOWS_CERTIFICATE_BASE64" ] || has_cert=1
+            [ -z "$WINDOWS_CERTIFICATE_PASSWORD" ] || has_pass=1
+            if [ "$has_cert" -ne "$has_pass" ]; then
+              echo "::error::Partial Windows Authenticode secrets configured; failing closed."
+              exit 1
+            fi
+            if [ "$REQUIRE_SIGNED_RELEASE" = "true" ] && [ "$has_cert" -eq 0 ]; then
+              echo "::error::REQUIRE_SIGNED_RELEASE=true but Windows Authenticode secrets are missing."
+              exit 1
+            fi
+            if [ "$has_cert" -eq 0 ]; then
+              echo "::warning::Windows Authenticode secrets absent; building unsigned test draft bundle."
+            fi
+          fi
+
+      - name: Build Tauri release bundles (non-macOS)
+        if: runner.os != 'macOS'
+        working-directory: apps/desktop
+        env:
+          TAURI_ARGS: ${{ matrix.args }}
+        run: npm run tauri build -- $TAURI_ARGS
+
+      # Apple signing/notarisation credentials scoped strictly to the bundler step after tests.
+      - name: Build, sign, and notarise macOS release bundle
+        if: runner.os == 'macOS'
+        working-directory: apps/desktop
+        env:
+          TAURI_ARGS: ${{ matrix.args }}
           APPLE_CERTIFICATE: ${{ secrets.APPLE_CERTIFICATE }}
           APPLE_CERTIFICATE_PASSWORD: ${{ secrets.APPLE_CERTIFICATE_PASSWORD }}
           APPLE_SIGNING_IDENTITY: ${{ secrets.APPLE_SIGNING_IDENTITY }}
@@ -73,17 +145,47 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-            if [ -n "${!name}" ]; then
-              { echo "$name<<__END__"; echo "${!name}"; echo "__END__"; } >> "$GITHUB_ENV"
+          npm run tauri build -- $TAURI_ARGS
+          if [ -n "$APPLE_CERTIFICATE" ]; then
+            app_path=$(find ../../target -type d -name "*.app" -path "*/release/bundle/macos/*" | head -n 1)
+            dmg_path=$(find ../../target -type f -name "*.dmg" -path "*/release/bundle/dmg/*" | head -n 1)
+            [ -n "$app_path" ] || { echo "::error::Signed .app bundle not found"; exit 1; }
+            codesign --verify --deep --strict --verbose=2 "$app_path"
+            spctl -a -t exec -vv "$app_path"
+            if [ -n "$dmg_path" ]; then
+              xcrun stapler validate "$dmg_path"
             fi
-          done
+          fi
 
-      - name: Build release bundles
-        working-directory: apps/desktop
+      - name: Sign and verify Windows installers (when Authenticode secret is configured)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
-          npm ci
-          npm run tauri build -- ${{ matrix.args }}
+          if ([string]::IsNullOrEmpty($env:WINDOWS_CERTIFICATE_BASE64)) {
+            Write-Host "Windows Authenticode certificate not configured; skipping signing."
+            exit 0
+          }
+          $pfxPath = Join-Path $env:RUNNER_TEMP "rompilot-signing.pfx"
+          try {
+            [IO.File]::WriteAllBytes($pfxPath, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE_BASE64))
+            $signtool = Get-ChildItem "C:\Program Files (x86)\Windows Kits\10\bin\*\x64\signtool.exe" |
+              Sort-Object FullName -Descending | Select-Object -First 1 -ExpandProperty FullName
+            if (-not $signtool) { throw "signtool.exe not found on Windows runner" }
+            $targets = Get-ChildItem -Path "target" -Recurse -Include "*.msi","*.exe" |
+              Where-Object { $_.FullName -match "release[\\/]bundle[\\/](msi|nsis)[\\/]" }
+            if (-not $targets) { throw "No Windows release installers found to sign" }
+            foreach ($file in $targets) {
+              & $signtool sign /fd SHA256 /f $pfxPath /p $env:WINDOWS_CERTIFICATE_PASSWORD /tr http://timestamp.digicert.com /td SHA256 $file.FullName
+              if ($LASTEXITCODE -ne 0) { throw "signtool sign failed for $($file.Name)" }
+              & $signtool verify /pa /all $file.FullName
+              if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $($file.Name)" }
+            }
+          } finally {
+            if (Test-Path $pfxPath) { Remove-Item -Force $pfxPath }
+          }
 
       - uses: actions/upload-artifact@v7
         with:
@@ -111,11 +213,32 @@ jobs:
           pattern: release-*
           path: downloaded
           merge-multiple: true
-      - name: Flatten and checksum
+      - name: Flatten, check collisions, and checksum
+        env:
+          REQUIRE_SIGNED_RELEASE: ${{ vars.REQUIRE_SIGNED_RELEASE }}
+          RELEASE_SIGNING_KEY: ${{ secrets.ROMPILOT_RELEASE_SIGNING_KEY }}
         run: |
-          mkdir dist
-          find downloaded -type f -exec cp {} dist/ \;
+          mkdir -p dist
+          while IFS= read -r -d '' f; do
+            base=$(basename "$f")
+            dest="dist/$base"
+            [ ! -e "$dest" ] || { echo "::error::Duplicate release artifact basename $base ($f)"; exit 1; }
+            cp "$f" "$dest"
+          done < <(find downloaded -type f -print0)
           (cd dist && sha256sum -- * > SHA256SUMS)
+          if [ -n "$RELEASE_SIGNING_KEY" ]; then
+            key_file="${RUNNER_TEMP:-/tmp}/release-signing.pem"
+            printf '%s\n' "$RELEASE_SIGNING_KEY" > "$key_file"
+            chmod 600 "$key_file"
+            openssl pkeyutl -sign -rawin -inkey "$key_file" -in dist/SHA256SUMS -out dist/SHA256SUMS.sig
+            openssl pkey -in "$key_file" -pubout -out dist/ROMPILOT-RELEASE-PUBKEY.pem
+            rm -f "$key_file"
+          elif [ "$REQUIRE_SIGNED_RELEASE" = "true" ]; then
+            echo "::error::REQUIRE_SIGNED_RELEASE=true but ROMPILOT_RELEASE_SIGNING_KEY secret is missing."
+            exit 1
+          else
+            echo "::warning::ROMPILOT_RELEASE_SIGNING_KEY absent; SHA256SUMS relies on GitHub build provenance attestation only."
+          fi
           cat dist/SHA256SUMS
       - uses: actions/attest-build-provenance@v4
         with:
@@ -123,4 +246,5 @@ jobs:
       - name: Create draft release
         env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist/* --draft --verify-tag --generate-notes --title "RomPilot $GITHUB_REF_NAME"
+          TAG_NAME: ${{ github.ref_name }}
+        run: gh release create "$TAG_NAME" dist/* --draft --verify-tag --generate-notes --title "RomPilot $TAG_NAME"

@@ -2,24 +2,26 @@
 
 use executor::InterruptPoint;
 use probe::{
-    discover_devices, discover_fastboot_devices, discover_mdns_services,
-    pair_and_connect_with_code, pair_from_qr_mdns, probe_fastboot_read_only, render_qr_svg,
-    scan_read_only_for, DeviceProfile, DiscoveredDevice, MdnsService, PairingOutcome,
-    PairingQrPayload, ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
+    build_opt_in_diagnostics_bundle, discover_devices, discover_fastboot_devices,
+    discover_mdns_services, pair_and_connect_with_code, pair_from_qr_mdns,
+    probe_fastboot_read_only, render_qr_svg, scan_read_only_for, DeviceProfile, DiagnosticsBundle,
+    DiagnosticsRequest, DiscoveredDevice, MdnsService, PairingOutcome, PairingQrPayload,
+    ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
 };
-use registry::{DeviceFamily, Registry};
+use registry::{DeviceFamily, Registry, RegistryTrustPolicy, TrustTier};
 use serde::Serialize;
 use sim::{
     build_sim_rehearsal_plan as build_sim_rehearsal_core, evaluate_sim_oracle_scenario,
     inspect_sim_lifeline_fastboot, run_exhaustive_rehearsal_fault_matrix, run_fake_scan,
-    run_fake_scout_scan, run_sim_first_flight_single as run_sim_first_flight_single_core,
+    run_fake_scout_scan, run_sim_armor_suite as run_sim_armor_suite_core,
+    run_sim_first_flight_single as run_sim_first_flight_single_core,
     run_sim_first_flight_suite as run_sim_first_flight_suite_core,
     run_sim_fleet_family as run_sim_fleet_family_core,
     run_sim_fleet_suite as run_sim_fleet_suite_core,
     run_sim_lifeline_consecutive_suite as run_sim_lifeline_suite_core,
     run_sim_lifeline_single as run_sim_lifeline_single_core,
     run_sim_vault_scenario as run_sim_vault_core, run_single_sim_rehearsal,
-    RehearsalFaultCaseResult, SimFirstFlightFault, SimFirstFlightRunResult,
+    RehearsalFaultCaseResult, SimArmorSuiteReport, SimFirstFlightFault, SimFirstFlightRunResult,
     SimFirstFlightSuiteReport, SimFleetFamilyGateResult, SimFleetSuiteReport, SimLifelineRunResult,
     SimLifelineSuiteReport, SimOracleOutcome, SimOracleScenario, SimRehearsalMatrixReport,
     SimRehearsalPlanDto, SimTransport, SimUsbFastbootSnapshot, SimVaultOutcome, SimVaultScenario,
@@ -74,6 +76,16 @@ pub struct OracleEvaluationDto {
     pub assessment: OracleAssessment,
     pub signature_error: Option<String>,
     pub loaded_recipes_count: usize,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub trust_tier: Option<TrustTier>,
+}
+
+/// Exported offline, privacy-scrubbed `v0.8 Armor` opt-in diagnostics payload.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OptInDiagnosticsDto {
+    pub bundle: DiagnosticsBundle,
+    pub json: String,
+    pub markdown: String,
 }
 
 /// Fail-closed v0.3 Vault artifact SHA-256 verification response.
@@ -112,7 +124,7 @@ impl<T> CountingTransport<T> {
 
 impl<T: Transport> Transport for CountingTransport<T> {
     fn execute(&self, spec: &CommandSpec) -> Result<CommandOutput, TransportError> {
-        let is_safe = spec.read_only && spec.validate_scout_safe().is_ok();
+        let is_safe = spec.is_read_only() && spec.validate_scout_safe().is_ok();
         if !is_safe {
             self.all_read_only.store(false, Ordering::Relaxed);
         }
@@ -375,6 +387,59 @@ fn build_scout_report(
 /// Verifies an optional signed registry bundle offline and evaluates a v0.2 Oracle verdict.
 ///
 /// Any missing, invalid, or untrusted signature fails closed against [`Registry::empty()`].
+const MAX_SIGNED_BUNDLE_BYTES: usize = 4 * 1024 * 1024;
+const MAX_LOCAL_ARTIFACT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+
+fn unix_secs_to_rfc3339_utc(secs: u64) -> String {
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let hour = rem / 3_600;
+    let minute = (rem % 3_600) / 60;
+    let second = rem % 60;
+
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1_460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = mp + if mp < 10 { 3 } else { -9 };
+    let year = y + if m <= 2 { 1 } else { 0 };
+    format!("{year:04}-{m:02}-{d:02}T{hour:02}:{minute:02}:{second:02}Z")
+}
+
+fn current_utc_rfc3339() -> Result<String, String> {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| {
+            "System clock precedes Unix epoch; failing closed on registry expiry check.".to_string()
+        })?
+        .as_secs();
+    Ok(unix_secs_to_rfc3339_utc(secs))
+}
+
+fn redact_local_path_in_error(msg: &str, path: &Path) -> String {
+    let mut cleaned = msg.to_string();
+    let label = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .unwrap_or("artifact");
+    if let Some(full) = path.to_str().filter(|p| !p.is_empty()) {
+        cleaned = cleaned.replace(full, label);
+    }
+    if let Some(parent) = path
+        .parent()
+        .and_then(|p| p.to_str())
+        .filter(|p| !p.is_empty())
+    {
+        cleaned = cleaned.replace(parent, "[REDACTED_DIR]");
+    }
+    cleaned
+}
+
 #[tauri::command]
 fn evaluate_oracle_verdict(
     profile: DeviceProfile,
@@ -390,27 +455,55 @@ fn evaluate_oracle_verdict(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
+    if let Some(bundle) = raw_bundle {
+        if bundle.len() > MAX_SIGNED_BUNDLE_BYTES {
+            let empty = Registry::empty();
+            let assessment = assess(&profile, &empty);
+            return Ok(OracleEvaluationDto {
+                assessment,
+                signature_error: Some(
+                    "Signed registry bundle exceeds maximum allowed size of 4 MiB.".to_string(),
+                ),
+                loaded_recipes_count: 0,
+                trust_tier: None,
+            });
+        }
+    }
+
     match (raw_bundle, raw_key) {
-        (Some(bundle), Some(key_hex)) => match Registry::from_signed_bundle_json(bundle, key_hex) {
-            Ok(verified_registry) => {
-                let loaded_recipes_count = verified_registry.recipes().len();
-                let assessment = assess(&profile, &verified_registry);
-                Ok(OracleEvaluationDto {
-                    assessment,
-                    signature_error: None,
-                    loaded_recipes_count,
-                })
+        (Some(bundle), Some(key_hex)) => {
+            let now_utc = current_utc_rfc3339()?;
+            let policy = RegistryTrustPolicy {
+                pinned_keys: Vec::new(),
+                revoked_key_ids: Vec::new(),
+                min_bundle_version: 1,
+                min_issued_at_utc: None,
+                current_time_utc: Some(now_utc),
+                allow_unpinned_custom_key: true,
+            };
+            match Registry::from_signed_bundle_with_policy(bundle, Some(key_hex), &policy) {
+                Ok((verified_registry, trust_tier)) => {
+                    let loaded_recipes_count = verified_registry.recipes().len();
+                    let assessment = assess(&profile, &verified_registry);
+                    Ok(OracleEvaluationDto {
+                        assessment,
+                        signature_error: None,
+                        loaded_recipes_count,
+                        trust_tier: Some(trust_tier),
+                    })
+                }
+                Err(err) => {
+                    let empty = Registry::empty();
+                    let assessment = assess(&profile, &empty);
+                    Ok(OracleEvaluationDto {
+                        assessment,
+                        signature_error: Some(err.to_string()),
+                        loaded_recipes_count: 0,
+                        trust_tier: None,
+                    })
+                }
             }
-            Err(err) => {
-                let empty = Registry::empty();
-                let assessment = assess(&profile, &empty);
-                Ok(OracleEvaluationDto {
-                    assessment,
-                    signature_error: Some(err.to_string()),
-                    loaded_recipes_count: 0,
-                })
-            }
-        },
+        }
         (Some(_), None) | (None, Some(_)) => {
             let empty = Registry::empty();
             let assessment = assess(&profile, &empty);
@@ -421,6 +514,7 @@ fn evaluate_oracle_verdict(
                         .to_string(),
                 ),
                 loaded_recipes_count: 0,
+                trust_tier: None,
             })
         }
         (None, None) => {
@@ -430,6 +524,7 @@ fn evaluate_oracle_verdict(
                 assessment,
                 signature_error: None,
                 loaded_recipes_count: 0,
+                trust_tier: None,
             })
         }
     }
@@ -447,34 +542,108 @@ fn run_sim_vault_check(scenario: SimVaultScenario) -> Result<SimVaultOutcome, St
     run_sim_vault_core(scenario).map_err(|err| err.to_string())
 }
 
-/// Verifies a local ROM or stock restore artifact's SHA-256 over the exact open file handle.
+/// Verifies a local ROM or stock artifact's SHA-256 over a regular, non-symlink file off the UI thread.
 #[tauri::command]
-fn verify_local_artifact_sha256(
+async fn verify_local_artifact_sha256(
     file_path: String,
     expected_sha256: String,
 ) -> Result<ArtifactVerifyDto, String> {
-    let trimmed_path = file_path.trim();
+    let trimmed_path = file_path.trim().to_string();
     let trimmed_sha = expected_sha256.trim().to_ascii_lowercase();
     if trimmed_path.is_empty() || trimmed_path.split(['/', '\\']).any(|seg| seg == "..") {
         return Err("Provide a clean file path without '..' traversal.".to_string());
     }
 
-    match open_verified_for_flash(Path::new(trimmed_path), &trimmed_sha, None) {
-        Ok((_file, sha256, bytes)) => Ok(ArtifactVerifyDto {
-            verified: true,
-            actual_sha256: Some(sha256),
-            bytes: Some(bytes),
-            message: format!("SHA-256 verified ({bytes} bytes)."),
-            backup_limitation_notice: BACKUP_LIMITATION_NOTICE.to_string(),
-        }),
-        Err(err) => Ok(ArtifactVerifyDto {
-            verified: false,
-            actual_sha256: None,
-            bytes: None,
-            message: format!("Artifact rejected (fail-closed): {err}"),
-            backup_limitation_notice: BACKUP_LIMITATION_NOTICE.to_string(),
-        }),
-    }
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = Path::new(&trimmed_path);
+        let file_label = path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .filter(|name| !name.is_empty())
+            .unwrap_or("artifact")
+            .to_string();
+
+        let meta = match std::fs::symlink_metadata(path) {
+            Ok(meta) => meta,
+            Err(err) => {
+                return ArtifactVerifyDto {
+                    verified: false,
+                    actual_sha256: None,
+                    bytes: None,
+                    message: format!(
+                        "Artifact rejected (fail-closed): '{file_label}' could not be inspected ({}).",
+                        err.kind()
+                    ),
+                    backup_limitation_notice: BACKUP_LIMITATION_NOTICE.to_string(),
+                };
+            }
+        };
+
+        if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+            return ArtifactVerifyDto {
+                verified: false,
+                actual_sha256: None,
+                bytes: None,
+                message: format!(
+                    "Artifact rejected (fail-closed): '{file_label}' must be a regular non-symlink file."
+                ),
+                backup_limitation_notice: BACKUP_LIMITATION_NOTICE.to_string(),
+            };
+        }
+
+        if meta.len() > MAX_LOCAL_ARTIFACT_BYTES {
+            return ArtifactVerifyDto {
+                verified: false,
+                actual_sha256: None,
+                bytes: None,
+                message: format!(
+                    "Artifact rejected (fail-closed): '{file_label}' exceeds the 16 GiB local verification cap."
+                ),
+                backup_limitation_notice: BACKUP_LIMITATION_NOTICE.to_string(),
+            };
+        }
+
+        match open_verified_for_flash(path, &trimmed_sha, None) {
+            Ok((_file, sha256, bytes)) => ArtifactVerifyDto {
+                verified: true,
+                actual_sha256: Some(sha256),
+                bytes: Some(bytes),
+                message: format!("SHA-256 verified ({bytes} bytes)."),
+                backup_limitation_notice: BACKUP_LIMITATION_NOTICE.to_string(),
+            },
+            Err(err) => {
+                let redacted = redact_local_path_in_error(&err.to_string(), path);
+                ArtifactVerifyDto {
+                    verified: false,
+                    actual_sha256: None,
+                    bytes: None,
+                    message: format!("Artifact rejected (fail-closed): {redacted}"),
+                    backup_limitation_notice: BACKUP_LIMITATION_NOTICE.to_string(),
+                }
+            }
+        }
+    })
+    .await
+    .map_err(|err| format!("Verification worker failed: {err}"))
+}
+
+/// Runs the offline `v0.8 Armor` security gate suite across all safety pillars.
+#[tauri::command]
+fn run_sim_armor_suite() -> Result<SimArmorSuiteReport, String> {
+    run_sim_armor_suite_core()
+}
+
+/// Builds an offline, privacy-scrubbed `v0.8 Armor` diagnostic bundle only when opt-in consent is granted.
+#[tauri::command]
+fn export_opt_in_diagnostics(request: DiagnosticsRequest) -> Result<OptInDiagnosticsDto, String> {
+    let bundle = build_opt_in_diagnostics_bundle(&request).map_err(|err| err.to_string())?;
+    let json = bundle.to_pretty_json();
+    let markdown = bundle.to_markdown();
+    Ok(OptInDiagnosticsDto {
+        bundle,
+        json,
+        markdown,
+    })
 }
 
 /// Builds and dry-run validates a synthetic v0.4 Rehearsal plan.
@@ -621,6 +790,8 @@ pub fn run() {
             run_sim_first_flight_suite,
             run_sim_fleet_family,
             run_sim_fleet_suite,
+            run_sim_armor_suite,
+            export_opt_in_diagnostics,
         ])
         .run(tauri::generate_context!())
     {
@@ -824,17 +995,41 @@ mod tests {
         std::fs::write(&file_path, bytes).expect("write test artifact");
         let good_sha = vault::Sha256::digest_hex(bytes);
 
-        let ok = verify_local_artifact_sha256(file_path.to_string_lossy().to_string(), good_sha)
-            .expect("verify returns dto");
+        let ok = tauri::async_runtime::block_on(verify_local_artifact_sha256(
+            file_path.to_string_lossy().to_string(),
+            good_sha.clone(),
+        ))
+        .expect("verify returns dto");
         assert!(ok.verified);
         assert_eq!(ok.bytes, Some(bytes.len() as u64));
 
-        let bad =
-            verify_local_artifact_sha256(file_path.to_string_lossy().to_string(), "0".repeat(64))
-                .expect("mismatch returns fail-closed dto");
+        let bad = tauri::async_runtime::block_on(verify_local_artifact_sha256(
+            file_path.to_string_lossy().to_string(),
+            "0".repeat(64),
+        ))
+        .expect("mismatch returns fail-closed dto");
         assert!(!bad.verified);
 
-        assert!(verify_local_artifact_sha256("../escape.bin".to_string(), "0".repeat(64)).is_err());
+        #[cfg(unix)]
+        {
+            let link_path = file_path.with_file_name("symlink-payload.img");
+            let _ = std::fs::remove_file(&link_path);
+            std::os::unix::fs::symlink(&file_path, &link_path).expect("create symlink");
+            let symlink_res = tauri::async_runtime::block_on(verify_local_artifact_sha256(
+                link_path.to_string_lossy().to_string(),
+                good_sha,
+            ))
+            .expect("symlink check returns fail-closed dto");
+            assert!(!symlink_res.verified);
+            assert!(symlink_res.message.contains("regular non-symlink"));
+            let _ = std::fs::remove_file(&link_path);
+        }
+
+        assert!(tauri::async_runtime::block_on(verify_local_artifact_sha256(
+            "../escape.bin".to_string(),
+            "0".repeat(64),
+        ))
+        .is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -1011,5 +1206,108 @@ mod tests {
         assert!(op_carrier.carrier_refusal_verified);
         assert!(op_carrier.anti_rollback_refusal_verified);
         assert!(op_carrier.all_gates_passed);
+    }
+
+    #[test]
+    fn armor_and_opt_in_diagnostics_commands_enforce_consent_and_gates() {
+        let armor = super::run_sim_armor_suite().expect("armor suite passes");
+        assert!(armor.all_passed);
+        assert_eq!(armor.checks.len(), 5);
+        assert_eq!(armor.internal_open_p0_p1_count, 0);
+        assert!(!armor.external_audit_completed);
+
+        let mut req = probe::DiagnosticsRequest {
+            consent: probe::DiagnosticsConsent {
+                opt_in_consented: false,
+            },
+            app_version: "0.0.1".to_string(),
+            platform_label: "linux".to_string(),
+            device_family: "pixel".to_string(),
+            codename: "sim-armor".to_string(),
+            verdict_kind: "Supported".to_string(),
+            posture: probe::DiagnosticsSecurityPosture::default(),
+            journal_entries: vec![probe::DiagnosticJournalEntry {
+                step_id: "preflight".to_string(),
+                phase: "dry_run_validated".to_string(),
+                detail: "Tested /home/alice/ROMs/SERIAL7788.img".to_string(),
+            }],
+            warnings: Vec::new(),
+            sensitive_tokens: vec!["SERIAL7788".to_string()],
+        };
+        assert!(super::export_opt_in_diagnostics(req.clone()).is_err());
+
+        req.consent.opt_in_consented = true;
+        let exported =
+            super::export_opt_in_diagnostics(req).expect("consented export succeeds offline");
+        assert!(exported.bundle.offline_only);
+        assert!(!exported.bundle.auto_upload);
+        assert!(!exported.json.contains("alice"));
+        assert!(!exported.json.contains("SERIAL7788"));
+        assert!(!exported.markdown.contains("SERIAL7788"));
+    }
+
+    #[test]
+    fn oracle_verdict_enforces_expiry_timestamp_and_reports_trust_tier() {
+        assert_eq!(super::unix_secs_to_rfc3339_utc(0), "1970-01-01T00:00:00Z");
+        assert_eq!(
+            super::unix_secs_to_rfc3339_utc(1_709_208_000),
+            "2024-02-29T12:00:00Z"
+        );
+
+        let sim_outcome = sim::evaluate_sim_oracle_scenario(sim::SimOracleScenario::Supported)
+            .expect("sim scenario");
+        let parsed: registry::SignedRegistryBundle =
+            serde_json::from_str(&sim_outcome.bundle_json).expect("parse sim bundle");
+        let recipes: Vec<registry::DeviceRecipe> =
+            serde_json::from_str(&parsed.recipes_json).expect("parse recipes");
+        let signer = registry::EphemeralSigningKey::from_seed([0x5au8; 32]);
+        let key_hex = signer.verifying_key().to_hex();
+
+        let future_bundle = registry::SignedRegistryBundle::sign_with_metadata(
+            "test-expiring-key",
+            "2026-12-14T00:00:00Z",
+            2,
+            Some("2099-01-01T00:00:00Z".to_string()),
+            &recipes,
+            &signer,
+        )
+        .expect("sign future bundle")
+        .to_pretty_json()
+        .expect("serialize future bundle");
+
+        let future_dto = evaluate_oracle_verdict(
+            sim_outcome.profile.clone(),
+            Some(future_bundle),
+            Some(key_hex.clone()),
+        )
+        .expect("evaluate future bundle");
+        assert!(future_dto.signature_error.is_none());
+        assert_eq!(
+            future_dto.trust_tier,
+            Some(registry::TrustTier::CustomKeyUnpinned)
+        );
+        assert!(future_dto.loaded_recipes_count > 0);
+
+        let expired_bundle = registry::SignedRegistryBundle::sign_with_metadata(
+            "test-expiring-key",
+            "2019-01-01T00:00:00Z",
+            2,
+            Some("2020-01-01T00:00:00Z".to_string()),
+            &recipes,
+            &signer,
+        )
+        .expect("sign expired bundle")
+        .to_pretty_json()
+        .expect("serialize expired bundle");
+
+        let expired_dto =
+            evaluate_oracle_verdict(sim_outcome.profile, Some(expired_bundle), Some(key_hex))
+                .expect("evaluate returns fail-closed dto on expiry");
+        assert_eq!(expired_dto.loaded_recipes_count, 0);
+        assert!(expired_dto.trust_tier.is_none());
+        assert!(expired_dto
+            .signature_error
+            .as_deref()
+            .is_some_and(|msg| msg.contains("expired")));
     }
 }

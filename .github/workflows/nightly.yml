@@ -25,6 +25,8 @@ jobs:
     permissions:
       contents: write
       actions: read
+      id-token: write
+      attestations: write
     steps:
       - uses: actions/checkout@v7
         with:
@@ -40,7 +42,7 @@ jobs:
       - name: Give files stable names
         run: |
           mkdir -p dist
-          find downloaded -type f | while read -r f; do
+          while IFS= read -r -d '' f; do
             case "$f" in
               *.exe) n=windows-setup.exe ;;
               *.msi) n=windows.msi ;;
@@ -50,13 +52,18 @@ jobs:
               *.dmg) n=macos.dmg ;;
               *) continue ;;
             esac
-            cp "$f" "dist/RomPilot-nightly-$n"
-          done
+            dest="dist/RomPilot-nightly-$n"
+            [ ! -e "$dest" ] || { echo "::error::Duplicate nightly artifact collision for $dest ($f)"; exit 1; }
+            cp "$f" "$dest"
+          done < <(find downloaded -type f -print0)
           shopt -s nullglob
           rm -f dist/SHA256SUMS
           files=(dist/*)
           [ "${#files[@]}" -gt 0 ] || { echo "::error::No installer artifacts found in downloaded/"; exit 1; }
           (cd dist && sha256sum -- * > SHA256SUMS)
+      - uses: actions/attest-build-provenance@v4
+        with:
+          subject-path: dist/*
       - name: Replace the nightly pre-release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -83,11 +90,4 @@ jobs:
           BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           TOPIC_ID: ${{ secrets.TELEGRAM_TOPIC_ID }}
-        run: |
-          [ -n "$BOT_TOKEN" ] && [ -n "$CHAT_ID" ] || { echo "Telegram not configured."; exit 0; }
-          for f in dist/*; do
-            # The Telegram Bot API rejects uploads above 50 MB.
-            if [ "$(stat -c%s "$f")" -ge 50000000 ]; then echo "$f is too large; see the nightly release."; continue; fi
-            curl -sS --fail -o /dev/null -F chat_id="$CHAT_ID" ${TOPIC_ID:+-F message_thread_id="$TOPIC_ID"} \
-              -F document=@"$f" "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" || echo "::warning::Upload failed: $f"
-          done
+        run: python3 .github/workflows/notify_telegram.py --document-dir dist

@@ -158,12 +158,65 @@ pub struct DeviceRecipe {
     pub hardware_attestation: HardwareAttestation,
 }
 
+fn default_bundle_version() -> u64 {
+    1
+}
+
+/// Pinned production Ed25519 verifying key bound to an allowed `key_id`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PinnedVerifyingKey {
+    pub key_id: String,
+    pub verifying_key_hex: String,
+}
+
+/// Provenance trust tier established when verifying a [`SignedRegistryBundle`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TrustTier {
+    PinnedProductionKey,
+    CustomKeyUnpinned,
+}
+
+/// Fail-closed verification policy enforcing pinned keys, revocation, expiry, and bundle anti-rollback (P0-2, P1-3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistryTrustPolicy {
+    #[serde(default)]
+    pub pinned_keys: Vec<PinnedVerifyingKey>,
+    #[serde(default)]
+    pub revoked_key_ids: Vec<String>,
+    #[serde(default = "default_bundle_version")]
+    pub min_bundle_version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub min_issued_at_utc: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub current_time_utc: Option<String>,
+    #[serde(default)]
+    pub allow_unpinned_custom_key: bool,
+}
+
+impl Default for RegistryTrustPolicy {
+    fn default() -> Self {
+        Self {
+            pinned_keys: Vec::new(),
+            revoked_key_ids: Vec::new(),
+            min_bundle_version: 1,
+            min_issued_at_utc: None,
+            current_time_utc: None,
+            allow_unpinned_custom_key: false,
+        }
+    }
+}
+
 /// Offline-signed registry bundle verified before parsing untrusted recipe JSON.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SignedRegistryBundle {
     pub schema_version: String,
     pub key_id: String,
     pub issued_at: String,
+    #[serde(default = "default_bundle_version")]
+    pub bundle_version: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expires_at: Option<String>,
     pub recipes_json: String,
     pub signature_hex: String,
 }
@@ -173,6 +226,10 @@ pub struct SignedRegistryBundle {
 pub enum RegistryError {
     #[error("registry signature is unverified")]
     UnverifiedSignature,
+    #[error("registry signing key '{0}' is revoked or untrusted by policy")]
+    UntrustedKey(String),
+    #[error("registry bundle expired or rolled back: {0}")]
+    ReplayOrExpired(String),
     #[error("invalid registry bundle: {0}")]
     InvalidBundle(String),
     #[error("invalid device recipe: {0}")]
@@ -185,6 +242,11 @@ impl DeviceRecipe {
         if !is_valid_codename(&self.codename) {
             return Err(RegistryError::InvalidRecipe(
                 "codename must be non-empty and match [A-Za-z0-9._-]+".to_string(),
+            ));
+        }
+        if self.actions.is_empty() {
+            return Err(RegistryError::InvalidRecipe(
+                "actions must contain at least one typed RecipeActionKind".to_string(),
             ));
         }
         if self.models.is_empty() || self.models.iter().any(|m| m.trim().is_empty()) {
@@ -267,6 +329,11 @@ impl DeviceRecipe {
                 "hardware_attested recipe must record tested_units >= 1".to_string(),
             ));
         }
+        if !self.hardware_attestation.hardware_attested && !self.hardware_attestation.experimental {
+            return Err(RegistryError::InvalidRecipe(
+                "unattested recipe must remain marked experimental: true".to_string(),
+            ));
+        }
         Ok(())
     }
 }
@@ -347,11 +414,17 @@ fn validate_partition_list(
 }
 
 impl SignedRegistryBundle {
-    /// Returns the domain-separated byte payload covered by `signature_hex`.
+    /// Returns the unambiguously delimited domain-separated byte payload covered by `signature_hex`.
     pub fn signing_payload(&self) -> Vec<u8> {
         format!(
-            "{}\n{}\n{}\n{}",
-            self.schema_version, self.key_id, self.issued_at, self.recipes_json
+            "{}\n{}\n{}\n{}\n{}\n{}\n{}",
+            self.schema_version,
+            self.key_id,
+            self.issued_at,
+            self.bundle_version,
+            self.expires_at.as_deref().unwrap_or(""),
+            self.recipes_json.len(),
+            self.recipes_json
         )
         .into_bytes()
     }
@@ -369,20 +442,29 @@ impl SignedRegistryBundle {
         })
     }
 
-    /// Validates `recipes`, serializes them canonically, and signs the bundle offline.
+    /// Validates `recipes`, serializes them canonically, and signs the bundle offline (`bundle_version = 1`).
     pub fn sign_with(
         key_id: impl Into<String>,
         issued_at: impl Into<String>,
         recipes: &[DeviceRecipe],
         signer: &EphemeralSigningKey,
     ) -> Result<Self, RegistryError> {
+        Self::sign_with_metadata(key_id, issued_at, 1, None, recipes, signer)
+    }
+
+    /// Validates `recipes`, metadata (`key_id`, RFC 3339 UTC `issued_at`/`expires_at`, `bundle_version`),
+    /// and signs the bundle offline.
+    pub fn sign_with_metadata(
+        key_id: impl Into<String>,
+        issued_at: impl Into<String>,
+        bundle_version: u64,
+        expires_at: Option<String>,
+        recipes: &[DeviceRecipe],
+        signer: &EphemeralSigningKey,
+    ) -> Result<Self, RegistryError> {
         let key_id = key_id.into();
         let issued_at = issued_at.into();
-        if key_id.trim().is_empty() || issued_at.trim().is_empty() {
-            return Err(RegistryError::InvalidBundle(
-                "key_id and issued_at must not be empty".to_string(),
-            ));
-        }
+        validate_bundle_metadata(&key_id, &issued_at, bundle_version, expires_at.as_deref())?;
         validate_recipe_collection(recipes)?;
         let recipes_json = serde_json::to_string(recipes).map_err(|err| {
             RegistryError::InvalidBundle(format!("failed to serialize recipes: {err}"))
@@ -392,6 +474,8 @@ impl SignedRegistryBundle {
             schema_version: REGISTRY_BUNDLE_SCHEMA_VERSION.to_string(),
             key_id,
             issued_at,
+            bundle_version,
+            expires_at,
             recipes_json,
             signature_hex: String::new(),
         };
@@ -402,11 +486,15 @@ impl SignedRegistryBundle {
 }
 
 /// In-memory device recipe store that refuses lookups unless verified.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Intentionally does NOT derive `Deserialize` so untrusted JSON cannot forge `SignatureStatus::Verified`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Registry {
     signature_status: SignatureStatus,
     key_id: Option<String>,
     issued_at: Option<String>,
+    bundle_version: Option<u64>,
+    expires_at: Option<String>,
     recipes: Vec<DeviceRecipe>,
 }
 
@@ -423,23 +511,28 @@ impl Registry {
             signature_status: SignatureStatus::Unverified,
             key_id: None,
             issued_at: None,
+            bundle_version: None,
+            expires_at: None,
             recipes: Vec::new(),
         }
     }
 
-    /// Creates a registry marked as signature-verified from pre-verified recipes.
+    /// Creates a registry marked as signature-verified from pre-verified recipes (tests only).
+    #[cfg(test)]
     pub fn from_verified_recipes(recipes: Vec<DeviceRecipe>) -> Self {
         Self {
             signature_status: SignatureStatus::Verified,
             key_id: None,
             issued_at: None,
+            bundle_version: None,
+            expires_at: None,
             recipes,
         }
     }
 
     /// Verifies `bundle`'s Ed25519 signature against `verifying_key` BEFORE parsing recipes.
     ///
-    /// Never downgrades to unsigned: any signature, JSON, or schema failure returns `Err`.
+    /// Never downgrades to unsigned: any signature, metadata, JSON, or schema failure returns `Err`.
     pub fn from_signed_bundle(
         bundle: &SignedRegistryBundle,
         verifying_key: &VerifyingKey,
@@ -450,11 +543,12 @@ impl Registry {
                 bundle.schema_version
             )));
         }
-        if bundle.key_id.trim().is_empty() || bundle.issued_at.trim().is_empty() {
-            return Err(RegistryError::InvalidBundle(
-                "bundle key_id and issued_at must not be empty".to_string(),
-            ));
-        }
+        validate_bundle_metadata(
+            &bundle.key_id,
+            &bundle.issued_at,
+            bundle.bundle_version,
+            bundle.expires_at.as_deref(),
+        )?;
 
         // Verify signature on raw untrusted payload BEFORE deserializing recipes_json.
         let payload = bundle.signing_payload();
@@ -470,6 +564,8 @@ impl Registry {
             signature_status: SignatureStatus::Verified,
             key_id: Some(bundle.key_id.clone()),
             issued_at: Some(bundle.issued_at.clone()),
+            bundle_version: Some(bundle.bundle_version),
+            expires_at: bundle.expires_at.clone(),
             recipes,
         })
     }
@@ -485,6 +581,93 @@ impl Registry {
         Self::from_signed_bundle(&bundle, &vk)
     }
 
+    /// Verifies a JSON-encoded [`SignedRegistryBundle`] under a [`RegistryTrustPolicy`],
+    /// enforcing pinned keys, key revocation, RFC 3339 timestamps, and monotonic anti-rollback floors.
+    pub fn from_signed_bundle_with_policy(
+        bundle_json: &str,
+        supplied_key_hex: Option<&str>,
+        policy: &RegistryTrustPolicy,
+    ) -> Result<(Self, TrustTier), RegistryError> {
+        let bundle = SignedRegistryBundle::from_json(bundle_json)?;
+        if bundle.schema_version != REGISTRY_BUNDLE_SCHEMA_VERSION {
+            return Err(RegistryError::InvalidBundle(format!(
+                "unsupported schema_version '{}'",
+                bundle.schema_version
+            )));
+        }
+        validate_bundle_metadata(
+            &bundle.key_id,
+            &bundle.issued_at,
+            bundle.bundle_version,
+            bundle.expires_at.as_deref(),
+        )?;
+
+        if policy
+            .revoked_key_ids
+            .iter()
+            .any(|rev| rev == &bundle.key_id)
+        {
+            return Err(RegistryError::UntrustedKey(bundle.key_id));
+        }
+
+        let (vk, trust_tier) = if let Some(pinned) = policy
+            .pinned_keys
+            .iter()
+            .find(|pk| pk.key_id == bundle.key_id)
+        {
+            let pinned_vk = VerifyingKey::from_hex(pinned.verifying_key_hex.trim())
+                .map_err(|_| RegistryError::UntrustedKey(bundle.key_id.clone()))?;
+            if let Some(supplied) = supplied_key_hex {
+                let supplied_vk = VerifyingKey::from_hex(supplied.trim())
+                    .map_err(|_| RegistryError::UnverifiedSignature)?;
+                if supplied_vk != pinned_vk {
+                    return Err(RegistryError::UnverifiedSignature);
+                }
+            }
+            (pinned_vk, TrustTier::PinnedProductionKey)
+        } else if policy.allow_unpinned_custom_key {
+            let key_hex = supplied_key_hex.ok_or(RegistryError::UnverifiedSignature)?;
+            let custom_vk = VerifyingKey::from_hex(key_hex.trim())
+                .map_err(|_| RegistryError::UnverifiedSignature)?;
+            (custom_vk, TrustTier::CustomKeyUnpinned)
+        } else {
+            return Err(RegistryError::UntrustedKey(bundle.key_id));
+        };
+
+        if bundle.bundle_version < policy.min_bundle_version {
+            return Err(RegistryError::ReplayOrExpired(format!(
+                "bundle_version {} is below policy minimum {}",
+                bundle.bundle_version, policy.min_bundle_version
+            )));
+        }
+        if let Some(min_issued) = &policy.min_issued_at_utc {
+            let min_ts = parse_rfc3339_utc(min_issued).map_err(|msg| {
+                RegistryError::InvalidBundle(format!("invalid policy min_issued_at_utc: {msg}"))
+            })?;
+            let issued_ts = parse_rfc3339_utc(&bundle.issued_at)?;
+            if issued_ts < min_ts {
+                return Err(RegistryError::ReplayOrExpired(format!(
+                    "bundle issued_at '{}' precedes policy floor '{}'",
+                    bundle.issued_at, min_issued
+                )));
+            }
+        }
+        if let (Some(now_utc), Some(exp_utc)) = (&policy.current_time_utc, &bundle.expires_at) {
+            let now_ts = parse_rfc3339_utc(now_utc).map_err(|msg| {
+                RegistryError::InvalidBundle(format!("invalid policy current_time_utc: {msg}"))
+            })?;
+            let exp_ts = parse_rfc3339_utc(exp_utc)?;
+            if exp_ts < now_ts {
+                return Err(RegistryError::ReplayOrExpired(format!(
+                    "bundle expired at '{exp_utc}' (current UTC '{now_utc}')"
+                )));
+            }
+        }
+
+        let registry = Self::from_signed_bundle(&bundle, &vk)?;
+        Ok((registry, trust_tier))
+    }
+
     /// Returns the trust status of this registry instance.
     pub fn signature_status(&self) -> SignatureStatus {
         self.signature_status
@@ -498,6 +681,16 @@ impl Registry {
     /// Returns the bundle issuance timestamp if loaded from a signed bundle.
     pub fn issued_at(&self) -> Option<&str> {
         self.issued_at.as_deref()
+    }
+
+    /// Returns the monotonic bundle version if loaded from a signed bundle.
+    pub fn bundle_version(&self) -> Option<u64> {
+        self.bundle_version
+    }
+
+    /// Returns the optional RFC 3339 UTC expiration timestamp if present on the bundle.
+    pub fn expires_at(&self) -> Option<&str> {
+        self.expires_at.as_deref()
     }
 
     /// Returns the loaded recipes slice (empty unless verified).
@@ -586,13 +779,98 @@ fn is_safe_image_filename(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
+fn validate_bundle_metadata(
+    key_id: &str,
+    issued_at: &str,
+    bundle_version: u64,
+    expires_at: Option<&str>,
+) -> Result<(), RegistryError> {
+    if key_id.is_empty()
+        || key_id.len() > 64
+        || !key_id
+            .bytes()
+            .all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
+    {
+        return Err(RegistryError::InvalidBundle(
+            "bundle key_id must be 1..=64 ASCII [A-Za-z0-9._-] characters without whitespace/newlines".to_string(),
+        ));
+    }
+    if bundle_version == 0 {
+        return Err(RegistryError::InvalidBundle(
+            "bundle_version must be >= 1".to_string(),
+        ));
+    }
+    let issued_ts = parse_rfc3339_utc(issued_at)?;
+    if let Some(exp) = expires_at {
+        let exp_ts = parse_rfc3339_utc(exp)?;
+        if exp_ts < issued_ts {
+            return Err(RegistryError::InvalidBundle(
+                "bundle expires_at cannot precede issued_at".to_string(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn parse_rfc3339_utc(raw: &str) -> Result<(u16, u8, u8, u8, u8, u8), RegistryError> {
+    let b = raw.as_bytes();
+    if b.len() != 20
+        || b[4] != b'-'
+        || b[7] != b'-'
+        || b[10] != b'T'
+        || b[13] != b':'
+        || b[16] != b':'
+        || b[19] != b'Z'
+    {
+        return Err(RegistryError::InvalidBundle(format!(
+            "timestamp '{raw}' must match strict UTC RFC 3339 format YYYY-MM-DDTHH:MM:SSZ"
+        )));
+    }
+    let parse_num = |slice: &[u8]| -> Result<u16, RegistryError> {
+        let s = std::str::from_utf8(slice)
+            .map_err(|_| RegistryError::InvalidBundle(format!("invalid timestamp '{raw}'")))?;
+        if !s.bytes().all(|c| c.is_ascii_digit()) {
+            return Err(RegistryError::InvalidBundle(format!(
+                "invalid digit in timestamp '{raw}'"
+            )));
+        }
+        s.parse::<u16>()
+            .map_err(|_| RegistryError::InvalidBundle(format!("invalid timestamp '{raw}'")))
+    };
+    let year = parse_num(&b[0..4])?;
+    let month = parse_num(&b[5..7])? as u8;
+    let day = parse_num(&b[8..10])? as u8;
+    let hour = parse_num(&b[11..13])? as u8;
+    let min = parse_num(&b[14..16])? as u8;
+    let sec = parse_num(&b[17..19])? as u8;
+
+    let leap = (year.is_multiple_of(4) && !year.is_multiple_of(100)) || year.is_multiple_of(400);
+    let max_day = match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if leap => 29,
+        2 => 28,
+        _ => {
+            return Err(RegistryError::InvalidBundle(format!(
+                "invalid month in timestamp '{raw}'"
+            )));
+        }
+    };
+    if year < 1970 || day == 0 || day > max_day || hour > 23 || min > 59 || sec > 59 {
+        return Err(RegistryError::InvalidBundle(format!(
+            "out-of-range calendar field in timestamp '{raw}'"
+        )));
+    }
+    Ok((year, month, day, hour, min, sec))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, EphemeralSigningKey,
-        HardwareAttestation, RecipeActionKind, Registry, RegistryError, RomEntry, SignatureStatus,
-        SignedRegistryBundle, StockPartitionImage, StockRestoreSpec, UnlockPolicy,
-        VariantConstraints,
+        HardwareAttestation, PinnedVerifyingKey, RecipeActionKind, Registry, RegistryError,
+        RegistryTrustPolicy, RomEntry, SignatureStatus, SignedRegistryBundle, StockPartitionImage,
+        StockRestoreSpec, TrustTier, UnlockPolicy, VariantConstraints,
     };
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -819,7 +1097,7 @@ mod tests {
             Err(RegistryError::InvalidRecipe(_))
         ));
 
-        let mut uncounted_attestation = recipe;
+        let mut uncounted_attestation = recipe.clone();
         uncounted_attestation.hardware_attestation = HardwareAttestation {
             experimental: false,
             hardware_attested: true,
@@ -829,6 +1107,137 @@ mod tests {
         assert!(matches!(
             uncounted_attestation.validate(),
             Err(RegistryError::InvalidRecipe(_))
+        ));
+
+        let mut unattested_non_exp = recipe;
+        unattested_non_exp.hardware_attestation = HardwareAttestation {
+            experimental: false,
+            hardware_attested: false,
+            tested_units: 0,
+            notes: "must stay experimental".to_string(),
+        };
+        assert!(matches!(
+            unattested_non_exp.validate(),
+            Err(RegistryError::InvalidRecipe(_))
+        ));
+    }
+
+    #[test]
+    fn trust_policy_enforces_pinned_keys_revocation_expiry_and_anti_rollback() {
+        let signer = ephemeral_test_signer(7);
+        let other = ephemeral_test_signer(11);
+        let bundle = SignedRegistryBundle::sign_with_metadata(
+            "prod-key-2026",
+            "2026-12-14T10:00:00Z",
+            5,
+            Some("2027-01-15T00:00:00Z".to_string()),
+            &[synthetic_recipe()],
+            &signer,
+        )
+        .expect("v5 bundle signs");
+        let json = bundle.to_pretty_json().expect("bundle serializes");
+
+        let strict_policy = RegistryTrustPolicy {
+            pinned_keys: vec![PinnedVerifyingKey {
+                key_id: "prod-key-2026".to_string(),
+                verifying_key_hex: signer.verifying_key().to_hex(),
+            }],
+            revoked_key_ids: Vec::new(),
+            min_bundle_version: 5,
+            min_issued_at_utc: Some("2026-12-14T00:00:00Z".to_string()),
+            current_time_utc: Some("2026-12-15T00:00:00Z".to_string()),
+            allow_unpinned_custom_key: false,
+        };
+
+        let (reg, tier) = Registry::from_signed_bundle_with_policy(&json, None, &strict_policy)
+            .expect("pinned key policy accepts valid v5 bundle");
+        assert_eq!(tier, TrustTier::PinnedProductionKey);
+        assert_eq!(reg.bundle_version(), Some(5));
+        assert_eq!(reg.expires_at(), Some("2027-01-15T00:00:00Z"));
+
+        // Supplied wrong key conflicts with pinned key_id.
+        assert!(matches!(
+            Registry::from_signed_bundle_with_policy(
+                &json,
+                Some(&other.verifying_key().to_hex()),
+                &strict_policy
+            ),
+            Err(RegistryError::UnverifiedSignature)
+        ));
+
+        // Revoked key_id fails closed.
+        let mut revoked_policy = strict_policy.clone();
+        revoked_policy.revoked_key_ids = vec!["prod-key-2026".to_string()];
+        assert!(matches!(
+            Registry::from_signed_bundle_with_policy(&json, None, &revoked_policy),
+            Err(RegistryError::UntrustedKey(_))
+        ));
+
+        // Monotonic bundle_version rollback rejected.
+        let mut higher_floor = strict_policy.clone();
+        higher_floor.min_bundle_version = 6;
+        assert!(matches!(
+            Registry::from_signed_bundle_with_policy(&json, None, &higher_floor),
+            Err(RegistryError::ReplayOrExpired(_))
+        ));
+
+        // Expired bundle rejected.
+        let mut expired_policy = strict_policy;
+        expired_policy.current_time_utc = Some("2027-02-01T00:00:00Z".to_string());
+        assert!(matches!(
+            Registry::from_signed_bundle_with_policy(&json, None, &expired_policy),
+            Err(RegistryError::ReplayOrExpired(_))
+        ));
+
+        // Unpinned custom key accepted only when policy explicitly allows lab keys.
+        let unpinned_bundle = SignedRegistryBundle::sign_with(
+            "sim-ephemeral-01",
+            "2026-12-14T12:00:00Z",
+            &[synthetic_recipe()],
+            &other,
+        )
+        .expect("custom bundle signs")
+        .to_pretty_json()
+        .expect("custom bundle serializes");
+        let deny_custom = RegistryTrustPolicy::default();
+        assert!(matches!(
+            Registry::from_signed_bundle_with_policy(
+                &unpinned_bundle,
+                Some(&other.verifying_key().to_hex()),
+                &deny_custom
+            ),
+            Err(RegistryError::UntrustedKey(_))
+        ));
+        let allow_custom = RegistryTrustPolicy {
+            allow_unpinned_custom_key: true,
+            ..RegistryTrustPolicy::default()
+        };
+        let (_lab_reg, lab_tier) = Registry::from_signed_bundle_with_policy(
+            &unpinned_bundle,
+            Some(&other.verifying_key().to_hex()),
+            &allow_custom,
+        )
+        .expect("explicit lab policy accepts custom key");
+        assert_eq!(lab_tier, TrustTier::CustomKeyUnpinned);
+
+        // Newline or bad timestamp in key_id / issued_at rejected.
+        assert!(matches!(
+            SignedRegistryBundle::sign_with(
+                "bad\nkey",
+                "2026-12-14T12:00:00Z",
+                &[synthetic_recipe()],
+                &signer
+            ),
+            Err(RegistryError::InvalidBundle(_))
+        ));
+        assert!(matches!(
+            SignedRegistryBundle::sign_with(
+                "ok-key",
+                "not-a-timestamp",
+                &[synthetic_recipe()],
+                &signer
+            ),
+            Err(RegistryError::InvalidBundle(_))
         ));
     }
 }

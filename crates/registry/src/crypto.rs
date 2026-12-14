@@ -16,11 +16,19 @@ impl fmt::Debug for VerifyingKey {
 }
 
 impl VerifyingKey {
-    /// Parses a 64-character hexadecimal Ed25519 public key.
+    /// Parses a 64-character hexadecimal Ed25519 public key and rejects small-order keys.
     pub fn from_hex(hex: &str) -> Result<Self, CryptoError> {
         let bytes = decode_hex_fixed::<32>(hex)?;
-        unpack_point(&bytes)?;
-        Ok(Self(bytes))
+        Self::from_bytes(&bytes)
+    }
+
+    /// Parses a 32-byte Ed25519 public key and rejects non-canonical/small-order keys.
+    pub fn from_bytes(bytes: &[u8; 32]) -> Result<Self, CryptoError> {
+        let point = unpack_point(bytes)?;
+        if is_small_order_point(&point) {
+            return Err(CryptoError::InvalidPublicKey);
+        }
+        Ok(Self(*bytes))
     }
 
     /// Encodes this verifying key as 64 lowercase hexadecimal characters.
@@ -49,7 +57,13 @@ impl VerifyingKey {
         }
 
         let a_point = unpack_point(&self.0)?;
-        let _r_point = unpack_point(&r_bytes).map_err(|_| CryptoError::InvalidSignature)?;
+        if is_small_order_point(&a_point) {
+            return Err(CryptoError::InvalidPublicKey);
+        }
+        let r_point = unpack_point(&r_bytes).map_err(|_| CryptoError::InvalidSignature)?;
+        if is_small_order_point(&r_point) {
+            return Err(CryptoError::InvalidSignature);
+        }
 
         // h = SHA-512(R || A || M) mod L
         let mut hasher = Sha512::new();
@@ -479,6 +493,15 @@ fn add_points(p: &Point, q: &Point) -> Point {
         z: fe_mul(&g, &f),
         t: fe_mul(&e, &h),
     }
+}
+
+fn is_small_order_point(p: &Point) -> bool {
+    let p2 = add_points(p, p);
+    let p4 = add_points(&p2, &p2);
+    let p8 = add_points(&p4, &p4);
+    let mut id_bytes = [0u8; 32];
+    id_bytes[0] = 1;
+    constant_time_eq_32(&pack_point(&p8), &id_bytes)
 }
 
 fn cswap_point(p: &mut Point, q: &mut Point, bit: i64) {
@@ -936,6 +959,37 @@ mod tests {
         assert_eq!(
             VerifyingKey::from_hex("not-hex"),
             Err(CryptoError::InvalidEncoding)
+        );
+
+        // Small-order points (identity [1, 0..0] and order-2 point) must be rejected
+        // both as public keys A and as signature commitments R (cofactor-8 defense).
+        let mut id_bytes = [0u8; 32];
+        id_bytes[0] = 1;
+        assert_eq!(
+            VerifyingKey::from_bytes(&id_bytes),
+            Err(CryptoError::InvalidPublicKey)
+        );
+        let id_vk = VerifyingKey(id_bytes);
+        let mut forged_id_sig = [0u8; 64];
+        forged_id_sig[..32].copy_from_slice(&id_bytes);
+        assert_eq!(
+            id_vk.verify_bytes(msg, &forged_id_sig),
+            Err(CryptoError::InvalidPublicKey)
+        );
+
+        // Canonical order-2 torsion point: x=0, y=-1 = p-1 -> [0xec, 0xff..0xff, 0x7f]
+        let mut order2 = [0xffu8; 32];
+        order2[0] = 0xec;
+        order2[31] = 0x7f;
+        assert_eq!(
+            VerifyingKey::from_bytes(&order2),
+            Err(CryptoError::InvalidPublicKey)
+        );
+        let mut forged_r_sig = [0u8; 64];
+        forged_r_sig[..32].copy_from_slice(&order2);
+        assert_eq!(
+            vk.verify_bytes(msg, &forged_r_sig),
+            Err(CryptoError::InvalidSignature)
         );
     }
 }

@@ -10,11 +10,14 @@ pub use sha256::{hash_open_file, hash_path, Sha256};
 
 use registry::{Registry, RomEntry, SignatureStatus};
 use serde::{Deserialize, Serialize};
-use std::fs::{self, File, OpenOptions};
+use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use thiserror::Error;
 use transport::{CommandSpec, TransportError};
+
+static STAGE_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 /// Plain-language honesty notice required wherever backup UI/reports are shown (roadmap v0.3).
 pub const BACKUP_LIMITATION_NOTICE: &str =
@@ -40,6 +43,8 @@ pub enum VaultError {
     HashMismatch { expected: String, actual: String },
     #[error("unsafe archive entry: {0}")]
     UnsafeArchiveEntry(String),
+    #[error("unsafe symlink or non-regular file rejected: {0}")]
+    UnsafeFileType(String),
     #[error("verified stock restore image required before destructive step (S4): {0}")]
     MissingStockRestore(String),
     #[error("backup verification failed: {0}")]
@@ -139,39 +144,59 @@ pub fn resumable_download_and_verify(
         fs::create_dir_all(parent)?;
     }
 
-    // If destination already exists, verify it directly without re-downloading.
-    if dest.exists() {
-        let (actual_sha, actual_len) = hash_path(dest)?;
-        if actual_len == spec.expected_bytes && actual_sha == spec.expected_sha256 {
-            return Ok(VerifiedArtifact {
-                path: dest.to_path_buf(),
-                sha256: actual_sha,
-                bytes: actual_len,
-                resumed_from_bytes: actual_len,
-            });
+    // If destination already exists, verify regular-file SHA-256 directly without following symlinks.
+    match fs::symlink_metadata(dest) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(VaultError::UnsafeFileType(dest.display().to_string()));
+            }
+            let (actual_sha, actual_len) = hash_regular_file(dest)?;
+            if actual_len == spec.expected_bytes && actual_sha == spec.expected_sha256 {
+                return Ok(VerifiedArtifact {
+                    path: dest.to_path_buf(),
+                    sha256: actual_sha,
+                    bytes: actual_len,
+                    resumed_from_bytes: actual_len,
+                });
+            }
+            let _ = fs::remove_file(dest);
         }
-        let _ = fs::remove_file(dest);
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+        Err(err) => return Err(VaultError::Io(err)),
     }
 
     let part_path = part_path_for(dest);
-    let mut offset = if part_path.exists() {
-        let len = fs::metadata(&part_path)?.len();
-        if len > spec.expected_bytes {
-            let _ = fs::remove_file(&part_path);
-            0
-        } else {
-            len
+    let mut offset = match fs::symlink_metadata(&part_path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_file() {
+                return Err(VaultError::UnsafeFileType(part_path.display().to_string()));
+            }
+            let len = meta.len();
+            if len > spec.expected_bytes {
+                let _ = fs::remove_file(&part_path);
+                0
+            } else {
+                len
+            }
         }
-    } else {
-        0
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(err) => return Err(VaultError::Io(err)),
     };
     let resumed_from_bytes = offset;
 
     {
-        let mut part_file = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&part_path)?;
+        let mut opts = OpenOptions::new();
+        opts.create(true).append(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut part_file = opts.open(&part_path)?;
+        let open_meta = part_file.metadata()?;
+        if !open_meta.file_type().is_file() {
+            return Err(VaultError::UnsafeFileType(part_path.display().to_string()));
+        }
 
         while offset < spec.expected_bytes {
             let chunk = fetcher.fetch_range(&spec.url, offset)?;
@@ -199,7 +224,7 @@ pub fn resumable_download_and_verify(
         part_file.sync_all()?;
     }
 
-    let (actual_sha, actual_len) = hash_path(&part_path)?;
+    let (actual_sha, actual_len) = hash_regular_file(&part_path)?;
     if actual_len != spec.expected_bytes {
         if actual_len > spec.expected_bytes {
             let _ = fs::remove_file(&part_path);
@@ -219,6 +244,7 @@ pub fn resumable_download_and_verify(
     }
 
     fs::rename(&part_path, dest)?;
+    sync_parent_dir(dest);
     Ok(VerifiedArtifact {
         path: dest.to_path_buf(),
         sha256: actual_sha,
@@ -227,8 +253,144 @@ pub fn resumable_download_and_verify(
     })
 }
 
-/// Opens `path`, verifies SHA-256 and `expected_bytes` over the exact open [`File`] handle
-/// (eliminating check-then-swap gaps), and returns the rewound handle ready for streaming.
+/// Private, read-only staged copy of a verified payload for external CLI consumption (`fastboot`/`adb`),
+/// eliminating check-then-swap TOCTOU races on user-writable directories (P0-1).
+#[derive(Debug)]
+pub struct VerifiedFlashStage {
+    dir: PathBuf,
+    file_path: PathBuf,
+    sha256: String,
+    bytes: u64,
+}
+
+impl VerifiedFlashStage {
+    /// Returns the staged read-only filesystem path inside an app-owned `0700` directory.
+    pub fn path(&self) -> &Path {
+        &self.file_path
+    }
+
+    /// Returns the verified SHA-256 digest of the staged payload.
+    pub fn sha256(&self) -> &str {
+        &self.sha256
+    }
+
+    /// Returns the verified byte length of the staged payload.
+    pub fn bytes(&self) -> u64 {
+        self.bytes
+    }
+}
+
+impl Drop for VerifiedFlashStage {
+    fn drop(&mut self) {
+        if let Ok(mut perms) = fs::metadata(&self.file_path).map(|m| m.permissions()) {
+            if perms.readonly() {
+                #[allow(clippy::permissions_set_readonly_false)]
+                perms.set_readonly(false);
+                let _ = fs::set_permissions(&self.file_path, perms);
+            }
+        }
+        let _ = fs::remove_file(&self.file_path);
+        let _ = fs::remove_dir_all(&self.dir);
+    }
+}
+
+/// Verifies `source_path` safely without following symlinks and copies bytes directly from the
+/// verified file descriptor into a private read-only staging file (P0-1).
+pub fn stage_verified_file_for_flash(
+    source_path: &Path,
+    expected_sha256: &str,
+    expected_bytes: Option<u64>,
+    label: &str,
+) -> Result<VerifiedFlashStage, VaultError> {
+    let (mut src_file, sha256, bytes) =
+        open_verified_for_flash(source_path, expected_sha256, expected_bytes)?;
+
+    let safe_label: String = label
+        .chars()
+        .map(|ch| {
+            if ch.is_ascii_alphanumeric() || ch == '_' || ch == '-' {
+                ch
+            } else {
+                '_'
+            }
+        })
+        .take(48)
+        .collect();
+    let leaf = if safe_label.is_empty() {
+        "payload.bin".to_string()
+    } else {
+        format!("{safe_label}.bin")
+    };
+
+    let base_tmp = std::env::temp_dir();
+    let seq = STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let stage_dir = base_tmp.join(format!("rompilot-stage-{}-{seq}", std::process::id()));
+    let mut dir_builder = DirBuilder::new();
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        dir_builder.mode(0o700);
+    }
+    dir_builder.create(&stage_dir)?;
+
+    let staged_path = stage_dir.join(leaf);
+    let write_res: Result<(), VaultError> = (|| {
+        let mut opts = OpenOptions::new();
+        opts.write(true).create_new(true);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::OpenOptionsExt;
+            opts.mode(0o600);
+        }
+        let mut dst = opts.open(&staged_path)?;
+        let mut hasher = Sha256::new();
+        let mut copied: u64 = 0;
+        let mut buf = [0u8; 64 * 1024];
+        loop {
+            let n = src_file.read(&mut buf)?;
+            if n == 0 {
+                break;
+            }
+            hasher.update(&buf[..n]);
+            dst.write_all(&buf[..n])?;
+            copied = copied.saturating_add(n as u64);
+        }
+        let copied_sha = hasher.finalize_hex();
+        if copied != bytes {
+            return Err(VaultError::TruncatedFile {
+                expected: bytes,
+                actual: copied,
+            });
+        }
+        if copied_sha != sha256 {
+            return Err(VaultError::HashMismatch {
+                expected: sha256.clone(),
+                actual: copied_sha,
+            });
+        }
+        dst.sync_all()?;
+        drop(dst);
+        let mut perms = fs::metadata(&staged_path)?.permissions();
+        perms.set_readonly(true);
+        fs::set_permissions(&staged_path, perms)?;
+        Ok(())
+    })();
+
+    if let Err(err) = write_res {
+        let _ = fs::remove_dir_all(&stage_dir);
+        return Err(err);
+    }
+
+    Ok(VerifiedFlashStage {
+        dir: stage_dir,
+        file_path: staged_path,
+        sha256,
+        bytes,
+    })
+}
+
+/// Opens `path` cleanly (rejecting symlinks and non-regular files), verifies SHA-256 and
+/// `expected_bytes` over the exact open [`File`] handle, and returns the rewound handle.
 pub fn open_verified_for_flash(
     path: &Path,
     expected_sha256: &str,
@@ -240,7 +402,22 @@ pub fn open_verified_for_flash(
             actual: expected_sha256.to_string(),
         });
     }
+    let link_meta = fs::symlink_metadata(path)?;
+    if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+        return Err(VaultError::UnsafeFileType(path.display().to_string()));
+    }
     let mut file = File::open(path)?;
+    let open_meta = file.metadata()?;
+    if !open_meta.file_type().is_file() {
+        return Err(VaultError::UnsafeFileType(path.display().to_string()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if link_meta.dev() != open_meta.dev() || link_meta.ino() != open_meta.ino() {
+            return Err(VaultError::UnsafeFileType(path.display().to_string()));
+        }
+    }
     let (actual_sha, actual_len) = hash_open_file(&mut file)?;
     if let Some(expected) = expected_bytes {
         if actual_len != expected {
@@ -257,6 +434,37 @@ pub fn open_verified_for_flash(
         });
     }
     Ok((file, actual_sha, actual_len))
+}
+
+fn hash_regular_file(path: &Path) -> Result<(String, u64), VaultError> {
+    let link_meta = fs::symlink_metadata(path)?;
+    if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
+        return Err(VaultError::UnsafeFileType(path.display().to_string()));
+    }
+    let mut file = File::open(path)?;
+    let open_meta = file.metadata()?;
+    if !open_meta.file_type().is_file() {
+        return Err(VaultError::UnsafeFileType(path.display().to_string()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if link_meta.dev() != open_meta.dev() || link_meta.ino() != open_meta.ino() {
+            return Err(VaultError::UnsafeFileType(path.display().to_string()));
+        }
+    }
+    Ok(hash_open_file(&mut file)?)
+}
+
+fn sync_parent_dir(path: &Path) {
+    #[cfg(unix)]
+    if let Some(parent) = path.parent() {
+        if let Ok(dir) = File::open(parent) {
+            let _ = dir.sync_all();
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = path;
 }
 
 /// Verifies a stock restore image is present on disk and matches its signed SHA-256 (S4).
@@ -514,13 +722,15 @@ fn is_valid_sha256_hex(digest: &str) -> bool {
 mod tests {
     use super::{
         create_verified_backup, open_verified_for_flash, restore_and_verify_backup,
-        resumable_download_and_verify, verify_backup_on_disk, verify_stock_restore_on_disk,
-        BackupSource, DownloadChunk, DownloadFetcher, DownloadSpec, RestoreTarget, Sha256,
-        VaultError, BACKUP_LIMITATION_NOTICE, DEFAULT_ALLOWED_DOWNLOAD_HOSTS,
+        resumable_download_and_verify, stage_verified_file_for_flash, verify_backup_on_disk,
+        verify_stock_restore_on_disk, BackupSource, DownloadChunk, DownloadFetcher, DownloadSpec,
+        RestoreTarget, Sha256, VaultError, BACKUP_LIMITATION_NOTICE,
+        DEFAULT_ALLOWED_DOWNLOAD_HOSTS,
     };
     use registry::{
-        BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, HardwareAttestation, RecipeActionKind,
-        Registry, RomEntry, UnlockPolicy, VariantConstraints,
+        BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, EphemeralSigningKey,
+        HardwareAttestation, RecipeActionKind, Registry, RomEntry, SignedRegistryBundle,
+        UnlockPolicy, VariantConstraints,
     };
     use std::cell::RefCell;
     use std::collections::BTreeMap;
@@ -649,7 +859,16 @@ mod tests {
             variant_constraints: VariantConstraints::default(),
             hardware_attestation: HardwareAttestation::default(),
         };
-        let verified = Registry::from_verified_recipes(vec![recipe]);
+        let signer = EphemeralSigningKey::from_seed([0x21; 32]);
+        let bundle = SignedRegistryBundle::sign_with(
+            "vault-test-key",
+            "2026-12-14T12:00:00Z",
+            &[recipe],
+            &signer,
+        )
+        .expect("vault test bundle should sign");
+        let verified = Registry::from_signed_bundle(&bundle, &signer.verifying_key())
+            .expect("vault test bundle should verify");
         assert!(DownloadSpec::from_verified_rom(
             &verified,
             &rom,
@@ -787,6 +1006,51 @@ mod tests {
             restore_and_verify_backup(&backup_root, &mut restore_target),
             Err(VaultError::TruncatedFile { .. })
         ));
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn verified_flash_stage_isolates_read_only_copy_and_rejects_symlinks() {
+        let dir = test_temp_dir("stage");
+        fs::create_dir_all(&dir).expect("create stage test dir");
+        let src = dir.join("boot.img");
+        let bytes = b"verified-boot-image-content";
+        let sha = Sha256::digest_hex(bytes);
+        fs::write(&src, bytes).expect("write source");
+
+        let staged_path_copy = {
+            let stage = stage_verified_file_for_flash(&src, &sha, Some(bytes.len() as u64), "boot")
+                .expect("staging regular verified file succeeds");
+            assert_eq!(stage.sha256(), sha);
+            assert_eq!(stage.bytes(), bytes.len() as u64);
+            assert_eq!(fs::read(stage.path()).expect("read staged"), bytes);
+            assert!(fs::metadata(stage.path())
+                .expect("staged metadata")
+                .permissions()
+                .readonly());
+            stage.path().to_path_buf()
+        };
+        assert!(
+            !staged_path_copy.exists(),
+            "VerifiedFlashStage must remove staged file on Drop"
+        );
+
+        assert!(matches!(
+            open_verified_for_flash(&dir, &sha, None),
+            Err(VaultError::UnsafeFileType(_))
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let link = dir.join("boot-link.img");
+            symlink(&src, &link).expect("create symlink");
+            assert!(matches!(
+                open_verified_for_flash(&link, &sha, Some(bytes.len() as u64)),
+                Err(VaultError::UnsafeFileType(_))
+            ));
+        }
 
         let _ = fs::remove_dir_all(&dir);
     }

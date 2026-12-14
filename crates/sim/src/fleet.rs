@@ -284,7 +284,7 @@ impl Transport for SimFleetTransport {
                 if stage != FleetStage::AdbSystem && stage != FleetStage::BootedCustomRom {
                     return Err(TransportError::Disconnected);
                 }
-                let key = cmd.args.last().map(String::as_str).unwrap_or("");
+                let key = cmd.args().last().map(String::as_str).unwrap_or("");
                 let val = match key {
                     "ro.product.device" => self.spec.codename.to_string(),
                     "ro.product.model" => self.spec.model.to_string(),
@@ -356,6 +356,7 @@ impl Transport for SimFleetTransport {
                     "anti" => Some(self.anti_rollback.to_string()),
                     "is-userspace" => Some("no".to_string()),
                     "hw-revision" => Some(self.spec.sku.to_string()),
+                    "hwc" if !self.region.is_empty() => Some(self.region.clone()),
                     "ro.carrier" if !self.carrier.is_empty() => Some(self.carrier.clone()),
                     "project_name" if !self.project_name.is_empty() => {
                         Some(self.project_name.clone())
@@ -415,7 +416,7 @@ impl Transport for SimFleetTransport {
                         stderr: "oem unlock not permitted".to_string(),
                     });
                 }
-                let supplied_key = cmd.args.last().map(String::as_str).unwrap_or("");
+                let supplied_key = cmd.args().last().map(String::as_str).unwrap_or("");
                 if supplied_key != SYNTHETIC_MOTO_UNLOCK_KEY {
                     return Err(TransportError::NonZeroExit {
                         program: "fastboot".to_string(),
@@ -497,7 +498,7 @@ impl Transport for SimFleetTransport {
                 })
             }
             _ => Err(TransportError::NonZeroExit {
-                program: cmd.program.binary_name().to_string(),
+                program: cmd.program().binary_name().to_string(),
                 code: 1,
                 stderr: "unsupported command in fleet simulator".to_string(),
             }),
@@ -699,7 +700,7 @@ fn verify_oracle_and_refusals(
         None,
     )
     .map_err(|e| e.to_string())?;
-    let zero_writes_on_refusal = blocked_t.commands().iter().all(|c| c.read_only);
+    let zero_writes_on_refusal = blocked_t.commands().iter().all(|c| c.is_read_only());
     let carrier_refusal_verified = blocked_assess.verdict_kind == "UnlockBlocked"
         && region_ok
         && matches!(exec_refused, FirstFlightOutcome::Refused { .. })
@@ -769,7 +770,7 @@ fn run_lifeline_family_gates(
     )
     .map_err(|e| e.to_string())?;
     let dry_ok = matches!(dry, LifelineOutcome::DryRunValidated { .. })
-        && dry_t.commands().iter().all(|c| c.read_only);
+        && dry_t.commands().iter().all(|c| c.is_read_only());
 
     let consent_res = execute_lifeline_restore(
         &dry_t,
@@ -1023,7 +1024,7 @@ fn run_sim_fleet_family_in_dir(
         )
         .map_err(|e| e.to_string())?;
         let ll_dry_ok = matches!(ll_dry, LifelineOutcome::DryRunValidated { .. })
-            && ll_dry_t.commands().iter().all(|c| c.read_only);
+            && ll_dry_t.commands().iter().all(|c| c.is_read_only());
 
         let ff_dry_t = SimFleetTransport::new(
             family_spec(family),
@@ -1046,7 +1047,7 @@ fn run_sim_fleet_family_in_dir(
         )
         .map_err(|e| e.to_string())?;
         let ff_dry_ok = matches!(ff_dry, FirstFlightOutcome::DryRunValidated { .. })
-            && ff_dry_t.commands().iter().all(|c| c.read_only);
+            && ff_dry_t.commands().iter().all(|c| c.is_read_only());
 
         let all_gates_passed = oracle_ok && ll_dry_ok && ff_dry_ok;
         return Ok(SimFleetFamilyGateResult {
@@ -1203,7 +1204,7 @@ fn run_sim_fleet_family_in_dir(
         )
         .map_err(|e| e.to_string())?,
         FirstFlightOutcome::DryRunValidated { .. }
-    ) && ff_dry_t.commands().iter().all(|c| c.read_only);
+    ) && ff_dry_t.commands().iter().all(|c| c.is_read_only());
 
     let ff_consent_ok = matches!(
         execute_first_flight_install(

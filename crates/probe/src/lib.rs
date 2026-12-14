@@ -1,9 +1,15 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod diagnostics;
 pub mod pairing;
 pub mod qr;
 pub mod report;
 
+pub use diagnostics::{
+    build_opt_in_diagnostics_bundle, scrub_diagnostic_text, DiagnosticJournalEntry,
+    DiagnosticsBundle, DiagnosticsConsent, DiagnosticsRequest, DiagnosticsSecurityPosture,
+    DIAGNOSTICS_PRIVACY_NOTICE, DIAGNOSTICS_SCHEMA_VERSION,
+};
 pub use pairing::{
     discover_devices, discover_mdns_services, pair_and_connect_with_code, pair_from_qr_mdns,
     parse_adb_devices, parse_mdns_services, redact_target, DeviceConnectionState, DiscoveredDevice,
@@ -107,6 +113,8 @@ pub enum ProbeError {
     MissingRequiredField(&'static str),
     #[error("unparsable probe output: {0}")]
     UnparsableOutput(String),
+    #[error("explicit opt-in consent is required before generating diagnostics")]
+    DiagnosticsOptInRequired,
 }
 
 /// Replaces values of sensitive property keys with `"[REDACTED]"` in place.
@@ -350,6 +358,9 @@ pub fn probe_fastboot_read_only(
         "carrier",
         "project_name",
         "unlock_ability",
+        "hwc",
+        "region",
+        "variant",
     ] {
         let _ = query_fastboot_var(transport, target, extra_var, &mut vars)?;
     }
@@ -397,7 +408,7 @@ pub fn extract_motorola_unlock_data(
     }
 
     let mut chunks = Vec::new();
-    for line in combined.lines() {
+    for (line_idx, line) in combined.lines().enumerate() {
         let trimmed = line.trim();
         let Some(after) = trimmed.strip_prefix("(bootloader)") else {
             continue;
@@ -414,7 +425,8 @@ pub fn extract_motorola_unlock_data(
             || !chunk.bytes().any(|b| b.is_ascii_hexdigit())
         {
             return Err(ProbeError::UnparsableOutput(format!(
-                "invalid Motorola unlock data chunk: '{chunk}'"
+                "invalid Motorola unlock data chunk at line {}",
+                line_idx + 1
             )));
         }
         chunks.push(chunk);
@@ -596,9 +608,9 @@ mod tests {
 
     impl Transport for StubTransport {
         fn execute(&self, spec: &CommandSpec) -> Result<CommandOutput, TransportError> {
-            assert!(spec.read_only);
-            let args: Vec<&str> = spec.args.iter().map(String::as_str).collect();
-            match (spec.program, args.as_slice()) {
+            assert!(spec.is_read_only());
+            let args: Vec<&str> = spec.args().iter().map(String::as_str).collect();
+            match (spec.program(), args.as_slice()) {
                 (TransportProgram::Adb, ["shell", "getprop", key])
                 | (TransportProgram::Adb, ["-s", _, "shell", "getprop", key]) => {
                     let stdout = self.responses.get(*key).cloned().unwrap_or_default();
@@ -641,7 +653,7 @@ mod tests {
                     }
                 }
                 _ => Err(TransportError::NonZeroExit {
-                    program: spec.program.binary_name().to_string(),
+                    program: spec.program().binary_name().to_string(),
                     code: 1,
                     stderr: "unexpected command".to_string(),
                 }),

@@ -391,12 +391,26 @@ fn check_variant_constraints(
     evidence: &mut Vec<EvidenceItem>,
 ) -> Option<Verdict> {
     let constraints = &recipe.variant_constraints;
+    let found_region = ["ro.boot.hwc", "fastboot.hwc", "fastboot.region"]
+        .into_iter()
+        .find_map(|key| {
+            profile
+                .properties
+                .get(key)
+                .filter(|val| !val.trim().is_empty())
+                .map(|val| (key, val))
+        });
 
     if !constraints.allowed_regions.is_empty() {
-        if let Some(hwc) = profile.properties.get("ro.boot.hwc") {
+        if let Some((key, hwc)) = found_region {
             evidence.push(EvidenceItem {
-                source: "probe".to_string(),
-                key: "ro.boot.hwc".to_string(),
+                source: if key.starts_with("fastboot.") {
+                    "fastboot"
+                } else {
+                    "probe"
+                }
+                .to_string(),
+                key: key.to_string(),
                 value: hwc.clone(),
             });
             let trimmed = hwc.trim();
@@ -483,6 +497,16 @@ fn check_variant_constraints(
         }
     }
 
+    if !constraints.allowed_regions.is_empty() && found_region.is_none() {
+        return Some(Verdict::UnknownDevice {
+            reason: format!(
+                "Hardware region (ro.boot.hwc / fastboot.hwc / fastboot.region) is absent for recipe requiring allowed_regions {:?}; failing closed (S1, S2).",
+                constraints.allowed_regions
+            ),
+            evidence: evidence.clone(),
+        });
+    }
+
     None
 }
 
@@ -502,6 +526,16 @@ fn fastboot_identity_mismatch(profile: &DeviceProfile) -> Option<String> {
         if fb_var != sku {
             return Some(format!(
                 "Fastboot variant '{fb_var}' disagrees with Android SKU '{sku}'; failing closed (S2)."
+            ));
+        }
+    }
+    if let (Some(fb_sku), Some(sku)) = (
+        profile.properties.get("fastboot.hw-revision"),
+        profile.sku.as_deref(),
+    ) {
+        if !fb_sku.trim().is_empty() && fb_sku != sku {
+            return Some(format!(
+                "Fastboot hw-revision '{fb_sku}' disagrees with Android SKU '{sku}'; failing closed (S2)."
             ));
         }
     }
@@ -656,10 +690,24 @@ mod tests {
     use super::Verdict;
     use probe::{DeviceProfile, TransportMode};
     use registry::{
-        BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, HardwareAttestation, RecipeActionKind,
-        Registry, RomEntry, UnlockPolicy, VariantConstraints,
+        BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, EphemeralSigningKey,
+        HardwareAttestation, RecipeActionKind, Registry, RomEntry, SignedRegistryBundle,
+        UnlockPolicy, VariantConstraints,
     };
     use std::collections::BTreeMap;
+
+    fn signed_test_registry(recipes: Vec<DeviceRecipe>) -> Registry {
+        let signer = EphemeralSigningKey::from_seed([0x31; 32]);
+        let bundle = SignedRegistryBundle::sign_with(
+            "verdict-test-key",
+            "2026-12-14T12:00:00Z",
+            &recipes,
+            &signer,
+        )
+        .expect("verdict test bundle signs");
+        Registry::from_signed_bundle(&bundle, &signer.verifying_key())
+            .expect("verdict test bundle verifies")
+    }
 
     fn sim_profile() -> DeviceProfile {
         DeviceProfile {
@@ -724,16 +772,14 @@ mod tests {
 
     #[test]
     fn matching_recipe_without_roms_returns_no_verified_rom() {
-        let registry =
-            Registry::from_verified_recipes(vec![sim_recipe(None, false, UnlockPolicy::Allowed)]);
+        let registry = signed_test_registry(vec![sim_recipe(None, false, UnlockPolicy::Allowed)]);
         let verdict = super::evaluate(&sim_profile(), &registry);
         assert_eq!(verdict.kind_label(), "NoVerifiedRom");
     }
 
     #[test]
     fn anti_rollback_and_locked_bootloader_require_prerequisites() {
-        let registry =
-            Registry::from_verified_recipes(vec![sim_recipe(Some(5), true, UnlockPolicy::Allowed)]);
+        let registry = signed_test_registry(vec![sim_recipe(Some(5), true, UnlockPolicy::Allowed)]);
         let mut profile = sim_profile();
         profile.bootloader_unlocked = Some(false);
         let verdict = super::evaluate(&profile, &registry);
@@ -747,7 +793,7 @@ mod tests {
 
     #[test]
     fn blocked_unlock_policy_and_oem_unsupported_return_unlock_blocked() {
-        let blocked_registry = Registry::from_verified_recipes(vec![sim_recipe(
+        let blocked_registry = signed_test_registry(vec![sim_recipe(
             Some(1),
             true,
             UnlockPolicy::Blocked {
@@ -760,7 +806,7 @@ mod tests {
         assert_eq!(verdict.kind_label(), "UnlockBlocked");
 
         let allowed_registry =
-            Registry::from_verified_recipes(vec![sim_recipe(Some(1), true, UnlockPolicy::Allowed)]);
+            signed_test_registry(vec![sim_recipe(Some(1), true, UnlockPolicy::Allowed)]);
         locked
             .properties
             .insert("ro.oem_unlock_supported".to_string(), "0".to_string());
@@ -770,8 +816,7 @@ mod tests {
 
     #[test]
     fn fastboot_mismatch_and_sku_mismatch_fail_closed() {
-        let registry =
-            Registry::from_verified_recipes(vec![sim_recipe(Some(1), true, UnlockPolicy::Allowed)]);
+        let registry = signed_test_registry(vec![sim_recipe(Some(1), true, UnlockPolicy::Allowed)]);
 
         let mut bad_sku = sim_profile();
         bad_sku.sku = Some("WRONG-SKU".to_string());
@@ -790,8 +835,7 @@ mod tests {
 
     #[test]
     fn satisfied_verified_device_returns_supported_and_assessment() {
-        let registry =
-            Registry::from_verified_recipes(vec![sim_recipe(Some(2), true, UnlockPolicy::Allowed)]);
+        let registry = signed_test_registry(vec![sim_recipe(Some(2), true, UnlockPolicy::Allowed)]);
         let assessment = super::assess(&sim_profile(), &registry);
         assert_eq!(assessment.verdict_kind, "Supported");
         assert!(assessment.registry_verified);
@@ -817,7 +861,13 @@ mod tests {
             allowed_regions: vec!["NA".to_string(), "EU".to_string()],
             blocked_project_ids: vec!["SIM_MOTO_TMO".to_string()],
         };
-        let registry = Registry::from_verified_recipes(vec![moto]);
+        let registry = signed_test_registry(vec![moto]);
+
+        // Absent ro.boot.hwc/fastboot.hwc must fail closed when allowed_regions is configured (P1-1).
+        let absent_region = sim_profile();
+        let absent_verdict = super::evaluate(&absent_region, &registry);
+        assert_eq!(absent_verdict.kind_label(), "UnknownDevice");
+        assert!(absent_verdict.reason().contains("Hardware region"));
 
         let mut vzw_profile = sim_profile();
         vzw_profile
@@ -835,6 +885,9 @@ mod tests {
 
         let mut locked_ability = sim_profile();
         locked_ability.bootloader_unlocked = Some(false);
+        locked_ability
+            .properties
+            .insert("ro.boot.hwc".to_string(), "NA".to_string());
         locked_ability
             .properties
             .insert("fastboot.unlock_ability".to_string(), "0".to_string());
@@ -855,5 +908,12 @@ mod tests {
             ok_assess.unlock_method,
             BootloaderUnlockMethod::MotorolaOemUnlockKey
         );
+
+        let mut fastboot_hw_rev_mismatch = ok_profile;
+        fastboot_hw_rev_mismatch
+            .properties
+            .insert("fastboot.hw-revision".to_string(), "WRONG-SKU".to_string());
+        let fb_sku_verdict = super::evaluate(&fastboot_hw_rev_mismatch, &registry);
+        assert_eq!(fb_sku_verdict.kind_label(), "UnknownDevice");
     }
 }
