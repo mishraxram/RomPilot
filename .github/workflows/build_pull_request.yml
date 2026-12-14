@@ -72,6 +72,12 @@ jobs:
           cargo clippy --workspace --all-targets --locked -- -D warnings
           cargo test --workspace --locked
 
+      - name: Release workflow scripts & YAML check
+        run: |
+          python3 -m unittest discover -s .github/workflows -p "test_*.py" -v
+          python3 .github/workflows/generate_release_notes.py --dry-run --output "${RUNNER_TEMP:-/tmp}/pr-notes.md"
+          python3 .github/workflows/notify_telegram.py --dry-run
+
   windows-check:
     needs: detect
     if: needs.detect.outputs.rust == 'true'
