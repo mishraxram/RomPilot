@@ -21,5 +21,5 @@ During initial `v0.0` setup, root `/LICENSE` held the `Apache-2.0` template from
 
 ## Alternatives considered
 
-- **Apache-2.0 (currently present in root `LICENSE`):** Provides permissive terms and an explicit patent grant, but does not allow incorporating and redistributing GPL-3.0 code from projects like OpenAndroidInstaller under Apache-2.0 terms (`mind.md` D-005).
+- **Apache-2.0 (previously present in root `LICENSE`):** Provides permissive terms and an explicit patent grant, but does not allow incorporating and redistributing GPL-3.0 code from projects like OpenAndroidInstaller under Apache-2.0 terms (`mind.md` D-005).
 - **MIT:** Permissive and simple, but similarly prevents redistributing GPL-3.0 components under MIT and lacks Apache-2.0's explicit patent clause.

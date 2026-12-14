@@ -29,7 +29,7 @@
 - [x] Cargo workspace and crate skeletons (`Cargo.toml`, `crates/{transport,probe,registry,verdict,planner,executor,sim}`)
 - [x] Tauri 2 + React app in `apps/desktop` (`lint`/`typecheck`/`4/4` tests/`build` + `rompilot-desktop` clippy/unit test pass)
 - [x] `sim` crate answers a fake scan (`crates/sim` `2/2` tests pass)
-- [ ] CI green on a pull request (not verified — working tree uncommitted)
+- [ ] CI green on a pull request (not verified — committed on `dev`, awaiting push/PR)
 - [ ] `PR gate` set as required check on `main` (not verified)
 - [x] ADRs for D-001 to D-005 (`docs/adr/0001`–`0005` + `docs/adr/README.md`)
 
