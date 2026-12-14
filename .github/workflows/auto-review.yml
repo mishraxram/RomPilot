@@ -36,7 +36,7 @@ jobs:
             const areas = {
               transport: /^crates\/transport\//, probe: /^crates\/probe\//, registry: /^(crates\/registry|registry)\//,
               verdict: /^crates\/verdict\//, planner: /^crates\/planner\//, executor: /^crates\/executor\//,
-              ui: /^apps\/desktop\//, ci: /^\.github\//, documentation: /\.md$/,
+              sim: /^crates\/sim\//, ui: /^apps\/desktop\//, ci: /^\.github\//, documentation: /\.md$/,
             };
             const labels = Object.keys(areas).filter((k) => names.some((n) => areas[k].test(n)));
             const critical = names.some((n) => /^(crates\/(transport|planner|executor|registry)|registry)\//.test(n));

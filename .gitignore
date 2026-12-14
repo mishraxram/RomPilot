@@ -1,0 +1,14 @@
+# Build artifacts & dependencies
+/target/
+/apps/desktop/node_modules/
+/apps/desktop/dist/
+/perf/
+
+# Gravitas local session state
+/.gravitas/
+
+# Editor & OS files
+.DS_Store
+*.swp
+*.swo
+*.log

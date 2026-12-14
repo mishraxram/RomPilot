@@ -16,7 +16,7 @@
 <!-- Required for transport, planner, executor or registry changes: invariants touched, test/simulator output, hardware tested. -->
 
 ## Testing
-- [ ] `cargo clippy` and `cargo test` pass
+- [ ] `cargo fmt --all --check`, `cargo clippy`, and `cargo test` pass
 - [ ] Web lint, typecheck and tests pass (if UI changed)
 - [ ] Simulator fault-injection covers new steps
 - [ ] Hardware tested (model / codename / firmware): 

@@ -1,0 +1,6 @@
+{
+  "identifier": "default",
+  "description": "Minimal default capability for RomPilot v0.0 Bedrock (no shell, filesystem, or network plugins)",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

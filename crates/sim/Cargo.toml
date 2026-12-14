@@ -1,0 +1,13 @@
+[package]
+name = "sim"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+probe.workspace = true
+registry.workspace = true
+serde.workspace = true
+transport.workspace = true
+verdict.workspace = true
