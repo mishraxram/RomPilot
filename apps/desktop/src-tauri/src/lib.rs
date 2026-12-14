@@ -8,11 +8,14 @@ use probe::{
 use registry::Registry;
 use serde::Serialize;
 use sim::{
-    evaluate_sim_oracle_scenario, run_fake_scan, run_fake_scout_scan, SimOracleOutcome,
-    SimOracleScenario, SimTransport, SimulatedPhone,
+    evaluate_sim_oracle_scenario, run_fake_scan, run_fake_scout_scan,
+    run_sim_vault_scenario as run_sim_vault_core, SimOracleOutcome, SimOracleScenario,
+    SimTransport, SimVaultOutcome, SimVaultScenario, SimulatedPhone,
 };
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use transport::{CommandOutput, CommandSpec, ProcessTransport, Transport, TransportError};
+use vault::{open_verified_for_flash, BACKUP_LIMITATION_NOTICE};
 use verdict::{assess, OracleAssessment};
 
 /// JSON-serializable response returned by the v0.0 Bedrock `run_sim_scan` command.
@@ -58,6 +61,16 @@ pub struct OracleEvaluationDto {
     pub assessment: OracleAssessment,
     pub signature_error: Option<String>,
     pub loaded_recipes_count: usize,
+}
+
+/// Fail-closed v0.3 Vault artifact SHA-256 verification response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ArtifactVerifyDto {
+    pub verified: bool,
+    pub actual_sha256: Option<String>,
+    pub bytes: Option<u64>,
+    pub message: String,
+    pub backup_limitation_notice: String,
 }
 
 struct CountingTransport<T> {
@@ -415,6 +428,42 @@ fn run_sim_oracle_scenario(scenario: SimOracleScenario) -> Result<SimOracleOutco
     evaluate_sim_oracle_scenario(scenario).map_err(|err| err.to_string())
 }
 
+/// Runs a synthetic v0.3 Vault check (resumable download, corruption/truncation, archive safety, or backup/restore).
+#[tauri::command]
+fn run_sim_vault_check(scenario: SimVaultScenario) -> Result<SimVaultOutcome, String> {
+    run_sim_vault_core(scenario).map_err(|err| err.to_string())
+}
+
+/// Verifies a local ROM or stock restore artifact's SHA-256 over the exact open file handle.
+#[tauri::command]
+fn verify_local_artifact_sha256(
+    file_path: String,
+    expected_sha256: String,
+) -> Result<ArtifactVerifyDto, String> {
+    let trimmed_path = file_path.trim();
+    let trimmed_sha = expected_sha256.trim().to_ascii_lowercase();
+    if trimmed_path.is_empty() || trimmed_path.contains("..") {
+        return Err("Provide a clean file path without '..' traversal.".to_string());
+    }
+
+    match open_verified_for_flash(Path::new(trimmed_path), &trimmed_sha, None) {
+        Ok((_file, sha256, bytes)) => Ok(ArtifactVerifyDto {
+            verified: true,
+            actual_sha256: Some(sha256),
+            bytes: Some(bytes),
+            message: format!("SHA-256 verified ({bytes} bytes)."),
+            backup_limitation_notice: BACKUP_LIMITATION_NOTICE.to_string(),
+        }),
+        Err(err) => Ok(ArtifactVerifyDto {
+            verified: false,
+            actual_sha256: None,
+            bytes: None,
+            message: format!("Artifact rejected (fail-closed): {err}"),
+            backup_limitation_notice: BACKUP_LIMITATION_NOTICE.to_string(),
+        }),
+    }
+}
+
 /// Launches the RomPilot Tauri 2 desktop application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -428,6 +477,8 @@ pub fn run() {
             run_scout_scan,
             evaluate_oracle_verdict,
             run_sim_oracle_scenario,
+            run_sim_vault_check,
+            verify_local_artifact_sha256,
         ])
         .run(tauri::generate_context!())
     {
@@ -440,9 +491,9 @@ mod tests {
     use super::{
         discover_scout_devices, evaluate_oracle_verdict, generate_pairing_qr,
         pair_wireless_from_qr, pair_wireless_with_code, run_scout_scan, run_sim_oracle_scenario,
-        run_sim_scan,
+        run_sim_scan, run_sim_vault_check, verify_local_artifact_sha256,
     };
-    use sim::{SimOracleScenario, SimulatedPhone};
+    use sim::{SimOracleScenario, SimVaultScenario, SimulatedPhone};
 
     #[test]
     fn sim_scan_returns_fail_closed_redacted_read_only_response() {
@@ -608,5 +659,34 @@ mod tests {
             .expect("empty registry returns fail-closed dto");
         assert_eq!(unverified.assessment.verdict_kind, "UnknownDevice");
         assert!(!unverified.assessment.registry_verified);
+    }
+
+    #[test]
+    fn vault_sim_checks_and_local_sha256_verification_fail_closed() {
+        let vault_outcome = run_sim_vault_check(SimVaultScenario::BackupAndRestoreVerified)
+            .expect("sim vault check succeeds");
+        assert!(vault_outcome.passed);
+        assert!(!vault_outcome.includes_app_data);
+        assert!(vault_outcome.limitation_notice.contains("NOT backed up"));
+
+        let dir = std::env::temp_dir().join(format!("rompilot-tauri-vault-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file_path = dir.join("artifact.bin");
+        let bytes = b"rompilot-verified-image";
+        std::fs::write(&file_path, bytes).expect("write test artifact");
+        let good_sha = vault::Sha256::digest_hex(bytes);
+
+        let ok = verify_local_artifact_sha256(file_path.to_string_lossy().to_string(), good_sha)
+            .expect("verify returns dto");
+        assert!(ok.verified);
+        assert_eq!(ok.bytes, Some(bytes.len() as u64));
+
+        let bad =
+            verify_local_artifact_sha256(file_path.to_string_lossy().to_string(), "0".repeat(64))
+                .expect("mismatch returns fail-closed dto");
+        assert!(!bad.verified);
+
+        assert!(verify_local_artifact_sha256("../escape.bin".to_string(), "0".repeat(64)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

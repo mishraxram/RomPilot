@@ -174,6 +174,58 @@ impl CommandSpec {
         })
     }
 
+    /// Builds a Vault-only `adb pull <remote_path> <local_path>` specification.
+    ///
+    /// Intentionally NOT allowlisted in [`Self::validate_scout_safe`].
+    pub fn adb_pull(
+        target: Option<&str>,
+        remote_path: &str,
+        local_path: &str,
+    ) -> Result<Self, TransportError> {
+        validate_android_media_path(remote_path)?;
+        validate_local_path_arg(local_path)?;
+        let mut args = Vec::new();
+        if let Some(t) = target {
+            validate_target(t)?;
+            args.push("-s".to_string());
+            args.push(t.to_string());
+        }
+        args.push("pull".to_string());
+        args.push(remote_path.to_string());
+        args.push(local_path.to_string());
+        Ok(Self {
+            program: TransportProgram::Adb,
+            args,
+            read_only: true,
+        })
+    }
+
+    /// Builds a Vault-only `adb push <local_path> <remote_path>` specification for verified backup restore.
+    ///
+    /// Intentionally NOT allowlisted in [`Self::validate_scout_safe`].
+    pub fn adb_push(
+        target: Option<&str>,
+        local_path: &str,
+        remote_path: &str,
+    ) -> Result<Self, TransportError> {
+        validate_local_path_arg(local_path)?;
+        validate_android_media_path(remote_path)?;
+        let mut args = Vec::new();
+        if let Some(t) = target {
+            validate_target(t)?;
+            args.push("-s".to_string());
+            args.push(t.to_string());
+        }
+        args.push("push".to_string());
+        args.push(local_path.to_string());
+        args.push(remote_path.to_string());
+        Ok(Self {
+            program: TransportProgram::Adb,
+            args,
+            read_only: false,
+        })
+    }
+
     /// Verifies that this command is strictly allowlisted for read-only v0.1 Scout usage.
     pub fn validate_scout_safe(&self) -> Result<(), TransportError> {
         if !self.read_only {
@@ -505,6 +557,26 @@ fn validate_pairing_code(code: &str) -> Result<(), TransportError> {
     Ok(())
 }
 
+fn validate_android_media_path(path: &str) -> Result<(), TransportError> {
+    reject_common_bad_chars(path, "android media path")?;
+    if !path.starts_with("/sdcard/") || path.contains("..") || path.contains('\\') {
+        return Err(TransportError::InvalidArgument(
+            "android media path must stay under /sdcard/ without '..'".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_local_path_arg(path: &str) -> Result<(), TransportError> {
+    reject_common_bad_chars(path, "local path")?;
+    if path.contains("..") {
+        return Err(TransportError::InvalidArgument(
+            "local path must not contain '..'".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::{CommandSpec, ProcessTransport, Transport, TransportError, TransportProgram};
@@ -643,6 +715,39 @@ mod tests {
         assert!(matches!(
             transport.execute(&forbidden),
             Err(TransportError::WriteCommandBlocked(_))
+        ));
+
+        let pull = CommandSpec::adb_pull(None, "/sdcard/DCIM/Camera", "/tmp/out")
+            .expect("valid /sdcard/ pull path succeeds");
+        assert!(pull.validate_scout_safe().is_err());
+        assert!(matches!(
+            transport.execute(&pull),
+            Err(TransportError::WriteCommandBlocked(_))
+        ));
+
+        let push = CommandSpec::adb_push(None, "/tmp/out/photo.jpg", "/sdcard/DCIM/photo.jpg")
+            .expect("valid /sdcard/ push path succeeds");
+        assert!(!push.read_only);
+        assert!(push.validate_scout_safe().is_err());
+        assert!(matches!(
+            transport.execute(&push),
+            Err(TransportError::WriteCommandBlocked(_))
+        ));
+    }
+
+    #[test]
+    fn vault_media_specs_reject_unsafe_paths() {
+        assert!(matches!(
+            CommandSpec::adb_pull(None, "/data/system/users/0/accounts.db", "/tmp/out"),
+            Err(TransportError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            CommandSpec::adb_pull(None, "/sdcard/../etc/passwd", "/tmp/out"),
+            Err(TransportError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            CommandSpec::adb_push(None, "/tmp/../evil", "/sdcard/DCIM/a.jpg"),
+            Err(TransportError::InvalidArgument(_))
         ));
     }
 

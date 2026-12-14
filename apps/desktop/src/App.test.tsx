@@ -1,12 +1,14 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App, {
+  type ArtifactVerifyDto,
   type OracleEvaluationDto,
   type PairingOutcome,
   type PairingQrResponse,
   type ScoutDiscoveryResponse,
   type ScoutScanResultDto,
   type SimOracleOutcome,
+  type SimVaultOutcome,
 } from './App';
 
 const mockInvoke = vi.fn();
@@ -44,6 +46,10 @@ describe('App (v0.1 Scout)', () => {
     expect(screen.getByRole('heading', { name: 'RomPilot' })).toBeInTheDocument();
     expect(screen.getByText('v0.1 Scout — Read-Only Discovery')).toBeInTheDocument();
     expect(screen.getByText('v0.2 Oracle — Signed Registry & Why')).toBeInTheDocument();
+    expect(screen.getByText('v0.3 Vault — Verified Artifacts & Backup')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Android app data, system settings, accounts, and keystore secrets are NOT backed up/i),
+    ).toBeInTheDocument();
     expect(
       screen.getByText(/Wi-Fi for read-only discovery only; USB for flashing/i),
     ).toBeInTheDocument();
@@ -454,6 +460,75 @@ describe('App (v0.1 Scout)', () => {
     });
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Signature check failed closed (no downgrade to unsigned): registry signature is unverified',
+    );
+  });
+
+  it('runs v0.3 Vault checks and fail-closed SHA-256 verification while stating app data is not backed up', async () => {
+    render(<App />);
+
+    fireEvent.change(screen.getByLabelText('Vault Check Scenario'), {
+      target: { value: 'backup_and_restore_verified' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Run Vault Check' }));
+    expect(await screen.findByText('Vault Scenario: backup_and_restore_verified')).toBeInTheDocument();
+    expect(screen.getByText('App Data Backed Up: No (Media Only)')).toBeInTheDocument();
+
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+
+    const tauriVaultOutcome: SimVaultOutcome = {
+      scenario: 'corrupted_file_rejected',
+      passed: true,
+      summary: 'Corrupted artifact rejected by SHA-256 check before promotion.',
+      detail: 'Err(HashMismatch)',
+      limitation_notice:
+        'Media and shared files only. Android app data is NOT backed up.',
+      backup_files_count: 0,
+      includes_app_data: false,
+    };
+    const rejectedArtifact: ArtifactVerifyDto = {
+      verified: false,
+      actual_sha256: null,
+      bytes: null,
+      message: 'Artifact rejected (fail-closed): SHA-256 mismatch',
+      backup_limitation_notice:
+        'Media and shared files only. Android app data is NOT backed up.',
+    };
+
+    mockInvoke
+      .mockResolvedValueOnce(tauriVaultOutcome)
+      .mockResolvedValueOnce(rejectedArtifact);
+
+    fireEvent.change(screen.getByLabelText('Vault Check Scenario'), {
+      target: { value: 'corrupted_file_rejected' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Run Vault Check' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_sim_vault_check', {
+        scenario: 'corrupted_file_rejected',
+      });
+    });
+    expect(
+      await screen.findByText('Corrupted artifact rejected by SHA-256 check before promotion.'),
+    ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Local Artifact Path'), {
+      target: { value: '/tmp/bad.zip' },
+    });
+    fireEvent.change(screen.getByLabelText('Expected Signed SHA-256 (64-char hex)'), {
+      target: { value: '0'.repeat(64) },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify Artifact SHA-256' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('verify_local_artifact_sha256', {
+        filePath: '/tmp/bad.zip',
+        expectedSha256: '0'.repeat(64),
+      });
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Artifact rejected (fail-closed): SHA-256 mismatch',
     );
   });
 });

@@ -163,6 +163,32 @@ export interface SimOracleOutcome {
   assessment: OracleAssessment;
 }
 
+export type SimVaultScenario =
+  | 'resumable_download'
+  | 'corrupted_file_rejected'
+  | 'truncated_file_rejected'
+  | 'unsafe_archive_rejected'
+  | 'backup_and_restore_verified'
+  | 'stock_restore_gate';
+
+export interface SimVaultOutcome {
+  scenario: SimVaultScenario;
+  passed: boolean;
+  summary: string;
+  detail: string;
+  limitation_notice: string;
+  backup_files_count: number;
+  includes_app_data: boolean;
+}
+
+export interface ArtifactVerifyDto {
+  verified: boolean;
+  actual_sha256: string | null;
+  bytes: number | null;
+  message: string;
+  backup_limitation_notice: string;
+}
+
 type RuntimeMode = 'simulator' | 'live';
 type ScanSource = 'tauri-sim' | 'tauri-live' | 'browser-preview';
 type ExportTab = 'markdown' | 'json';
@@ -308,6 +334,54 @@ function formatMdnsType(serviceType: MdnsServiceType): string {
     return serviceType;
   }
   return serviceType.Other;
+}
+
+const VAULT_BACKUP_LIMITATION_NOTICE =
+  'Media and shared files only (/sdcard/DCIM, Pictures, Documents, Download). Android app data, system settings, accounts, and keystore secrets are NOT backed up. Bootloader unlocking erases all data on the phone.';
+
+function buildOfflinePreviewVault(scenario: SimVaultScenario): SimVaultOutcome {
+  const summaries: Record<SimVaultScenario, { summary: string; detail: string; count: number }> = {
+    resumable_download: {
+      summary: 'Resumed interrupted download from 16 bytes and verified SHA-256 (43 bytes).',
+      detail: 'Offline Simulator Preview: chunked .part resume + SHA-256 match.',
+      count: 0,
+    },
+    corrupted_file_rejected: {
+      summary: 'Corrupted artifact rejected by SHA-256 check before promotion.',
+      detail: 'Offline Simulator Preview: corrupted .part discarded.',
+      count: 0,
+    },
+    truncated_file_rejected: {
+      summary: 'Truncated artifact (12 vs 43 bytes) rejected cleanly.',
+      detail: 'Offline Simulator Preview: length mismatch refused.',
+      count: 0,
+    },
+    unsafe_archive_rejected: {
+      summary: "Archive validator rejected '..', absolute paths, and symlinks.",
+      detail: 'Blocked ../escape.img, /etc/passwd, and symlink entry.',
+      count: 0,
+    },
+    backup_and_restore_verified: {
+      summary: 'Backed up and verified restore of 2 media/shared files (app data NOT included).',
+      detail: 'Manifest schema: rompilot.vault.backup.v1 · Redacted labels: media_item_0001, media_item_0002',
+      count: 2,
+    },
+    stock_restore_gate: {
+      summary: 'S4 stock restore gate blocks missing image and passes once SHA-256 matches on disk.',
+      detail: 'Offline Simulator Preview: stock restore verified.',
+      count: 0,
+    },
+  };
+  const info = summaries[scenario];
+  return {
+    scenario,
+    passed: true,
+    summary: info.summary,
+    detail: info.detail,
+    limitation_notice: VAULT_BACKUP_LIMITATION_NOTICE,
+    backup_files_count: info.count,
+    includes_app_data: false,
+  };
 }
 
 function buildOfflinePreviewOracle(scenario: SimOracleScenario): SimOracleOutcome {
@@ -550,6 +624,14 @@ export default function App() {
   const [oracleError, setOracleError] = useState<string | null>(null);
   const [isOracleBusy, setIsOracleBusy] = useState(false);
 
+  const [artifactPathInput, setArtifactPathInput] = useState('');
+  const [artifactShaInput, setArtifactShaInput] = useState('');
+  const [artifactVerifyResult, setArtifactVerifyResult] = useState<ArtifactVerifyDto | null>(null);
+  const [vaultScenario, setVaultScenario] = useState<SimVaultScenario>('resumable_download');
+  const [vaultOutcome, setVaultOutcome] = useState<SimVaultOutcome | null>(null);
+  const [vaultError, setVaultError] = useState<string | null>(null);
+  const [isVaultBusy, setIsVaultBusy] = useState(false);
+
   function toErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
@@ -571,6 +653,9 @@ export default function App() {
     setExportStatus(null);
     setOracleView(null);
     setOracleError(null);
+    setArtifactVerifyResult(null);
+    setVaultOutcome(null);
+    setVaultError(null);
   }
 
   async function handleGenerateQr() {
@@ -904,6 +989,66 @@ export default function App() {
     }
   }
 
+  async function handleRunSimVaultCheck() {
+    setIsVaultBusy(true);
+    setVaultError(null);
+
+    if (!hasTauriRuntime()) {
+      setVaultOutcome(buildOfflinePreviewVault(vaultScenario));
+      setIsVaultBusy(false);
+      return;
+    }
+
+    try {
+      const result = await invoke<SimVaultOutcome>('run_sim_vault_check', {
+        scenario: vaultScenario,
+      });
+      setVaultOutcome(result);
+    } catch (error: unknown) {
+      setVaultOutcome(null);
+      setVaultError(`Simulator Vault check failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsVaultBusy(false);
+    }
+  }
+
+  async function handleVerifyLocalArtifact(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmedPath = artifactPathInput.trim();
+    const trimmedSha = artifactShaInput.trim();
+    if (!trimmedPath || !trimmedSha) {
+      setVaultError('Provide both a local file path and expected 64-character SHA-256 hex digest.');
+      return;
+    }
+    setIsVaultBusy(true);
+    setVaultError(null);
+
+    if (!hasTauriRuntime()) {
+      setArtifactVerifyResult({
+        verified: false,
+        actual_sha256: null,
+        bytes: null,
+        message: 'Local file SHA-256 verification requires the Tauri desktop runtime.',
+        backup_limitation_notice: VAULT_BACKUP_LIMITATION_NOTICE,
+      });
+      setIsVaultBusy(false);
+      return;
+    }
+
+    try {
+      const dto = await invoke<ArtifactVerifyDto>('verify_local_artifact_sha256', {
+        filePath: trimmedPath,
+        expectedSha256: trimmedSha,
+      });
+      setArtifactVerifyResult(dto);
+    } catch (error: unknown) {
+      setArtifactVerifyResult(null);
+      setVaultError(`Artifact verification failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsVaultBusy(false);
+    }
+  }
+
   function handleDownloadJson() {
     if (!scanResult) {
       return;
@@ -979,6 +1124,7 @@ export default function App() {
         <div className="header-badges">
           <span className="badge">v0.1 Scout — Read-Only Discovery</span>
           <span className="badge">v0.2 Oracle — Signed Registry &amp; Why</span>
+          <span className="badge">v0.3 Vault — Verified Artifacts &amp; Backup</span>
         </div>
       </header>
 
@@ -1681,6 +1827,131 @@ export default function App() {
                 </div>
               </div>
             </>
+          )}
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="vault-heading">
+        <h2 id="vault-heading">v0.3 Vault — Verified Artifacts &amp; Media Backup</h2>
+        <p className="notice notice-preview">{VAULT_BACKUP_LIMITATION_NOTICE}</p>
+
+        <div className="oracle-grid">
+          <div className="pairing-panel">
+            <h3>Verify Local ROM / Stock Restore SHA-256</h3>
+            <p className="panel-hint">
+              Streams and hashes the exact open file handle (S3/S4) so corrupted or truncated images
+              are rejected before any flash step.
+            </p>
+            <form className="pairing-form" onSubmit={handleVerifyLocalArtifact}>
+              <label className="field-label" htmlFor="vault-file-path">
+                Local Artifact Path
+                <input
+                  id="vault-file-path"
+                  type="text"
+                  className="text-input"
+                  value={artifactPathInput}
+                  onChange={(e) => setArtifactPathInput(e.target.value)}
+                  placeholder="/path/to/rom-or-stock-image.zip"
+                />
+              </label>
+              <label className="field-label" htmlFor="vault-expected-sha">
+                Expected Signed SHA-256 (64-char hex)
+                <input
+                  id="vault-expected-sha"
+                  type="text"
+                  className="text-input"
+                  value={artifactShaInput}
+                  onChange={(e) => setArtifactShaInput(e.target.value)}
+                  placeholder="64 lowercase hex characters"
+                />
+              </label>
+              <div className="actions-row">
+                <button type="submit" className="primary-button" disabled={isVaultBusy}>
+                  Verify Artifact SHA-256
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {useSimulator && (
+            <div className="pairing-panel">
+              <h3>Simulator Vault Checks (crates/vault)</h3>
+              <p className="panel-hint">
+                Exercises resumable downloads, corrupted/truncated file rejection, archive path
+                safety, stock restore gating (S4), and verified media backup/restore.
+              </p>
+              <label className="field-label" htmlFor="vault-scenario-select">
+                Vault Check Scenario
+                <select
+                  id="vault-scenario-select"
+                  className="text-input"
+                  value={vaultScenario}
+                  onChange={(e) => setVaultScenario(e.target.value as SimVaultScenario)}
+                >
+                  <option value="resumable_download">Resumable Download &amp; SHA-256 Check</option>
+                  <option value="corrupted_file_rejected">Reject Corrupted File (S3)</option>
+                  <option value="truncated_file_rejected">Reject Truncated File</option>
+                  <option value="unsafe_archive_rejected">
+                    Reject Archive Traversal &amp; Symlinks
+                  </option>
+                  <option value="backup_and_restore_verified">
+                    Media Backup &amp; Restore Integrity
+                  </option>
+                  <option value="stock_restore_gate">Stock Restore Gate on Disk (S4)</option>
+                </select>
+              </label>
+              <div className="actions-row" style={{ marginTop: '0.75rem' }}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={handleRunSimVaultCheck}
+                  disabled={isVaultBusy}
+                >
+                  Run Vault Check
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div aria-live="polite">
+          {vaultError && (
+            <p className="notice notice-error" role="alert">
+              {vaultError}
+            </p>
+          )}
+
+          {artifactVerifyResult && (
+            <p
+              className={
+                artifactVerifyResult.verified ? 'notice notice-live' : 'notice notice-error'
+              }
+              role={artifactVerifyResult.verified ? undefined : 'alert'}
+            >
+              {artifactVerifyResult.message}
+            </p>
+          )}
+
+          {vaultOutcome && (
+            <div
+              className={
+                vaultOutcome.passed
+                  ? 'verdict-banner verdict-banner--supported'
+                  : 'verdict-banner verdict-banner--unknown'
+              }
+            >
+              <div className="pills-row" style={{ marginTop: 0 }}>
+                <span className="pill">Vault Scenario: {vaultOutcome.scenario}</span>
+                <span className="pill">
+                  Check Passed: {vaultOutcome.passed ? 'Yes' : 'No'}
+                </span>
+                <span className="pill">
+                  App Data Backed Up: {vaultOutcome.includes_app_data ? 'Yes' : 'No (Media Only)'}
+                </span>
+              </div>
+              <h3 className="verdict-headline">{vaultOutcome.summary}</h3>
+              <p className="verdict-why">{vaultOutcome.detail}</p>
+            </div>
           )}
         </div>
       </section>
