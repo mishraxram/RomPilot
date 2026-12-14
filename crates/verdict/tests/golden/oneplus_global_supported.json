@@ -1,0 +1,66 @@
+{
+  "Supported": {
+    "evidence": [
+      {
+        "source": "registry",
+        "key": "signature_status",
+        "value": "Verified"
+      },
+      {
+        "source": "probe",
+        "key": "codename",
+        "value": "sim-op-global"
+      },
+      {
+        "source": "probe",
+        "key": "model",
+        "value": "RomPilot Sim OnePlus Global"
+      },
+      {
+        "source": "probe",
+        "key": "sku",
+        "value": "SIM-OP-GLOBAL"
+      },
+      {
+        "source": "probe",
+        "key": "battery_percent",
+        "value": "85"
+      },
+      {
+        "source": "probe",
+        "key": "bootloader_unlocked",
+        "value": "true"
+      },
+      {
+        "source": "probe",
+        "key": "anti_rollback_index",
+        "value": "2"
+      },
+      {
+        "source": "registry",
+        "key": "key_id",
+        "value": "golden-test-key"
+      },
+      {
+        "source": "registry",
+        "key": "matched_recipe",
+        "value": "sim-op-global"
+      },
+      {
+        "source": "registry",
+        "key": "device_family",
+        "value": "one_plus_global"
+      },
+      {
+        "source": "registry",
+        "key": "unlock_method",
+        "value": "fastboot_flashing_unlock"
+      },
+      {
+        "source": "probe",
+        "key": "ro.boot.hwc",
+        "value": "GLOBAL"
+      }
+    ]
+  }
+}

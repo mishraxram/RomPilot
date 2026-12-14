@@ -1,5 +1,12 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod fleet;
+
+pub use fleet::{
+    run_sim_fleet_family, run_sim_fleet_suite, SimFleetFamilyGateResult, SimFleetSuiteReport,
+};
+
+use executor::first_flight::{execute_first_flight_install, FirstFlightConfig, FirstFlightOutcome};
 use executor::lifeline::{execute_lifeline_restore, LifelineOutcome, LifelineRestoreConfig};
 use executor::{
     dry_run_validate, execute_plan, resume_plan, ExecutionConfig, ExecutionJournal, ExecutorError,
@@ -12,8 +19,9 @@ use probe::{
     PairingQrPayload, ProbeError, ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
 };
 use registry::{
-    DeviceRecipe, EphemeralSigningKey, RecipeActionKind, Registry, RegistryError, RomEntry,
-    SignedRegistryBundle, StockPartitionImage, StockRestoreSpec, UnlockPolicy,
+    BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, EphemeralSigningKey, HardwareAttestation,
+    RecipeActionKind, Registry, RegistryError, RomEntry, SignedRegistryBundle, StockPartitionImage,
+    StockRestoreSpec, UnlockPolicy, VariantConstraints,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -22,6 +30,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use transport::{
     CommandOutput, CommandSpec, Transport, TransportAction, TransportError, TransportProgram,
+    ADB_SIDELOAD_STATE_LABEL,
 };
 use vault::{
     create_verified_backup, open_verified_for_flash, restore_and_verify_backup,
@@ -31,7 +40,7 @@ use vault::{
 };
 use verdict::{assess, OracleAssessment, Verdict};
 
-static SIM_TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
+pub(crate) static SIM_TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 fn next_ephemeral_sim_qr_passcode() -> String {
     let seq = SIM_TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -512,7 +521,7 @@ pub struct SimOracleOutcome {
     pub assessment: OracleAssessment,
 }
 
-fn next_ephemeral_sim_seed() -> [u8; 32] {
+pub(crate) fn next_ephemeral_sim_seed() -> [u8; 32] {
     let seq = SIM_TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -541,6 +550,9 @@ pub fn build_signed_sim_oracle_bundle() -> Result<(SignedRegistryBundle, String)
                 version: "24.0-sim".to_string(),
                 sha256: "a".repeat(64),
                 min_anti_rollback: Some(1),
+                archive_filename: None,
+                archive_bytes: None,
+                boot_partitions: Vec::new(),
             }],
             actions: vec![
                 RecipeActionKind::UnlockGuidance,
@@ -549,6 +561,10 @@ pub fn build_signed_sim_oracle_bundle() -> Result<(SignedRegistryBundle, String)
             ],
             unlock_policy: UnlockPolicy::Allowed,
             stock_restore: None,
+            family: DeviceFamily::Pixel,
+            unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+            variant_constraints: VariantConstraints::default(),
+            hardware_attestation: HardwareAttestation::default(),
         },
         DeviceRecipe {
             codename: "sim-blocked".to_string(),
@@ -559,6 +575,9 @@ pub fn build_signed_sim_oracle_bundle() -> Result<(SignedRegistryBundle, String)
                 version: "24.0-sim".to_string(),
                 sha256: "b".repeat(64),
                 min_anti_rollback: Some(1),
+                archive_filename: None,
+                archive_bytes: None,
+                boot_partitions: Vec::new(),
             }],
             actions: vec![RecipeActionKind::VerifyBoot],
             unlock_policy: UnlockPolicy::Blocked {
@@ -567,6 +586,10 @@ pub fn build_signed_sim_oracle_bundle() -> Result<(SignedRegistryBundle, String)
                         .to_string(),
             },
             stock_restore: None,
+            family: DeviceFamily::Pixel,
+            unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+            variant_constraints: VariantConstraints::default(),
+            hardware_attestation: HardwareAttestation::default(),
         },
         DeviceRecipe {
             codename: "sim-norom".to_string(),
@@ -576,6 +599,10 @@ pub fn build_signed_sim_oracle_bundle() -> Result<(SignedRegistryBundle, String)
             actions: vec![RecipeActionKind::UnlockGuidance],
             unlock_policy: UnlockPolicy::Allowed,
             stock_restore: None,
+            family: DeviceFamily::Pixel,
+            unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+            variant_constraints: VariantConstraints::default(),
+            hardware_attestation: HardwareAttestation::default(),
         },
     ];
 
@@ -1687,6 +1714,10 @@ fn setup_sim_bluejay_stock_dir(
         ],
         unlock_policy: UnlockPolicy::Allowed,
         stock_restore: Some(stock_spec.clone()),
+        family: DeviceFamily::Pixel,
+        unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+        variant_constraints: VariantConstraints::default(),
+        hardware_attestation: HardwareAttestation::default(),
     };
 
     let signer = EphemeralSigningKey::from_seed(next_ephemeral_sim_seed());
@@ -1968,6 +1999,751 @@ pub fn run_sim_lifeline_consecutive_suite(runs: usize) -> Result<SimLifelineSuit
     })
 }
 
+/// Fault modes injectable into the v0.6 First Flight USB reference simulator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SimFirstFlightFault {
+    None,
+    OemUnlockDisabled,
+    UsbDropDuringSideload,
+    BootVerifyFailsRecoverToStock,
+}
+
+/// Result of a single simulated v0.6 First Flight guided unlock & LineageOS run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimFirstFlightRunResult {
+    pub run_index: usize,
+    pub outcome_status: String,
+    pub codename: String,
+    pub rom_project: String,
+    pub rom_version: String,
+    pub redacted_target: String,
+    pub unlocked_during_run: bool,
+    pub recovered_to_stock: bool,
+    pub passed: bool,
+    pub summary: String,
+    pub journal: ExecutionJournal,
+}
+
+/// Aggregate verification report for v0.6 First Flight (20 consecutive installs + 0 unrecovered failures).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimFirstFlightSuiteReport {
+    pub installs_requested: usize,
+    pub consecutive_passed: usize,
+    pub unrecovered_failures: usize,
+    pub dry_run_verified: bool,
+    pub consent_gate_verified: bool,
+    pub oem_guidance_verified: bool,
+    pub disconnect_resume_verified: bool,
+    pub boot_failure_rollback_verified: bool,
+    pub all_passed: bool,
+    pub runs: Vec<SimFirstFlightRunResult>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SimFfDeviceStage {
+    AdbSystem,
+    Fastboot,
+    RecoverySideload,
+    BootedLineage,
+}
+
+struct SimFfInnerState {
+    stage: SimFfDeviceStage,
+    unlocked: bool,
+    current_slot: String,
+    drop_next_sideload: bool,
+    commands: Vec<CommandSpec>,
+}
+
+struct SimFirstFlightUsbTransport {
+    codename: String,
+    model: String,
+    sku: String,
+    serial: String,
+    oem_unlock_allowed: bool,
+    fail_boot_after_rom_write: bool,
+    state: Mutex<SimFfInnerState>,
+}
+
+impl SimFirstFlightUsbTransport {
+    fn new_bluejay(
+        start_locked: bool,
+        oem_unlock_allowed: bool,
+        drop_next_sideload: bool,
+        fail_boot_after_rom_write: bool,
+    ) -> Self {
+        Self {
+            codename: "bluejay".to_string(),
+            model: "Pixel 6a".to_string(),
+            sku: "GX7AS".to_string(),
+            serial: "SIMFFBLUEJAY01".to_string(),
+            oem_unlock_allowed,
+            fail_boot_after_rom_write,
+            state: Mutex::new(SimFfInnerState {
+                stage: SimFfDeviceStage::AdbSystem,
+                unlocked: !start_locked,
+                current_slot: "a".to_string(),
+                drop_next_sideload,
+                commands: Vec::new(),
+            }),
+        }
+    }
+}
+
+impl Transport for SimFirstFlightUsbTransport {
+    fn execute(&self, spec: &CommandSpec) -> Result<CommandOutput, TransportError> {
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.commands.push(spec.clone());
+        let stage = guard.stage;
+
+        match spec.action_kind() {
+            TransportAction::AdbDevices => {
+                let line = match stage {
+                    SimFfDeviceStage::AdbSystem | SimFfDeviceStage::BootedLineage => {
+                        format!(
+                            "{}\tdevice usb:1-2 product:{} model:{} device:{}\n",
+                            self.serial, self.codename, self.codename, self.codename
+                        )
+                    }
+                    SimFfDeviceStage::RecoverySideload => {
+                        format!("{}\t{ADB_SIDELOAD_STATE_LABEL}\n", self.serial)
+                    }
+                    SimFfDeviceStage::Fastboot => String::new(),
+                };
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: format!("List of devices attached\n{line}"),
+                    stderr: String::new(),
+                })
+            }
+            TransportAction::AdbGetprop => {
+                if stage == SimFfDeviceStage::BootedLineage && self.fail_boot_after_rom_write {
+                    return Err(TransportError::Disconnected);
+                }
+                if stage != SimFfDeviceStage::AdbSystem && stage != SimFfDeviceStage::BootedLineage
+                {
+                    return Err(TransportError::Disconnected);
+                }
+                let key = spec.args.last().map(String::as_str).unwrap_or("");
+                let val = match key {
+                    "ro.product.device" => self.codename.clone(),
+                    "ro.product.model" => self.model.clone(),
+                    "ro.boot.hardware.sku" => self.sku.clone(),
+                    "ro.build.version.release" => {
+                        if stage == SimFfDeviceStage::BootedLineage {
+                            "17".to_string()
+                        } else {
+                            "14".to_string()
+                        }
+                    }
+                    "ro.build.version.security_patch" => "2026-10-05".to_string(),
+                    "ro.boot.flash.locked" => if guard.unlocked { "0" } else { "1" }.to_string(),
+                    "ro.build.ab_update" => "true".to_string(),
+                    "sys.oem_unlock_allowed" => {
+                        if self.oem_unlock_allowed {
+                            "1".to_string()
+                        } else {
+                            "0".to_string()
+                        }
+                    }
+                    "ro.serialno" | "ro.boot.serialno" => self.serial.clone(),
+                    _ => String::new(),
+                };
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: if val.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{val}\n")
+                    },
+                    stderr: String::new(),
+                })
+            }
+            TransportAction::AdbDumpsysBattery => Ok(CommandOutput {
+                status_code: 0,
+                stdout: "Current Battery Service state:\n  level: 88\n".to_string(),
+                stderr: String::new(),
+            }),
+            TransportAction::AdbRebootBootloader => {
+                guard.stage = SimFfDeviceStage::Fastboot;
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            }
+            TransportAction::FastbootDevices => {
+                let stdout = if stage == SimFfDeviceStage::Fastboot {
+                    format!("{}\tfastboot\n", self.serial)
+                } else {
+                    String::new()
+                };
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout,
+                    stderr: String::new(),
+                })
+            }
+            TransportAction::FastbootGetvar => {
+                if stage != SimFfDeviceStage::Fastboot {
+                    return Err(TransportError::Disconnected);
+                }
+                let var = spec.fastboot_var_name().unwrap_or("");
+                let val = match var {
+                    "product" => Some(self.codename.clone()),
+                    "unlocked" => Some(if guard.unlocked { "yes" } else { "no" }.to_string()),
+                    "current-slot" => Some(guard.current_slot.clone()),
+                    "anti" => Some("2".to_string()),
+                    "is-userspace" => Some("no".to_string()),
+                    "hw-revision" => Some(self.sku.clone()),
+                    "serialno" => Some(self.serial.clone()),
+                    _ => None,
+                };
+                match val {
+                    Some(v) => Ok(CommandOutput {
+                        status_code: 0,
+                        stdout: String::new(),
+                        stderr: format!("(bootloader) {var}: {v}\n"),
+                    }),
+                    None => Err(TransportError::NonZeroExit {
+                        program: "fastboot".to_string(),
+                        code: 1,
+                        stderr: "unknown variable".to_string(),
+                    }),
+                }
+            }
+            TransportAction::FastbootFlashingUnlock => {
+                if stage != SimFfDeviceStage::Fastboot || !self.oem_unlock_allowed {
+                    return Err(TransportError::NonZeroExit {
+                        program: "fastboot".to_string(),
+                        code: 1,
+                        stderr: "unlock not allowed".to_string(),
+                    });
+                }
+                guard.unlocked = true;
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: String::new(),
+                    stderr: "OKAY\n".to_string(),
+                })
+            }
+            TransportAction::FastbootFlashPartition => {
+                if stage != SimFfDeviceStage::Fastboot || !guard.unlocked {
+                    return Err(TransportError::Disconnected);
+                }
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: String::new(),
+                    stderr: "OKAY\n".to_string(),
+                })
+            }
+            TransportAction::FastbootSetActive => {
+                if let Some(slot) = spec.fastboot_slot_arg() {
+                    guard.current_slot = slot.to_string();
+                }
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: String::new(),
+                    stderr: "OKAY\n".to_string(),
+                })
+            }
+            TransportAction::FastbootRebootRecovery => {
+                guard.stage = SimFfDeviceStage::RecoverySideload;
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            }
+            TransportAction::AdbSideload => {
+                if guard.drop_next_sideload {
+                    guard.drop_next_sideload = false;
+                    return Err(TransportError::Disconnected);
+                }
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: "Total xfer: 1.00x\n".to_string(),
+                    stderr: String::new(),
+                })
+            }
+            TransportAction::AdbReboot => {
+                guard.stage = if self.fail_boot_after_rom_write {
+                    SimFfDeviceStage::Fastboot
+                } else {
+                    SimFfDeviceStage::BootedLineage
+                };
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            }
+            TransportAction::FastbootReboot => {
+                guard.stage = SimFfDeviceStage::AdbSystem;
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: String::new(),
+                    stderr: "Rebooting\n".to_string(),
+                })
+            }
+            _ => Err(TransportError::NonZeroExit {
+                program: spec.program.binary_name().to_string(),
+                code: 1,
+                stderr: "unsupported command in first flight sim".to_string(),
+            }),
+        }
+    }
+}
+
+fn setup_sim_first_flight_dirs(
+    stock_dir: &std::path::Path,
+    rom_dir: &std::path::Path,
+) -> Result<(Registry, StockRestoreSpec), String> {
+    let (_base_reg, stock_spec) = setup_sim_bluejay_stock_dir(stock_dir)?;
+    let lineage_boot = b"rompilot-sim-lineage-boot-24.0";
+    let lineage_vendor_boot = b"rompilot-sim-lineage-vendor-boot-24.0";
+    let lineage_zip = b"rompilot-sim-lineage-24.0-bluejay-signed-ota-package";
+
+    std::fs::write(rom_dir.join("lineage-boot.img"), lineage_boot).map_err(|e| e.to_string())?;
+    std::fs::write(rom_dir.join("lineage-vendor_boot.img"), lineage_vendor_boot)
+        .map_err(|e| e.to_string())?;
+    std::fs::write(rom_dir.join("lineage-24.0-bluejay.zip"), lineage_zip)
+        .map_err(|e| e.to_string())?;
+
+    let recipe = DeviceRecipe {
+        codename: "bluejay".to_string(),
+        models: vec!["Pixel 6a".to_string()],
+        skus: vec!["GX7AS".to_string()],
+        roms: vec![RomEntry {
+            project: "LineageOS".to_string(),
+            version: "24.0".to_string(),
+            sha256: Sha256::digest_hex(lineage_zip),
+            min_anti_rollback: Some(2),
+            archive_filename: Some("lineage-24.0-bluejay.zip".to_string()),
+            archive_bytes: Some(lineage_zip.len() as u64),
+            boot_partitions: vec![
+                StockPartitionImage {
+                    partition: "boot".to_string(),
+                    image_filename: "lineage-boot.img".to_string(),
+                    sha256: Sha256::digest_hex(lineage_boot),
+                    bytes: lineage_boot.len() as u64,
+                    allow_critical_partition: false,
+                },
+                StockPartitionImage {
+                    partition: "vendor_boot".to_string(),
+                    image_filename: "lineage-vendor_boot.img".to_string(),
+                    sha256: Sha256::digest_hex(lineage_vendor_boot),
+                    bytes: lineage_vendor_boot.len() as u64,
+                    allow_critical_partition: false,
+                },
+            ],
+        }],
+        actions: vec![
+            RecipeActionKind::UnlockGuidance,
+            RecipeActionKind::FlashPartition,
+            RecipeActionKind::RebootBootloader,
+            RecipeActionKind::VerifyBoot,
+        ],
+        unlock_policy: UnlockPolicy::Allowed,
+        stock_restore: Some(stock_spec.clone()),
+        family: DeviceFamily::Pixel,
+        unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+        variant_constraints: VariantConstraints::default(),
+        hardware_attestation: HardwareAttestation::default(),
+    };
+
+    let signer = EphemeralSigningKey::from_seed(next_ephemeral_sim_seed());
+    let bundle = SignedRegistryBundle::sign_with(
+        "sim-first-flight-key-01",
+        "2026-12-14T12:00:00Z",
+        &[recipe],
+        &signer,
+    )
+    .map_err(|e| e.to_string())?;
+    let json = bundle.to_pretty_json().map_err(|e| e.to_string())?;
+    let registry = Registry::from_signed_bundle_json(&json, &signer.verifying_key().to_hex())
+        .map_err(|e| e.to_string())?;
+
+    Ok((registry, stock_spec))
+}
+
+/// Runs a single simulated v0.6 First Flight guided unlock & LineageOS workflow.
+pub fn run_sim_first_flight_single(
+    dry_run: bool,
+    start_locked: bool,
+    inject_fault: SimFirstFlightFault,
+    erasure_consent_granted: bool,
+    unlock_confirmed_on_device: bool,
+) -> Result<SimFirstFlightRunResult, String> {
+    run_sim_first_flight_indexed(
+        1,
+        dry_run,
+        start_locked,
+        inject_fault,
+        erasure_consent_granted,
+        unlock_confirmed_on_device,
+    )
+}
+
+fn run_sim_first_flight_indexed(
+    run_index: usize,
+    dry_run: bool,
+    start_locked: bool,
+    inject_fault: SimFirstFlightFault,
+    erasure_consent_granted: bool,
+    unlock_confirmed_on_device: bool,
+) -> Result<SimFirstFlightRunResult, String> {
+    let seq = SIM_TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "rompilot-sim-first-flight-{}-{seq}",
+        std::process::id()
+    ));
+    let stock_dir = temp_dir.join("stock");
+    let rom_dir = temp_dir.join("rom");
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&stock_dir).map_err(|e| e.to_string())?;
+    std::fs::create_dir_all(&rom_dir).map_err(|e| e.to_string())?;
+
+    let result = run_sim_first_flight_in_dir(
+        run_index,
+        &temp_dir,
+        &stock_dir,
+        &rom_dir,
+        dry_run,
+        start_locked,
+        inject_fault,
+        erasure_consent_granted,
+        unlock_confirmed_on_device,
+    );
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    result
+}
+
+#[allow(clippy::too_many_arguments)]
+fn run_sim_first_flight_in_dir(
+    run_index: usize,
+    temp_dir: &std::path::Path,
+    stock_dir: &std::path::Path,
+    rom_dir: &std::path::Path,
+    dry_run: bool,
+    start_locked: bool,
+    inject_fault: SimFirstFlightFault,
+    erasure_consent_granted: bool,
+    unlock_confirmed_on_device: bool,
+) -> Result<SimFirstFlightRunResult, String> {
+    let (registry, _stock) = setup_sim_first_flight_dirs(stock_dir, rom_dir)?;
+    let journal_path = temp_dir.join(format!("ff-run-{run_index}.json"));
+    let oem_allowed = inject_fault != SimFirstFlightFault::OemUnlockDisabled;
+    let drop_sideload = !dry_run && inject_fault == SimFirstFlightFault::UsbDropDuringSideload;
+    let fail_boot = !dry_run && inject_fault == SimFirstFlightFault::BootVerifyFailsRecoverToStock;
+
+    let transport = SimFirstFlightUsbTransport::new_bluejay(
+        start_locked,
+        oem_allowed,
+        drop_sideload,
+        fail_boot,
+    );
+    let cfg = FirstFlightConfig {
+        project: "LineageOS".to_string(),
+        version: "24.0".to_string(),
+        erasure_consent_granted,
+        dry_run,
+        target: None,
+        allow_adb_reboot_to_bootloader: true,
+        unlock_confirmed_on_device,
+        motorola_unlock_key: None,
+    };
+
+    let outcome = execute_first_flight_install(
+        &transport,
+        &registry,
+        "bluejay",
+        "Pixel 6a",
+        Some("GX7AS"),
+        stock_dir,
+        rom_dir,
+        &cfg,
+        ExecutionJournal::default(),
+        Some(&journal_path),
+    );
+
+    match outcome {
+        Err(ExecutorError::ConsentRequired) => Ok(SimFirstFlightRunResult {
+            run_index,
+            outcome_status: "ConsentRequired".to_string(),
+            codename: "bluejay".to_string(),
+            rom_project: "LineageOS".to_string(),
+            rom_version: "24.0".to_string(),
+            redacted_target: "[REDACTED]".to_string(),
+            unlocked_during_run: false,
+            recovered_to_stock: false,
+            passed: !dry_run && !erasure_consent_granted,
+            summary: "Refused destructive First Flight workflow without explicit S12 erasure consent."
+                .to_string(),
+            journal: ExecutionJournal::default(),
+        }),
+        Err(err) => Err(err.to_string()),
+        Ok(FirstFlightOutcome::DryRunValidated {
+            codename,
+            rom_project,
+            rom_version,
+            redacted_target,
+            boot_partitions_planned,
+            needs_unlock,
+            journal,
+        }) => {
+            let zero_writes = transport
+                .state
+                .lock()
+                .map(|g| g.commands.iter().all(|c| c.read_only))
+                .unwrap_or(false);
+            Ok(SimFirstFlightRunResult {
+                run_index,
+                outcome_status: "DryRunValidated".to_string(),
+                codename,
+                rom_project: rom_project.clone(),
+                rom_version: rom_version.clone(),
+                redacted_target,
+                unlocked_during_run: false,
+                recovered_to_stock: false,
+                passed: dry_run && zero_writes,
+                summary: format!(
+                    "Dry-run verified stock + {rom_project} {rom_version} ({} boot parts, needs_unlock={needs_unlock}) with 0 writes.",
+                    boot_partitions_planned.len()
+                ),
+                journal,
+            })
+        }
+        Ok(FirstFlightOutcome::UnlockGuidanceRequired {
+            codename,
+            instructions,
+            journal,
+        }) => Ok(SimFirstFlightRunResult {
+            run_index,
+            outcome_status: "UnlockGuidanceRequired".to_string(),
+            codename,
+            rom_project: "LineageOS".to_string(),
+            rom_version: "24.0".to_string(),
+            redacted_target: "[REDACTED]".to_string(),
+            unlocked_during_run: false,
+            recovered_to_stock: false,
+            passed: !oem_allowed || !unlock_confirmed_on_device,
+            summary: instructions.join(" "),
+            journal,
+        }),
+        Ok(FirstFlightOutcome::Interrupted {
+            step_id,
+            phase: _,
+            reason,
+            journal: _,
+        }) => {
+            let reloaded =
+                ExecutionJournal::load_from_path(&journal_path).map_err(|e| e.to_string())?;
+            let resumed = execute_first_flight_install(
+                &transport,
+                &registry,
+                "bluejay",
+                "Pixel 6a",
+                Some("GX7AS"),
+                stock_dir,
+                rom_dir,
+                &cfg,
+                reloaded,
+                Some(&journal_path),
+            )
+            .map_err(|e| e.to_string())?;
+
+            match resumed {
+                FirstFlightOutcome::Installed {
+                    codename,
+                    rom_project,
+                    rom_version,
+                    redacted_target,
+                    boot_partitions_written: _,
+                    unlocked_during_run,
+                    journal,
+                } => Ok(SimFirstFlightRunResult {
+                    run_index,
+                    outcome_status: "ResumedAndInstalled".to_string(),
+                    codename,
+                    rom_project: rom_project.clone(),
+                    rom_version: rom_version.clone(),
+                    redacted_target,
+                    unlocked_during_run,
+                    recovered_to_stock: false,
+                    passed: true,
+                    summary: format!(
+                        "USB dropped at '{step_id}' ({reason}); reloaded journal and finished {rom_project} {rom_version}."
+                    ),
+                    journal,
+                }),
+                other => Ok(SimFirstFlightRunResult {
+                    run_index,
+                    outcome_status: format!("{other:?}"),
+                    codename: "bluejay".to_string(),
+                    rom_project: "LineageOS".to_string(),
+                    rom_version: "24.0".to_string(),
+                    redacted_target: "[REDACTED]".to_string(),
+                    unlocked_during_run: false,
+                    recovered_to_stock: false,
+                    passed: false,
+                    summary: "Resume after sideload disconnect failed.".to_string(),
+                    journal: ExecutionJournal::default(),
+                }),
+            }
+        }
+        Ok(FirstFlightOutcome::RecoveredToStock {
+            codename,
+            stock_version,
+            failure_reason,
+            journal,
+        }) => Ok(SimFirstFlightRunResult {
+            run_index,
+            outcome_status: "RecoveredToStock".to_string(),
+            codename,
+            rom_project: "LineageOS".to_string(),
+            rom_version: "24.0".to_string(),
+            redacted_target: "[REDACTED]".to_string(),
+            unlocked_during_run: true,
+            recovered_to_stock: true,
+            passed: fail_boot,
+            summary: format!(
+                "Boot check failed ({failure_reason}); Lifeline restored stock '{stock_version}' (0 unrecovered failures)."
+            ),
+            journal,
+        }),
+        Ok(FirstFlightOutcome::Installed {
+            codename,
+            rom_project,
+            rom_version,
+            redacted_target,
+            boot_partitions_written,
+            unlocked_during_run,
+            journal,
+        }) => Ok(SimFirstFlightRunResult {
+            run_index,
+            outcome_status: "Installed".to_string(),
+            codename,
+            rom_project: rom_project.clone(),
+            rom_version: rom_version.clone(),
+            redacted_target,
+            unlocked_during_run,
+            recovered_to_stock: false,
+            passed: inject_fault == SimFirstFlightFault::None,
+            summary: format!(
+                "Run #{run_index}: unlocked={} -> {rom_project} {rom_version} active ({} boot partition(s), boot verified).",
+                unlocked_during_run,
+                boot_partitions_written.len()
+            ),
+            journal,
+        }),
+        Ok(FirstFlightOutcome::Refused { reason, journal }) => Ok(SimFirstFlightRunResult {
+            run_index,
+            outcome_status: "Refused".to_string(),
+            codename: "bluejay".to_string(),
+            rom_project: "LineageOS".to_string(),
+            rom_version: "24.0".to_string(),
+            redacted_target: "[REDACTED]".to_string(),
+            unlocked_during_run: false,
+            recovered_to_stock: false,
+            passed: false,
+            summary: format!("Refused: {reason}"),
+            journal,
+        }),
+    }
+}
+
+/// Runs the v0.6 First Flight gate: dry-run, S12 consent, OEM guidance, USB-drop resume,
+/// boot-failure stock rollback, and `installs` (default 20) consecutive clean installs.
+pub fn run_sim_first_flight_suite(installs: usize) -> Result<SimFirstFlightSuiteReport, String> {
+    let target_installs = if installs == 0 { 20 } else { installs.min(50) };
+
+    let dry = run_sim_first_flight_indexed(0, true, true, SimFirstFlightFault::None, false, false)?;
+    let dry_run_verified = dry.outcome_status == "DryRunValidated" && dry.passed;
+
+    let consent =
+        run_sim_first_flight_indexed(0, false, true, SimFirstFlightFault::None, false, true)?;
+    let consent_gate_verified = consent.outcome_status == "ConsentRequired" && consent.passed;
+
+    let oem_guide = run_sim_first_flight_indexed(
+        0,
+        false,
+        true,
+        SimFirstFlightFault::OemUnlockDisabled,
+        true,
+        true,
+    )?;
+    let oem_guidance_verified =
+        oem_guide.outcome_status == "UnlockGuidanceRequired" && oem_guide.passed;
+
+    let usb_drop = run_sim_first_flight_indexed(
+        0,
+        false,
+        true,
+        SimFirstFlightFault::UsbDropDuringSideload,
+        true,
+        true,
+    )?;
+    let disconnect_resume_verified =
+        usb_drop.outcome_status == "ResumedAndInstalled" && usb_drop.passed;
+
+    let rollback = run_sim_first_flight_indexed(
+        0,
+        false,
+        true,
+        SimFirstFlightFault::BootVerifyFailsRecoverToStock,
+        true,
+        true,
+    )?;
+    let boot_failure_rollback_verified = rollback.outcome_status == "RecoveredToStock"
+        && rollback.recovered_to_stock
+        && rollback.passed;
+
+    let mut runs = Vec::with_capacity(target_installs);
+    for idx in 1..=target_installs {
+        runs.push(run_sim_first_flight_indexed(
+            idx,
+            false,
+            true,
+            SimFirstFlightFault::None,
+            true,
+            true,
+        )?);
+    }
+
+    let consecutive_passed = runs.iter().filter(|r| r.passed).count();
+    let unrecovered_failures = runs
+        .iter()
+        .filter(|r| !r.passed && !r.recovered_to_stock)
+        .count()
+        + usize::from(!boot_failure_rollback_verified);
+
+    let all_passed = dry_run_verified
+        && consent_gate_verified
+        && oem_guidance_verified
+        && disconnect_resume_verified
+        && boot_failure_rollback_verified
+        && consecutive_passed == target_installs
+        && unrecovered_failures == 0;
+
+    Ok(SimFirstFlightSuiteReport {
+        installs_requested: target_installs,
+        consecutive_passed,
+        unrecovered_failures,
+        dry_run_verified,
+        consent_gate_verified,
+        oem_guidance_verified,
+        disconnect_resume_verified,
+        boot_failure_rollback_verified,
+        all_passed,
+        runs,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FaultMode, SimulatedPhone};
@@ -2183,6 +2959,21 @@ mod tests {
         assert!(suite.disconnect_resume_verified);
         assert_eq!(suite.runs_requested, 5);
         assert_eq!(suite.consecutive_passed, 5);
+        assert!(suite.all_passed);
+    }
+
+    #[test]
+    fn first_flight_twenty_consecutive_sim_installs_and_rollbacks_succeed() {
+        let suite = super::run_sim_first_flight_suite(20)
+            .expect("20 consecutive simulated First Flight installs should succeed");
+        assert!(suite.dry_run_verified);
+        assert!(suite.consent_gate_verified);
+        assert!(suite.oem_guidance_verified);
+        assert!(suite.disconnect_resume_verified);
+        assert!(suite.boot_failure_rollback_verified);
+        assert_eq!(suite.installs_requested, 20);
+        assert_eq!(suite.consecutive_passed, 20);
+        assert_eq!(suite.unrecovered_failures, 0);
         assert!(suite.all_passed);
     }
 }

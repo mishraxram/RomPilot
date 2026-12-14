@@ -286,6 +286,8 @@ fn scout_rejects_all_write_and_unallowlisted_commands_without_spawning() {
             args: vec!["oem".to_string(), "unlock".to_string()],
             read_only: true,
         },
+        CommandSpec::fastboot_oem_get_unlock_data(None).expect("oem get_unlock_data spec"),
+        CommandSpec::fastboot_oem_unlock(None, "ABCDEF1234567890").expect("oem unlock spec"),
     ];
 
     for verb in [

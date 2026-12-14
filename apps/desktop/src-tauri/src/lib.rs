@@ -7,17 +7,23 @@ use probe::{
     scan_read_only_for, DeviceProfile, DiscoveredDevice, MdnsService, PairingOutcome,
     PairingQrPayload, ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
 };
-use registry::Registry;
+use registry::{DeviceFamily, Registry};
 use serde::Serialize;
 use sim::{
     build_sim_rehearsal_plan as build_sim_rehearsal_core, evaluate_sim_oracle_scenario,
     inspect_sim_lifeline_fastboot, run_exhaustive_rehearsal_fault_matrix, run_fake_scan,
-    run_fake_scout_scan, run_sim_lifeline_consecutive_suite as run_sim_lifeline_suite_core,
+    run_fake_scout_scan, run_sim_first_flight_single as run_sim_first_flight_single_core,
+    run_sim_first_flight_suite as run_sim_first_flight_suite_core,
+    run_sim_fleet_family as run_sim_fleet_family_core,
+    run_sim_fleet_suite as run_sim_fleet_suite_core,
+    run_sim_lifeline_consecutive_suite as run_sim_lifeline_suite_core,
     run_sim_lifeline_single as run_sim_lifeline_single_core,
     run_sim_vault_scenario as run_sim_vault_core, run_single_sim_rehearsal,
-    RehearsalFaultCaseResult, SimLifelineRunResult, SimLifelineSuiteReport, SimOracleOutcome,
-    SimOracleScenario, SimRehearsalMatrixReport, SimRehearsalPlanDto, SimTransport,
-    SimUsbFastbootSnapshot, SimVaultOutcome, SimVaultScenario, SimulatedPhone,
+    RehearsalFaultCaseResult, SimFirstFlightFault, SimFirstFlightRunResult,
+    SimFirstFlightSuiteReport, SimFleetFamilyGateResult, SimFleetSuiteReport, SimLifelineRunResult,
+    SimLifelineSuiteReport, SimOracleOutcome, SimOracleScenario, SimRehearsalMatrixReport,
+    SimRehearsalPlanDto, SimTransport, SimUsbFastbootSnapshot, SimVaultOutcome, SimVaultScenario,
+    SimulatedPhone,
 };
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -549,6 +555,47 @@ fn run_sim_lifeline_suite(runs: usize) -> Result<SimLifelineSuiteReport, String>
     run_sim_lifeline_suite_core(runs)
 }
 
+/// Runs a single simulated v0.6 First Flight guided unlock & LineageOS workflow in `crates/sim`.
+#[tauri::command]
+fn run_sim_first_flight_single(
+    dry_run: bool,
+    start_locked: bool,
+    inject_fault: SimFirstFlightFault,
+    erasure_consent_granted: bool,
+    unlock_confirmed_on_device: bool,
+) -> Result<SimFirstFlightRunResult, String> {
+    run_sim_first_flight_single_core(
+        dry_run,
+        start_locked,
+        inject_fault,
+        erasure_consent_granted,
+        unlock_confirmed_on_device,
+    )
+}
+
+/// Runs consecutive simulated v0.6 First Flight runs (20/20 clean + fault/rollback gates).
+#[tauri::command]
+fn run_sim_first_flight_suite(installs: usize) -> Result<SimFirstFlightSuiteReport, String> {
+    run_sim_first_flight_suite_core(installs)
+}
+
+/// Runs a simulated v0.7 Fleet per-family gate check (dry-run, carrier refusal, or fault injection).
+#[tauri::command]
+fn run_sim_fleet_family(
+    family: DeviceFamily,
+    dry_run: bool,
+    test_carrier_block: bool,
+    inject_fault: SimFirstFlightFault,
+) -> Result<SimFleetFamilyGateResult, String> {
+    run_sim_fleet_family_core(family, dry_run, test_carrier_block, inject_fault)
+}
+
+/// Runs the full v0.7 Fleet simulator gate suite across Pixel, Motorola, and OnePlus Global.
+#[tauri::command]
+fn run_sim_fleet_suite() -> Result<SimFleetSuiteReport, String> {
+    run_sim_fleet_suite_core()
+}
+
 /// Launches the RomPilot Tauri 2 desktop application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -570,6 +617,10 @@ pub fn run() {
             inspect_usb_fastboot_devices,
             run_sim_lifeline_single,
             run_sim_lifeline_suite,
+            run_sim_first_flight_single,
+            run_sim_first_flight_suite,
+            run_sim_fleet_family,
+            run_sim_fleet_suite,
         ])
         .run(tauri::generate_context!())
     {
@@ -582,12 +633,15 @@ mod tests {
     use super::{
         build_sim_rehearsal_plan, discover_scout_devices, evaluate_oracle_verdict,
         generate_pairing_qr, inspect_usb_fastboot_devices, pair_wireless_from_qr,
-        pair_wireless_with_code, run_scout_scan, run_sim_lifeline_single, run_sim_lifeline_suite,
-        run_sim_oracle_scenario, run_sim_rehearsal_matrix, run_sim_rehearsal_single, run_sim_scan,
-        run_sim_vault_check, verify_local_artifact_sha256,
+        pair_wireless_with_code, run_scout_scan, run_sim_first_flight_single,
+        run_sim_first_flight_suite, run_sim_fleet_family, run_sim_fleet_suite,
+        run_sim_lifeline_single, run_sim_lifeline_suite, run_sim_oracle_scenario,
+        run_sim_rehearsal_matrix, run_sim_rehearsal_single, run_sim_scan, run_sim_vault_check,
+        verify_local_artifact_sha256,
     };
     use executor::InterruptPoint;
-    use sim::{SimOracleScenario, SimVaultScenario, SimulatedPhone};
+    use registry::{BootloaderUnlockMethod, DeviceFamily};
+    use sim::{SimFirstFlightFault, SimOracleScenario, SimVaultScenario, SimulatedPhone};
 
     #[test]
     fn sim_scan_returns_fail_closed_redacted_read_only_response() {
@@ -837,5 +891,125 @@ mod tests {
         let suite = run_sim_lifeline_suite(5).expect("5 consecutive lifeline runs succeed");
         assert!(suite.all_passed);
         assert_eq!(suite.consecutive_passed, 5);
+    }
+
+    #[test]
+    fn first_flight_commands_verify_dry_run_consent_guidance_rollback_and_twenty_runs() {
+        let dry = run_sim_first_flight_single(true, true, SimFirstFlightFault::None, false, false)
+            .expect("first flight dry-run succeeds");
+        assert_eq!(dry.outcome_status, "DryRunValidated");
+        assert!(dry.passed);
+
+        let no_consent =
+            run_sim_first_flight_single(false, true, SimFirstFlightFault::None, false, true)
+                .expect("consent gate returns ConsentRequired");
+        assert_eq!(no_consent.outcome_status, "ConsentRequired");
+        assert!(no_consent.passed);
+
+        let oem_guide = run_sim_first_flight_single(
+            false,
+            true,
+            SimFirstFlightFault::OemUnlockDisabled,
+            true,
+            true,
+        )
+        .expect("OEM toggle returns guidance");
+        assert_eq!(oem_guide.outcome_status, "UnlockGuidanceRequired");
+        assert!(oem_guide.passed);
+
+        let rollback = run_sim_first_flight_single(
+            false,
+            true,
+            SimFirstFlightFault::BootVerifyFailsRecoverToStock,
+            true,
+            true,
+        )
+        .expect("boot failure rolls back to stock");
+        assert_eq!(rollback.outcome_status, "RecoveredToStock");
+        assert!(rollback.recovered_to_stock);
+        assert!(rollback.passed);
+
+        let suite =
+            run_sim_first_flight_suite(20).expect("20 consecutive first flight runs succeed");
+        assert!(suite.all_passed);
+        assert_eq!(suite.consecutive_passed, 20);
+        assert_eq!(suite.unrecovered_failures, 0);
+    }
+
+    #[test]
+    fn fleet_commands_run_all_three_families_and_per_family_gates_without_hardware_attestation() {
+        let suite = run_sim_fleet_suite().expect("fleet simulator suite should succeed");
+        assert_eq!(suite.families.len(), 3);
+        assert!(suite.all_families_passed);
+        assert!(!suite.physical_attestation_complete);
+        assert_eq!(suite.families[0].family, DeviceFamily::Pixel);
+        assert_eq!(suite.families[1].family, DeviceFamily::Motorola);
+        assert_eq!(suite.families[2].family, DeviceFamily::OnePlusGlobal);
+        for res in &suite.families {
+            assert!(res.all_gates_passed);
+            assert!(res.experimental);
+            assert!(!res.hardware_attested);
+            assert_eq!(res.tested_units, 0);
+        }
+
+        let moto_dry = run_sim_fleet_family(
+            DeviceFamily::Motorola,
+            true,
+            false,
+            SimFirstFlightFault::None,
+        )
+        .expect("motorola dry-run gate should succeed");
+        assert_eq!(moto_dry.family, DeviceFamily::Motorola);
+        assert_eq!(
+            moto_dry.unlock_method,
+            BootloaderUnlockMethod::MotorolaOemUnlockKey
+        );
+        assert!(moto_dry.lifeline_dry_run_verified);
+        assert!(moto_dry.first_flight_dry_run_verified);
+        assert!(moto_dry.all_gates_passed);
+        assert!(!moto_dry.hardware_attested);
+        assert!(moto_dry.experimental);
+
+        let moto_carrier = run_sim_fleet_family(
+            DeviceFamily::Motorola,
+            false,
+            true,
+            SimFirstFlightFault::None,
+        )
+        .expect("motorola carrier-block check should succeed");
+        assert!(moto_carrier.carrier_refusal_verified);
+        assert!(moto_carrier.anti_rollback_refusal_verified);
+        assert!(moto_carrier.all_gates_passed);
+
+        let op_full = run_sim_fleet_family(
+            DeviceFamily::OnePlusGlobal,
+            false,
+            false,
+            SimFirstFlightFault::None,
+        )
+        .expect("oneplus global full family gate should succeed");
+        assert_eq!(op_full.family, DeviceFamily::OnePlusGlobal);
+        assert_eq!(
+            op_full.unlock_method,
+            BootloaderUnlockMethod::FastbootFlashingUnlock
+        );
+        assert_eq!(op_full.lifeline_consecutive_restores, 5);
+        assert!(op_full.first_flight_clean_install_verified);
+        assert!(op_full.first_flight_rollback_verified);
+        assert_eq!(op_full.unrecovered_failures, 0);
+        assert!(op_full.all_gates_passed);
+        assert!(!op_full.hardware_attested);
+        assert!(op_full.experimental);
+
+        let op_carrier = run_sim_fleet_family(
+            DeviceFamily::OnePlusGlobal,
+            false,
+            true,
+            SimFirstFlightFault::None,
+        )
+        .expect("oneplus global carrier-block check should succeed");
+        assert!(op_carrier.carrier_refusal_verified);
+        assert!(op_carrier.anti_rollback_refusal_verified);
+        assert!(op_carrier.all_gates_passed);
     }
 }

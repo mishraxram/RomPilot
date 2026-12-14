@@ -1,0 +1,66 @@
+{
+  "Supported": {
+    "evidence": [
+      {
+        "source": "registry",
+        "key": "signature_status",
+        "value": "Verified"
+      },
+      {
+        "source": "probe",
+        "key": "codename",
+        "value": "sim-moto-fleet"
+      },
+      {
+        "source": "probe",
+        "key": "model",
+        "value": "RomPilot Sim Moto"
+      },
+      {
+        "source": "probe",
+        "key": "sku",
+        "value": "SIM-MOTO-RETUS"
+      },
+      {
+        "source": "probe",
+        "key": "battery_percent",
+        "value": "85"
+      },
+      {
+        "source": "probe",
+        "key": "bootloader_unlocked",
+        "value": "true"
+      },
+      {
+        "source": "probe",
+        "key": "anti_rollback_index",
+        "value": "2"
+      },
+      {
+        "source": "registry",
+        "key": "key_id",
+        "value": "golden-test-key"
+      },
+      {
+        "source": "registry",
+        "key": "matched_recipe",
+        "value": "sim-moto-fleet"
+      },
+      {
+        "source": "registry",
+        "key": "device_family",
+        "value": "motorola"
+      },
+      {
+        "source": "registry",
+        "key": "unlock_method",
+        "value": "motorola_oem_unlock_key"
+      },
+      {
+        "source": "probe",
+        "key": "ro.boot.hwc",
+        "value": "NA"
+      }
+    ]
+  }
+}
