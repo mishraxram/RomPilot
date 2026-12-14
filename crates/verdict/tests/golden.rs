@@ -49,11 +49,13 @@ fn unknown_device_verdict_matches_golden_file() {
         fs::write(&golden_path, &actual).expect("failed to write golden file");
     }
 
-    let expected = fs::read_to_string(&golden_path).unwrap_or_else(|err| {
-        panic!(
-            "failed to read golden file {}: {err}",
-            golden_path.display()
-        )
-    });
+    let expected = fs::read_to_string(&golden_path)
+        .unwrap_or_else(|err| {
+            panic!(
+                "failed to read golden file {}: {err}",
+                golden_path.display()
+            )
+        })
+        .replace("\r\n", "\n");
     assert_eq!(actual, expected);
 }
