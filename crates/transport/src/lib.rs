@@ -10,6 +10,9 @@ use thiserror::Error;
 const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 const LIFELINE_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// State token reported by `adb devices -l` when the device is in recovery sideload mode.
+pub const ADB_SIDELOAD_STATE_LABEL: &str = "sideload";
 const SHELL_METACHARS: &[char] = &[';', '&', '|', '$', '`', '(', ')', '<', '>', '\\', '\'', '"'];
 const CRITICAL_PARTITIONS_S8: &[&str] = &[
     "bootloader",
@@ -48,11 +51,15 @@ pub enum TransportAction {
     AdbPull,
     AdbPush,
     AdbRebootBootloader,
+    AdbSideload,
+    AdbReboot,
     FastbootDevices,
     FastbootGetvar,
+    FastbootFlashingUnlock,
     FastbootFlashPartition,
     FastbootSetActive,
     FastbootRebootBootloader,
+    FastbootRebootRecovery,
     FastbootReboot,
     Other,
 }
@@ -291,6 +298,74 @@ impl CommandSpec {
         })
     }
 
+    /// Builds a `fastboot [-s <target>] flashing unlock` specification (S7: never relocks).
+    pub fn fastboot_flashing_unlock(target: Option<&str>) -> Result<Self, TransportError> {
+        let mut args = Vec::with_capacity(4);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("flashing".to_string());
+        args.push("unlock".to_string());
+        Ok(Self {
+            program: TransportProgram::Fastboot,
+            args,
+            read_only: false,
+        })
+    }
+
+    /// Builds a `fastboot [-s <target>] reboot recovery` specification.
+    pub fn fastboot_reboot_recovery(target: Option<&str>) -> Result<Self, TransportError> {
+        let mut args = Vec::with_capacity(4);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("reboot".to_string());
+        args.push("recovery".to_string());
+        Ok(Self {
+            program: TransportProgram::Fastboot,
+            args,
+            read_only: false,
+        })
+    }
+
+    /// Builds an `adb [-s <target>] sideload <rom_zip_path>` specification for verified custom ROMs.
+    pub fn adb_sideload(target: Option<&str>, rom_zip_path: &str) -> Result<Self, TransportError> {
+        validate_local_path_arg(rom_zip_path)?;
+        let mut args = Vec::with_capacity(4);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("sideload".to_string());
+        args.push(rom_zip_path.to_string());
+        Ok(Self {
+            program: TransportProgram::Adb,
+            args,
+            read_only: false,
+        })
+    }
+
+    /// Builds an `adb [-s <target>] reboot` specification to boot into the newly installed system.
+    pub fn adb_reboot(target: Option<&str>) -> Result<Self, TransportError> {
+        let mut args = Vec::with_capacity(3);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("reboot".to_string());
+        Ok(Self {
+            program: TransportProgram::Adb,
+            args,
+            read_only: false,
+        })
+    }
+
     /// Builds a `fastboot [-s <target>] set_active <slot>` specification for `"a"` or `"b"`.
     pub fn fastboot_set_active(target: Option<&str>, slot: &str) -> Result<Self, TransportError> {
         if slot != "a" && slot != "b" {
@@ -375,11 +450,20 @@ impl CommandSpec {
             | (TransportProgram::Adb, ["-s", _, "reboot", "bootloader"]) => {
                 TransportAction::AdbRebootBootloader
             }
+            (TransportProgram::Adb, ["sideload", _])
+            | (TransportProgram::Adb, ["-s", _, "sideload", _]) => TransportAction::AdbSideload,
+            (TransportProgram::Adb, ["reboot"]) | (TransportProgram::Adb, ["-s", _, "reboot"]) => {
+                TransportAction::AdbReboot
+            }
             (TransportProgram::Fastboot, ["devices"])
             | (TransportProgram::Fastboot, ["devices", "-l"]) => TransportAction::FastbootDevices,
             (TransportProgram::Fastboot, ["getvar", _])
             | (TransportProgram::Fastboot, ["-s", _, "getvar", _]) => {
                 TransportAction::FastbootGetvar
+            }
+            (TransportProgram::Fastboot, ["flashing", "unlock"])
+            | (TransportProgram::Fastboot, ["-s", _, "flashing", "unlock"]) => {
+                TransportAction::FastbootFlashingUnlock
             }
             (TransportProgram::Fastboot, ["flash", _, _])
             | (TransportProgram::Fastboot, ["-s", _, "flash", _, _]) => {
@@ -392,6 +476,10 @@ impl CommandSpec {
             (TransportProgram::Fastboot, ["reboot-bootloader"])
             | (TransportProgram::Fastboot, ["-s", _, "reboot-bootloader"]) => {
                 TransportAction::FastbootRebootBootloader
+            }
+            (TransportProgram::Fastboot, ["reboot", "recovery"])
+            | (TransportProgram::Fastboot, ["-s", _, "reboot", "recovery"]) => {
+                TransportAction::FastbootRebootRecovery
             }
             (TransportProgram::Fastboot, ["reboot"])
             | (TransportProgram::Fastboot, ["-s", _, "reboot"]) => TransportAction::FastbootReboot,
@@ -977,6 +1065,10 @@ mod tests {
         let scout = ProcessTransport::scout_readonly();
         for write_spec in [
             CommandSpec::adb_reboot_bootloader(None).expect("reboot spec"),
+            CommandSpec::adb_reboot(None).expect("adb reboot"),
+            CommandSpec::adb_sideload(Some("USB123"), "/tmp/lineage.zip").expect("sideload spec"),
+            CommandSpec::fastboot_flashing_unlock(Some("USB123")).expect("unlock spec"),
+            CommandSpec::fastboot_reboot_recovery(Some("USB123")).expect("fb reboot recovery"),
             CommandSpec::fastboot_reboot_bootloader(None).expect("fb reboot-bl"),
             CommandSpec::fastboot_reboot(None).expect("fb reboot"),
             set_a,

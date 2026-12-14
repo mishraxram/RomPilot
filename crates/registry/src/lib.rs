@@ -47,6 +47,12 @@ pub struct RomEntry {
     pub version: String,
     pub sha256: String,
     pub min_anti_rollback: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_filename: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boot_partitions: Vec<StockPartitionImage>,
 }
 
 /// Signed stock partition image descriptor used by v0.5 Lifeline restore plans (S3, S4, S8).
@@ -137,6 +143,23 @@ impl DeviceRecipe {
                     rom.project
                 )));
             }
+            if let Some(filename) = &rom.archive_filename {
+                if !is_safe_image_filename(filename) {
+                    return Err(RegistryError::InvalidRecipe(format!(
+                        "ROM entry '{}' has unsafe archive_filename '{filename}'",
+                        rom.project
+                    )));
+                }
+            }
+            if rom.archive_bytes == Some(0) {
+                return Err(RegistryError::InvalidRecipe(format!(
+                    "ROM entry '{}' archive_bytes must be non-zero",
+                    rom.project
+                )));
+            }
+            if !rom.boot_partitions.is_empty() {
+                validate_partition_list("rom.boot_partitions", &rom.boot_partitions)?;
+            }
         }
         match &self.unlock_policy {
             UnlockPolicy::Allowed => {}
@@ -186,41 +209,48 @@ impl StockRestoreSpec {
             ));
         }
 
-        let mut seen_parts = BTreeSet::new();
-        for part in &self.partitions {
-            if !is_valid_partition_ident(&part.partition) {
-                return Err(RegistryError::InvalidRecipe(format!(
-                    "invalid stock_restore partition '{}'",
-                    part.partition
-                )));
-            }
-            if !seen_parts.insert(part.partition.as_str()) {
-                return Err(RegistryError::InvalidRecipe(format!(
-                    "duplicate stock_restore partition '{}'",
-                    part.partition
-                )));
-            }
-            if !is_safe_image_filename(&part.image_filename) {
-                return Err(RegistryError::InvalidRecipe(format!(
-                    "invalid stock_restore image_filename '{}'",
-                    part.image_filename
-                )));
-            }
-            if !is_valid_sha256_hex(&part.sha256) {
-                return Err(RegistryError::InvalidRecipe(format!(
-                    "stock_restore partition '{}' has invalid sha256",
-                    part.partition
-                )));
-            }
-            if part.bytes == 0 {
-                return Err(RegistryError::InvalidRecipe(format!(
-                    "stock_restore partition '{}' bytes must be non-zero",
-                    part.partition
-                )));
-            }
-        }
-        Ok(())
+        validate_partition_list("stock_restore", &self.partitions)
     }
+}
+
+fn validate_partition_list(
+    context: &str,
+    partitions: &[StockPartitionImage],
+) -> Result<(), RegistryError> {
+    let mut seen_parts = BTreeSet::new();
+    for part in partitions {
+        if !is_valid_partition_ident(&part.partition) {
+            return Err(RegistryError::InvalidRecipe(format!(
+                "invalid {context} partition '{}'",
+                part.partition
+            )));
+        }
+        if !seen_parts.insert(part.partition.as_str()) {
+            return Err(RegistryError::InvalidRecipe(format!(
+                "duplicate {context} partition '{}'",
+                part.partition
+            )));
+        }
+        if !is_safe_image_filename(&part.image_filename) {
+            return Err(RegistryError::InvalidRecipe(format!(
+                "invalid {context} image_filename '{}'",
+                part.image_filename
+            )));
+        }
+        if !is_valid_sha256_hex(&part.sha256) {
+            return Err(RegistryError::InvalidRecipe(format!(
+                "{context} partition '{}' has invalid sha256",
+                part.partition
+            )));
+        }
+        if part.bytes == 0 {
+            return Err(RegistryError::InvalidRecipe(format!(
+                "{context} partition '{}' bytes must be non-zero",
+                part.partition
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl SignedRegistryBundle {
@@ -493,6 +523,9 @@ mod tests {
                 version: "1.0".to_string(),
                 sha256: "a".repeat(64),
                 min_anti_rollback: Some(1),
+                archive_filename: None,
+                archive_bytes: None,
+                boot_partitions: Vec::new(),
             }],
             actions: vec![
                 RecipeActionKind::UnlockGuidance,

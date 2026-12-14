@@ -56,6 +56,9 @@ fn golden_recipe(with_rom: bool, unlock_policy: UnlockPolicy) -> DeviceRecipe {
             version: "24.0-golden".to_string(),
             sha256: "c".repeat(64),
             min_anti_rollback: Some(2),
+            archive_filename: None,
+            archive_bytes: None,
+            boot_partitions: Vec::new(),
         }]
     } else {
         Vec::new()

@@ -618,6 +618,9 @@ mod tests {
             version: "1.0".to_string(),
             sha256: sha.clone(),
             min_anti_rollback: None,
+            archive_filename: None,
+            archive_bytes: None,
+            boot_partitions: Vec::new(),
         };
         assert!(matches!(
             DownloadSpec::from_verified_rom(

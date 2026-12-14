@@ -8,6 +8,8 @@ import App, {
   type RehearsalFaultCaseResult,
   type ScoutDiscoveryResponse,
   type ScoutScanResultDto,
+  type SimFirstFlightRunResult,
+  type SimFirstFlightSuiteReport,
   type SimLifelineRunResult,
   type SimLifelineSuiteReport,
   type SimOracleOutcome,
@@ -54,6 +56,7 @@ describe('App (v0.1 Scout)', () => {
     expect(screen.getByText('v0.3 Vault — Verified Artifacts & Backup')).toBeInTheDocument();
     expect(screen.getByText('v0.4 Rehearsal — Journal & Fault Injection')).toBeInTheDocument();
     expect(screen.getByText('v0.5 Lifeline — USB Transport & Recovery')).toBeInTheDocument();
+    expect(screen.getByText('v0.6 First Flight — Guided Unlock & ROM')).toBeInTheDocument();
     expect(
       screen.getByText(/Android app data, system settings, accounts, and keystore secrets are NOT backed up/i),
     ).toBeInTheDocument();
@@ -693,5 +696,74 @@ describe('App (v0.1 Scout)', () => {
       expect(mockInvoke).toHaveBeenCalledWith('run_sim_lifeline_suite', { runs: 5 });
     });
     expect(await screen.findByText('Consecutive Restores: 5/5')).toBeInTheDocument();
+  });
+
+  it('verifies v0.6 First Flight S12 consent, rollback fault mode, and 20-install simulator suite', async () => {
+    render(<App />);
+
+    // Without S12 consent checked, Run First Flight stops at ConsentRequired.
+    fireEvent.click(screen.getByRole('button', { name: 'Run First Flight' }));
+    expect(await screen.findByText('First Flight Outcome: ConsentRequired')).toBeInTheDocument();
+
+    // Tauri IPC verification
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+
+    const tauriRollback: SimFirstFlightRunResult = {
+      run_index: 1,
+      outcome_status: 'RecoveredToStock',
+      codename: 'bluejay',
+      rom_project: 'LineageOS',
+      rom_version: '24.0',
+      redacted_target: '[REDACTED]',
+      unlocked_during_run: true,
+      recovered_to_stock: true,
+      passed: true,
+      summary: 'Boot check failed; Lifeline restored stock (0 unrecovered failures).',
+      journal: { entries: [] },
+    };
+    const tauriSuite: SimFirstFlightSuiteReport = {
+      installs_requested: 20,
+      consecutive_passed: 20,
+      unrecovered_failures: 0,
+      dry_run_verified: true,
+      consent_gate_verified: true,
+      oem_guidance_verified: true,
+      disconnect_resume_verified: true,
+      boot_failure_rollback_verified: true,
+      all_passed: true,
+      runs: [tauriRollback],
+    };
+
+    mockInvoke
+      .mockResolvedValueOnce(tauriRollback)
+      .mockResolvedValueOnce(tauriSuite);
+
+    fireEvent.click(
+      screen.getByLabelText(/I understand that unlocking the bootloader and installing LineageOS/i),
+    );
+    fireEvent.change(screen.getByLabelText('Simulated Scenario / Fault Mode'), {
+      target: { value: 'boot_verify_fails_recover_to_stock' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Run First Flight' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_sim_first_flight_single', {
+        dryRun: false,
+        startLocked: true,
+        injectFault: 'boot_verify_fails_recover_to_stock',
+        erasureConsentGranted: true,
+        unlockConfirmedOnDevice: true,
+      });
+    });
+    expect(await screen.findByText('First Flight Outcome: RecoveredToStock')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run 20 Consecutive Installs' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_sim_first_flight_suite', { installs: 20 });
+    });
+    expect(await screen.findByText('Consecutive Clean Installs: 20/20')).toBeInTheDocument();
+    expect(screen.getByText('Unrecovered Failures: 0')).toBeInTheDocument();
   });
 });

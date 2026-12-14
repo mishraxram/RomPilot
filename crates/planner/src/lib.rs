@@ -355,6 +355,9 @@ mod tests {
                 version: "24.0".to_string(),
                 sha256: rom_sha.clone(),
                 min_anti_rollback: Some(1),
+                archive_filename: None,
+                archive_bytes: None,
+                boot_partitions: Vec::new(),
             }],
             actions: vec![
                 RecipeActionKind::UnlockGuidance,

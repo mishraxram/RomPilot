@@ -513,6 +513,9 @@ mod tests {
                 version: "1.0".to_string(),
                 sha256: "b".repeat(64),
                 min_anti_rollback: min_arb,
+                archive_filename: None,
+                archive_bytes: None,
+                boot_partitions: Vec::new(),
             }]
         } else {
             Vec::new()

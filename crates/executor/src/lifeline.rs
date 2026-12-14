@@ -63,10 +63,10 @@ pub enum LifelineOutcome {
     },
 }
 
-struct VerifiedDiskImage {
-    spec: StockPartitionImage,
-    path: PathBuf,
-    path_str: String,
+pub(crate) struct VerifiedDiskImage {
+    pub(crate) spec: StockPartitionImage,
+    pub(crate) path: PathBuf,
+    pub(crate) path_str: String,
 }
 
 /// Executes or resumes a safety-gated v0.5 Lifeline USB restore-to-stock operation.
@@ -429,35 +429,52 @@ fn verify_all_stock_images(
     journal: &mut ExecutionJournal,
     journal_path: Option<&Path>,
 ) -> Result<Result<Vec<VerifiedDiskImage>, String>, ExecutorError> {
-    if journal.latest_phase("lifeline-verify-stock") == Some(StepPhase::PostVerified) {
-        // Still re-open and verify paths/hashes on resume (eliminates check-then-swap S3 gap).
-    } else {
+    verify_partition_list_on_disk(
+        "lifeline-verify-stock",
+        "stock",
+        &stock_spec.version,
+        stock_dir,
+        &stock_spec.partitions,
+        journal,
+        journal_path,
+    )
+}
+
+pub(crate) fn verify_partition_list_on_disk(
+    step_id: &str,
+    label: &str,
+    version: &str,
+    artifact_dir: &Path,
+    partitions: &[StockPartitionImage],
+    journal: &mut ExecutionJournal,
+    journal_path: Option<&Path>,
+) -> Result<Result<Vec<VerifiedDiskImage>, String>, ExecutorError> {
+    if journal.latest_phase(step_id) != Some(StepPhase::PostVerified) {
         record_phase(
             journal,
-            "lifeline-verify-stock",
+            step_id,
             StepPhase::PreLogged,
             format!(
-                "Verifying {} stock partition image(s) for version '{}'",
-                stock_spec.partitions.len(),
-                stock_spec.version
+                "Verifying {} {label} partition image(s) for version '{version}'",
+                partitions.len()
             ),
             journal_path,
         )?;
     }
 
-    let mut verified = Vec::with_capacity(stock_spec.partitions.len());
-    for part in &stock_spec.partitions {
-        let path = stock_dir.join(&part.image_filename);
+    let mut verified = Vec::with_capacity(partitions.len());
+    for part in partitions {
+        let path = artifact_dir.join(&part.image_filename);
         if let Err(err) = open_verified_for_flash(&path, &part.sha256, Some(part.bytes)) {
             return Ok(Err(format!(
-                "Verified stock image check failed for '{}' ({}): {err}",
+                "Verified {label} image check failed for '{}' ({}): {err}",
                 part.partition, part.image_filename
             )));
         }
 
         let Some(path_str) = path.to_str().map(str::to_string) else {
             return Ok(Err(format!(
-                "Stock image path for '{}' is not valid UTF-8",
+                "{label} image path for '{}' is not valid UTF-8",
                 part.partition
             )));
         };
@@ -470,7 +487,7 @@ fn verify_all_stock_images(
             part.allow_critical_partition,
         ) {
             return Ok(Err(format!(
-                "Stock partition '{}' rejected by S8/transport safety guard: {err}",
+                "{label} partition '{}' rejected by S8/transport safety guard: {err}",
                 part.partition
             )));
         }
@@ -484,10 +501,10 @@ fn verify_all_stock_images(
 
     record_phase(
         journal,
-        "lifeline-verify-stock",
+        step_id,
         StepPhase::PostVerified,
         format!(
-            "All {} stock image(s) verified by SHA-256 on disk (S3, S4, S8)",
+            "All {} {label} image(s) verified by SHA-256 on disk (S3, S4, S8)",
             verified.len()
         ),
         journal_path,

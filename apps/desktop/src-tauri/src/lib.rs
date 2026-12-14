@@ -12,10 +12,13 @@ use serde::Serialize;
 use sim::{
     build_sim_rehearsal_plan as build_sim_rehearsal_core, evaluate_sim_oracle_scenario,
     inspect_sim_lifeline_fastboot, run_exhaustive_rehearsal_fault_matrix, run_fake_scan,
-    run_fake_scout_scan, run_sim_lifeline_consecutive_suite as run_sim_lifeline_suite_core,
+    run_fake_scout_scan, run_sim_first_flight_single as run_sim_first_flight_single_core,
+    run_sim_first_flight_suite as run_sim_first_flight_suite_core,
+    run_sim_lifeline_consecutive_suite as run_sim_lifeline_suite_core,
     run_sim_lifeline_single as run_sim_lifeline_single_core,
     run_sim_vault_scenario as run_sim_vault_core, run_single_sim_rehearsal,
-    RehearsalFaultCaseResult, SimLifelineRunResult, SimLifelineSuiteReport, SimOracleOutcome,
+    RehearsalFaultCaseResult, SimFirstFlightFault, SimFirstFlightRunResult,
+    SimFirstFlightSuiteReport, SimLifelineRunResult, SimLifelineSuiteReport, SimOracleOutcome,
     SimOracleScenario, SimRehearsalMatrixReport, SimRehearsalPlanDto, SimTransport,
     SimUsbFastbootSnapshot, SimVaultOutcome, SimVaultScenario, SimulatedPhone,
 };
@@ -549,6 +552,30 @@ fn run_sim_lifeline_suite(runs: usize) -> Result<SimLifelineSuiteReport, String>
     run_sim_lifeline_suite_core(runs)
 }
 
+/// Runs a single simulated v0.6 First Flight guided unlock & LineageOS workflow in `crates/sim`.
+#[tauri::command]
+fn run_sim_first_flight_single(
+    dry_run: bool,
+    start_locked: bool,
+    inject_fault: SimFirstFlightFault,
+    erasure_consent_granted: bool,
+    unlock_confirmed_on_device: bool,
+) -> Result<SimFirstFlightRunResult, String> {
+    run_sim_first_flight_single_core(
+        dry_run,
+        start_locked,
+        inject_fault,
+        erasure_consent_granted,
+        unlock_confirmed_on_device,
+    )
+}
+
+/// Runs consecutive simulated v0.6 First Flight runs (20/20 clean + fault/rollback gates).
+#[tauri::command]
+fn run_sim_first_flight_suite(installs: usize) -> Result<SimFirstFlightSuiteReport, String> {
+    run_sim_first_flight_suite_core(installs)
+}
+
 /// Launches the RomPilot Tauri 2 desktop application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -570,6 +597,8 @@ pub fn run() {
             inspect_usb_fastboot_devices,
             run_sim_lifeline_single,
             run_sim_lifeline_suite,
+            run_sim_first_flight_single,
+            run_sim_first_flight_suite,
         ])
         .run(tauri::generate_context!())
     {
@@ -582,12 +611,13 @@ mod tests {
     use super::{
         build_sim_rehearsal_plan, discover_scout_devices, evaluate_oracle_verdict,
         generate_pairing_qr, inspect_usb_fastboot_devices, pair_wireless_from_qr,
-        pair_wireless_with_code, run_scout_scan, run_sim_lifeline_single, run_sim_lifeline_suite,
+        pair_wireless_with_code, run_scout_scan, run_sim_first_flight_single,
+        run_sim_first_flight_suite, run_sim_lifeline_single, run_sim_lifeline_suite,
         run_sim_oracle_scenario, run_sim_rehearsal_matrix, run_sim_rehearsal_single, run_sim_scan,
         run_sim_vault_check, verify_local_artifact_sha256,
     };
     use executor::InterruptPoint;
-    use sim::{SimOracleScenario, SimVaultScenario, SimulatedPhone};
+    use sim::{SimFirstFlightFault, SimOracleScenario, SimVaultScenario, SimulatedPhone};
 
     #[test]
     fn sim_scan_returns_fail_closed_redacted_read_only_response() {
@@ -837,5 +867,48 @@ mod tests {
         let suite = run_sim_lifeline_suite(5).expect("5 consecutive lifeline runs succeed");
         assert!(suite.all_passed);
         assert_eq!(suite.consecutive_passed, 5);
+    }
+
+    #[test]
+    fn first_flight_commands_verify_dry_run_consent_guidance_rollback_and_twenty_runs() {
+        let dry = run_sim_first_flight_single(true, true, SimFirstFlightFault::None, false, false)
+            .expect("first flight dry-run succeeds");
+        assert_eq!(dry.outcome_status, "DryRunValidated");
+        assert!(dry.passed);
+
+        let no_consent =
+            run_sim_first_flight_single(false, true, SimFirstFlightFault::None, false, true)
+                .expect("consent gate returns ConsentRequired");
+        assert_eq!(no_consent.outcome_status, "ConsentRequired");
+        assert!(no_consent.passed);
+
+        let oem_guide = run_sim_first_flight_single(
+            false,
+            true,
+            SimFirstFlightFault::OemUnlockDisabled,
+            true,
+            true,
+        )
+        .expect("OEM toggle returns guidance");
+        assert_eq!(oem_guide.outcome_status, "UnlockGuidanceRequired");
+        assert!(oem_guide.passed);
+
+        let rollback = run_sim_first_flight_single(
+            false,
+            true,
+            SimFirstFlightFault::BootVerifyFailsRecoverToStock,
+            true,
+            true,
+        )
+        .expect("boot failure rolls back to stock");
+        assert_eq!(rollback.outcome_status, "RecoveredToStock");
+        assert!(rollback.recovered_to_stock);
+        assert!(rollback.passed);
+
+        let suite =
+            run_sim_first_flight_suite(20).expect("20 consecutive first flight runs succeed");
+        assert!(suite.all_passed);
+        assert_eq!(suite.consecutive_passed, 20);
+        assert_eq!(suite.unrecovered_failures, 0);
     }
 }

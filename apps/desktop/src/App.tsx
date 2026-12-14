@@ -294,6 +294,39 @@ export interface SimLifelineSuiteReport {
   runs: SimLifelineRunResult[];
 }
 
+export type SimFirstFlightFault =
+  | 'none'
+  | 'oem_unlock_disabled'
+  | 'usb_drop_during_sideload'
+  | 'boot_verify_fails_recover_to_stock';
+
+export interface SimFirstFlightRunResult {
+  run_index: number;
+  outcome_status: string;
+  codename: string;
+  rom_project: string;
+  rom_version: string;
+  redacted_target: string;
+  unlocked_during_run: boolean;
+  recovered_to_stock: boolean;
+  passed: boolean;
+  summary: string;
+  journal: ExecutionJournal;
+}
+
+export interface SimFirstFlightSuiteReport {
+  installs_requested: number;
+  consecutive_passed: number;
+  unrecovered_failures: number;
+  dry_run_verified: boolean;
+  consent_gate_verified: boolean;
+  oem_guidance_verified: boolean;
+  disconnect_resume_verified: boolean;
+  boot_failure_rollback_verified: boolean;
+  all_passed: boolean;
+  runs: SimFirstFlightRunResult[];
+}
+
 type RuntimeMode = 'simulator' | 'live';
 type ScanSource = 'tauri-sim' | 'tauri-live' | 'browser-preview';
 type ExportTab = 'markdown' | 'json';
@@ -446,6 +479,104 @@ const REHEARSAL_CONSENT_STATEMENT =
 
 const LIFELINE_CONSENT_STATEMENT =
   'I understand that restoring factory stock images over USB overwrites device partitions and erases user data; bootloader lock remains unlocked (S7) and no non-media app data is backed up.';
+
+const FIRST_FLIGHT_CONSENT_STATEMENT =
+  'I understand that unlocking the bootloader and installing LineageOS erases all apps and user files on this reference phone; verified stock restore images (S4) are on disk for automatic rollback.';
+
+function buildOfflinePreviewFirstFlightSingle(
+  runIndex: number,
+  dryRun: boolean,
+  fault: SimFirstFlightFault,
+  consent: boolean,
+  unlockConfirmed: boolean,
+): SimFirstFlightRunResult {
+  if (!dryRun && !consent) {
+    return {
+      run_index: runIndex,
+      outcome_status: 'ConsentRequired',
+      codename: 'bluejay',
+      rom_project: 'LineageOS',
+      rom_version: '24.0',
+      redacted_target: '[REDACTED]',
+      unlocked_during_run: false,
+      recovered_to_stock: false,
+      passed: true,
+      summary: 'Refused destructive First Flight workflow without explicit S12 erasure consent.',
+      journal: { entries: [] },
+    };
+  }
+  if (dryRun) {
+    return {
+      run_index: runIndex,
+      outcome_status: 'DryRunValidated',
+      codename: 'bluejay',
+      rom_project: 'LineageOS',
+      rom_version: '24.0',
+      redacted_target: '[REDACTED]',
+      unlocked_during_run: false,
+      recovered_to_stock: false,
+      passed: true,
+      summary: 'Dry-run verified stock + LineageOS 24.0 (2 boot parts, needs_unlock=true) with 0 writes.',
+      journal: {
+        entries: [{ step_id: 'first-flight-verify-stock', phase: 'PostVerified', detail: 'Stock S4 images verified' }],
+      },
+    };
+  }
+  if (fault === 'oem_unlock_disabled' || !unlockConfirmed) {
+    return {
+      run_index: runIndex,
+      outcome_status: 'UnlockGuidanceRequired',
+      codename: 'bluejay',
+      rom_project: 'LineageOS',
+      rom_version: '24.0',
+      redacted_target: '[REDACTED]',
+      unlocked_during_run: false,
+      recovered_to_stock: false,
+      passed: true,
+      summary:
+        fault === 'oem_unlock_disabled'
+          ? "Enable 'OEM unlocking' in Developer options (S10: RomPilot never bypasses vendor toggles)."
+          : "Confirm 'Unlock the bootloader' on the phone using Volume + Power keys.",
+      journal: { entries: [] },
+    };
+  }
+  if (fault === 'boot_verify_fails_recover_to_stock') {
+    return {
+      run_index: runIndex,
+      outcome_status: 'RecoveredToStock',
+      codename: 'bluejay',
+      rom_project: 'LineageOS',
+      rom_version: '24.0',
+      redacted_target: '[REDACTED]',
+      unlocked_during_run: true,
+      recovered_to_stock: true,
+      passed: true,
+      summary:
+        "Boot check failed; Lifeline restored stock 'bluejay-sim-14.0-lifeline' (0 unrecovered failures).",
+      journal: {
+        entries: [{ step_id: 'first-flight-verify-boot', phase: 'Recovered', detail: 'Lifeline restored stock' }],
+      },
+    };
+  }
+  return {
+    run_index: runIndex,
+    outcome_status: fault === 'usb_drop_during_sideload' ? 'ResumedAndInstalled' : 'Installed',
+    codename: 'bluejay',
+    rom_project: 'LineageOS',
+    rom_version: '24.0',
+    redacted_target: '[REDACTED]',
+    unlocked_during_run: true,
+    recovered_to_stock: false,
+    passed: true,
+    summary:
+      fault === 'usb_drop_during_sideload'
+        ? 'USB dropped during sideload; reloaded journal and finished LineageOS 24.0.'
+        : `Run #${runIndex}: unlocked=true -> LineageOS 24.0 active (2 boot partition(s), boot verified).`,
+    journal: {
+      entries: [{ step_id: 'first-flight-verify-boot', phase: 'PostVerified', detail: 'Boot verified' }],
+    },
+  };
+}
 
 function buildOfflinePreviewLifelineSnapshot(): SimUsbFastbootSnapshot {
   return {
@@ -950,6 +1081,14 @@ export default function App() {
   const [lifelineError, setLifelineError] = useState<string | null>(null);
   const [isLifelineBusy, setIsLifelineBusy] = useState(false);
 
+  const [ffConsent, setFfConsent] = useState(false);
+  const [ffUnlockConfirmed, setFfUnlockConfirmed] = useState(true);
+  const [ffFault, setFfFault] = useState<SimFirstFlightFault>('none');
+  const [ffResult, setFfResult] = useState<SimFirstFlightRunResult | null>(null);
+  const [ffSuite, setFfSuite] = useState<SimFirstFlightSuiteReport | null>(null);
+  const [ffError, setFfError] = useState<string | null>(null);
+  const [isFfBusy, setIsFfBusy] = useState(false);
+
   function toErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
@@ -982,6 +1121,9 @@ export default function App() {
     setLifelineRunResult(null);
     setLifelineSuite(null);
     setLifelineError(null);
+    setFfResult(null);
+    setFfSuite(null);
+    setFfError(null);
   }
 
   async function handleGenerateQr() {
@@ -1553,6 +1695,72 @@ export default function App() {
     }
   }
 
+  async function handleRunFirstFlightSingle(dryRun: boolean) {
+    setIsFfBusy(true);
+    setFfError(null);
+
+    if (!hasTauriRuntime()) {
+      setFfResult(
+        buildOfflinePreviewFirstFlightSingle(1, dryRun, ffFault, ffConsent, ffUnlockConfirmed),
+      );
+      setIsFfBusy(false);
+      return;
+    }
+
+    try {
+      const res = await invoke<SimFirstFlightRunResult>('run_sim_first_flight_single', {
+        dryRun,
+        startLocked: true,
+        injectFault: dryRun ? 'none' : ffFault,
+        erasureConsentGranted: ffConsent,
+        unlockConfirmedOnDevice: ffUnlockConfirmed,
+      });
+      setFfResult(res);
+    } catch (error: unknown) {
+      setFfResult(null);
+      setFfError(`First Flight run failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsFfBusy(false);
+    }
+  }
+
+  async function handleRunFirstFlightSuite() {
+    setIsFfBusy(true);
+    setFfError(null);
+
+    if (!hasTauriRuntime()) {
+      const runs = Array.from({ length: 20 }, (_, i) =>
+        buildOfflinePreviewFirstFlightSingle(i + 1, false, 'none', true, true),
+      );
+      setFfSuite({
+        installs_requested: 20,
+        consecutive_passed: 20,
+        unrecovered_failures: 0,
+        dry_run_verified: true,
+        consent_gate_verified: true,
+        oem_guidance_verified: true,
+        disconnect_resume_verified: true,
+        boot_failure_rollback_verified: true,
+        all_passed: true,
+        runs,
+      });
+      setIsFfBusy(false);
+      return;
+    }
+
+    try {
+      const suite = await invoke<SimFirstFlightSuiteReport>('run_sim_first_flight_suite', {
+        installs: 20,
+      });
+      setFfSuite(suite);
+    } catch (error: unknown) {
+      setFfSuite(null);
+      setFfError(`First Flight 20-install suite failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsFfBusy(false);
+    }
+  }
+
   function handleDownloadJson() {
     if (!scanResult) {
       return;
@@ -1631,6 +1839,7 @@ export default function App() {
           <span className="badge">v0.3 Vault — Verified Artifacts &amp; Backup</span>
           <span className="badge">v0.4 Rehearsal — Journal &amp; Fault Injection</span>
           <span className="badge">v0.5 Lifeline — USB Transport &amp; Recovery</span>
+          <span className="badge">v0.6 First Flight — Guided Unlock &amp; ROM</span>
         </div>
       </header>
 
@@ -2809,6 +3018,162 @@ export default function App() {
               </div>
               <ul className="evidence-list" style={{ marginTop: '0.65rem' }}>
                 {lifelineSuite.runs.map((run) => (
+                  <li key={run.run_index}>
+                    <code>
+                      Run #{run.run_index} · {run.outcome_status}
+                    </code>{' '}
+                    — {run.summary}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="first-flight-heading">
+        <h2 id="first-flight-heading">v0.6 First Flight — Guided Unlock &amp; Verified ROM Install</h2>
+        <p className="panel-hint">
+          Guides vendor-required OEM unlocking &amp; hardware key confirmation, flashes verified
+          boot partitions (S3/S8), sideloads LineageOS over USB with journaled resume, verifies boot,
+          and automatically falls back to v0.5 Lifeline stock images (S4) on any failure.
+        </p>
+        <p className="notice notice-preview">
+          Physical reference gate: 0/20 clean installs verified on physical hardware (Pixel 6a{' '}
+          <code>bluejay</code> not attached; see <code>docs/guides/v0.6-first-flight.md</code>).
+        </p>
+
+        {useSimulator ? (
+          <div className="pairing-panel">
+            <h3>Simulator First Flight Gate (bluejay &rarr; LineageOS 24.0)</h3>
+            <label
+              className="notice notice-preview"
+              style={{ display: 'flex', gap: '0.6rem', alignItems: 'flex-start', cursor: 'pointer' }}
+            >
+              <input
+                type="checkbox"
+                checked={ffConsent}
+                onChange={(e) => setFfConsent(e.target.checked)}
+              />
+              <span>{FIRST_FLIGHT_CONSENT_STATEMENT}</span>
+            </label>
+            <label
+              style={{
+                display: 'flex',
+                gap: '0.5rem',
+                alignItems: 'center',
+                marginTop: '0.6rem',
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={ffUnlockConfirmed}
+                onChange={(e) => setFfUnlockConfirmed(e.target.checked)}
+              />
+              <span>On-device bootloader unlock confirmed (Volume + Power keys)</span>
+            </label>
+            <label className="field-label" htmlFor="ff-fault-select" style={{ marginTop: '0.65rem' }}>
+              Simulated Scenario / Fault Mode
+              <select
+                id="ff-fault-select"
+                className="text-input"
+                value={ffFault}
+                onChange={(e) => setFfFault(e.target.value as SimFirstFlightFault)}
+              >
+                <option value="none">Clean unlock + LineageOS sideload + boot verify</option>
+                <option value="oem_unlock_disabled">OEM unlocking disabled in Android (S10 guidance)</option>
+                <option value="usb_drop_during_sideload">USB drop during adb sideload (journal resume)</option>
+                <option value="boot_verify_fails_recover_to_stock">
+                  Boot check fails &rarr; Lifeline automatic stock rollback
+                </option>
+              </select>
+            </label>
+            <div className="actions-row" style={{ marginTop: '0.75rem' }}>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => handleRunFirstFlightSingle(true)}
+                disabled={isFfBusy}
+              >
+                First Flight Dry-Run
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                onClick={() => handleRunFirstFlightSingle(false)}
+                disabled={isFfBusy}
+              >
+                Run First Flight
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                onClick={handleRunFirstFlightSuite}
+                disabled={isFfBusy}
+              >
+                Run 20 Consecutive Installs
+              </button>
+            </div>
+          </div>
+        ) : (
+          <p className="notice notice-tauri">
+            Live First Flight execution is disabled until a physical reference unit completes v0.5
+            Lifeline hardware attestation and signed registry recipe verification.
+          </p>
+        )}
+
+        <div aria-live="polite" style={{ marginTop: '0.75rem' }}>
+          {ffError && (
+            <p className="notice notice-error" role="alert">
+              {ffError}
+            </p>
+          )}
+
+          {ffResult && (
+            <div
+              className={
+                ffResult.passed
+                  ? 'verdict-banner verdict-banner--supported'
+                  : 'verdict-banner verdict-banner--unknown'
+              }
+            >
+              <div className="pills-row" style={{ marginTop: 0 }}>
+                <span className="pill">First Flight Outcome: {ffResult.outcome_status}</span>
+                <span className="pill">
+                  ROM: {ffResult.rom_project} {ffResult.rom_version}
+                </span>
+                <span className="pill">
+                  Rolled Back to Stock: {ffResult.recovered_to_stock ? 'Yes' : 'No'}
+                </span>
+              </div>
+              <h3 className="verdict-headline">{ffResult.summary}</h3>
+            </div>
+          )}
+
+          {ffSuite && (
+            <div
+              className={
+                ffSuite.all_passed
+                  ? 'verdict-banner verdict-banner--supported'
+                  : 'verdict-banner verdict-banner--unknown'
+              }
+            >
+              <div className="pills-row" style={{ marginTop: 0 }}>
+                <span className="pill">
+                  Consecutive Clean Installs: {ffSuite.consecutive_passed}/
+                  {ffSuite.installs_requested}
+                </span>
+                <span className="pill">
+                  Unrecovered Failures: {ffSuite.unrecovered_failures}
+                </span>
+                <span className="pill">
+                  Boot-Fail Stock Rollback:{' '}
+                  {ffSuite.boot_failure_rollback_verified ? 'Verified' : 'Failed'}
+                </span>
+              </div>
+              <ul className="evidence-list" style={{ marginTop: '0.65rem' }}>
+                {ffSuite.runs.slice(0, 5).map((run) => (
                   <li key={run.run_index}>
                     <code>
                       Run #{run.run_index} · {run.outcome_status}
