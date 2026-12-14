@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+use executor::InterruptPoint;
 use probe::{
     discover_devices, discover_mdns_services, pair_and_connect_with_code, pair_from_qr_mdns,
     render_qr_svg, scan_read_only_for, DeviceProfile, DiscoveredDevice, MdnsService,
@@ -8,9 +9,11 @@ use probe::{
 use registry::Registry;
 use serde::Serialize;
 use sim::{
-    evaluate_sim_oracle_scenario, run_fake_scan, run_fake_scout_scan,
-    run_sim_vault_scenario as run_sim_vault_core, SimOracleOutcome, SimOracleScenario,
-    SimTransport, SimVaultOutcome, SimVaultScenario, SimulatedPhone,
+    build_sim_rehearsal_plan as build_sim_rehearsal_core, evaluate_sim_oracle_scenario,
+    run_exhaustive_rehearsal_fault_matrix, run_fake_scan, run_fake_scout_scan,
+    run_sim_vault_scenario as run_sim_vault_core, run_single_sim_rehearsal,
+    RehearsalFaultCaseResult, SimOracleOutcome, SimOracleScenario, SimRehearsalMatrixReport,
+    SimRehearsalPlanDto, SimTransport, SimVaultOutcome, SimVaultScenario, SimulatedPhone,
 };
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -464,6 +467,34 @@ fn verify_local_artifact_sha256(
     }
 }
 
+/// Builds and dry-run validates a synthetic v0.4 Rehearsal plan.
+#[tauri::command]
+fn build_sim_rehearsal_plan(already_unlocked: bool) -> Result<SimRehearsalPlanDto, String> {
+    build_sim_rehearsal_core(already_unlocked)
+}
+
+/// Runs a single simulated v0.4 Rehearsal (with optional fault injection and S12 consent gate).
+#[tauri::command]
+fn run_sim_rehearsal_single(
+    already_unlocked: bool,
+    inject_step_id: Option<String>,
+    inject_point: Option<InterruptPoint>,
+    erasure_consent_granted: bool,
+) -> Result<RehearsalFaultCaseResult, String> {
+    run_single_sim_rehearsal(
+        already_unlocked,
+        inject_step_id,
+        inject_point,
+        erasure_consent_granted,
+    )
+}
+
+/// Runs the exhaustive v0.4 Rehearsal matrix across every step and interruption/fault point.
+#[tauri::command]
+fn run_sim_rehearsal_matrix() -> Result<SimRehearsalMatrixReport, String> {
+    run_exhaustive_rehearsal_fault_matrix()
+}
+
 /// Launches the RomPilot Tauri 2 desktop application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -479,6 +510,9 @@ pub fn run() {
             run_sim_oracle_scenario,
             run_sim_vault_check,
             verify_local_artifact_sha256,
+            build_sim_rehearsal_plan,
+            run_sim_rehearsal_single,
+            run_sim_rehearsal_matrix,
         ])
         .run(tauri::generate_context!())
     {
@@ -489,10 +523,12 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        discover_scout_devices, evaluate_oracle_verdict, generate_pairing_qr,
-        pair_wireless_from_qr, pair_wireless_with_code, run_scout_scan, run_sim_oracle_scenario,
-        run_sim_scan, run_sim_vault_check, verify_local_artifact_sha256,
+        build_sim_rehearsal_plan, discover_scout_devices, evaluate_oracle_verdict,
+        generate_pairing_qr, pair_wireless_from_qr, pair_wireless_with_code, run_scout_scan,
+        run_sim_oracle_scenario, run_sim_rehearsal_matrix, run_sim_rehearsal_single, run_sim_scan,
+        run_sim_vault_check, verify_local_artifact_sha256,
     };
+    use executor::InterruptPoint;
     use sim::{SimOracleScenario, SimVaultScenario, SimulatedPhone};
 
     #[test]
@@ -688,5 +724,32 @@ mod tests {
 
         assert!(verify_local_artifact_sha256("../escape.bin".to_string(), "0".repeat(64)).is_err());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rehearsal_commands_validate_dry_run_consent_and_full_fault_matrix() {
+        let plan_dto = build_sim_rehearsal_plan(false).expect("locked rehearsal plan builds");
+        assert_eq!(plan_dto.plan.steps.len(), 5);
+        assert_eq!(plan_dto.dry_run_journal.entries.len(), 10);
+
+        let denied = run_sim_rehearsal_single(false, None, None, false)
+            .expect("missing consent returns explicit ConsentRequired outcome");
+        assert_eq!(denied.final_status, "ConsentRequired");
+        assert!(denied.passed);
+
+        let interrupted = run_sim_rehearsal_single(
+            false,
+            Some("flash-verified-rom".to_string()),
+            Some(InterruptPoint::BeforeApply),
+            true,
+        )
+        .expect("interrupted flash step resumes cleanly");
+        assert_eq!(interrupted.final_status, "Completed");
+        assert!(interrupted.passed);
+
+        let matrix = run_sim_rehearsal_matrix().expect("rehearsal matrix succeeds");
+        assert!(matrix.all_passed);
+        assert!(matrix.consent_gate_verified);
+        assert_eq!(matrix.total_cases, 20);
     }
 }

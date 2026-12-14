@@ -27,5 +27,6 @@ probe = { path = "crates/probe" }
 registry = { path = "crates/registry" }
 verdict = { path = "crates/verdict" }
 planner = { path = "crates/planner" }
+executor = { path = "crates/executor" }
 vault = { path = "crates/vault" }
 sim = { path = "crates/sim" }

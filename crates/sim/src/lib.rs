@@ -1,5 +1,10 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+use executor::{
+    dry_run_validate, execute_plan, resume_plan, ExecutionConfig, ExecutionJournal, ExecutorError,
+    ExecutorOutcome, InjectedInterruption, InterruptPoint, StepDriver, StepPhase,
+};
+use planner::{build_verified_plan, FlashPlan, PlanAction, PlanStep, ERASURE_CONSENT_STATEMENT};
 use probe::{
     discover_devices, pair_and_connect_with_code, pair_from_qr_mdns, DeviceProfile, PairingOutcome,
     PairingQrPayload, ProbeError, ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
@@ -983,6 +988,406 @@ fn run_sim_vault_in_dir(
     }
 }
 
+/// Simulated in-memory execution driver for v0.4 Rehearsal fault injection.
+#[derive(Debug, Clone, Default)]
+pub struct SimRehearsalRunner {
+    pub battery_percent: u8,
+    pub stock_restore_verified: bool,
+    pub unlocked: bool,
+    pub rom_flashed: bool,
+    pub boot_verified: bool,
+    pub recovered_to_stock: bool,
+}
+
+impl SimRehearsalRunner {
+    pub fn new_ready(already_unlocked: bool) -> Self {
+        Self {
+            battery_percent: 85,
+            stock_restore_verified: false,
+            unlocked: already_unlocked,
+            rom_flashed: false,
+            boot_verified: false,
+            recovered_to_stock: false,
+        }
+    }
+}
+
+impl StepDriver for SimRehearsalRunner {
+    fn check_preconditions(&mut self, step: &PlanStep) -> Result<(), String> {
+        if self.battery_percent < 60 {
+            return Err(format!(
+                "battery {}% is below 60% threshold (S5)",
+                self.battery_percent
+            ));
+        }
+        if step.destructive && !self.stock_restore_verified {
+            return Err(
+                "verified stock restore image required before destructive step (S4)".into(),
+            );
+        }
+        Ok(())
+    }
+
+    fn apply_step(&mut self, step: &PlanStep) -> Result<(), String> {
+        match step.action {
+            PlanAction::VerifyPreflight => Ok(()),
+            PlanAction::VerifyStockRestore => {
+                self.stock_restore_verified = true;
+                Ok(())
+            }
+            PlanAction::RequireUserUnlockConfirm => {
+                self.unlocked = true;
+                Ok(())
+            }
+            PlanAction::FlashVerifiedRom => {
+                self.rom_flashed = true;
+                Ok(())
+            }
+            PlanAction::VerifyBoot => {
+                if !self.rom_flashed {
+                    return Err("cannot verify boot before verified ROM write".to_string());
+                }
+                self.boot_verified = true;
+                Ok(())
+            }
+        }
+    }
+
+    fn verify_postcondition(&mut self, step: &PlanStep) -> Result<(), String> {
+        match step.action {
+            PlanAction::VerifyPreflight => Ok(()),
+            PlanAction::VerifyStockRestore => {
+                if self.stock_restore_verified {
+                    Ok(())
+                } else {
+                    Err("stock restore image not verified".to_string())
+                }
+            }
+            PlanAction::RequireUserUnlockConfirm => {
+                if self.unlocked {
+                    Ok(())
+                } else {
+                    Err("bootloader unlock not confirmed".to_string())
+                }
+            }
+            PlanAction::FlashVerifiedRom => {
+                if self.rom_flashed {
+                    Ok(())
+                } else {
+                    Err("verified ROM write not verified".to_string())
+                }
+            }
+            PlanAction::VerifyBoot => {
+                if self.boot_verified {
+                    Ok(())
+                } else {
+                    Err("device boot check did not pass".to_string())
+                }
+            }
+        }
+    }
+
+    fn recover_to_stock(&mut self, _failed_step: &PlanStep, _reason: &str) -> Result<(), String> {
+        if !self.stock_restore_verified {
+            return Err("missing verified stock restore image".to_string());
+        }
+        self.rom_flashed = false;
+        self.boot_verified = false;
+        self.recovered_to_stock = true;
+        Ok(())
+    }
+}
+
+/// Summary of building and dry-run validating a simulator flash plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimRehearsalPlanDto {
+    pub plan: FlashPlan,
+    pub dry_run_journal: ExecutionJournal,
+    pub consent_statement: String,
+}
+
+/// Single step x fault outcome in the v0.4 Rehearsal matrix.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RehearsalFaultCaseResult {
+    pub step_id: String,
+    pub point: InterruptPoint,
+    pub initial_status: String,
+    pub final_status: String,
+    pub recovered_to_stock: bool,
+    pub passed: bool,
+    pub summary: String,
+    pub journal: ExecutionJournal,
+}
+
+/// Exhaustive v0.4 Rehearsal report verifying every step interruption resumes or recovers to stock.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimRehearsalMatrixReport {
+    pub total_cases: usize,
+    pub passed_cases: usize,
+    pub all_passed: bool,
+    pub consent_gate_verified: bool,
+    pub cases: Vec<RehearsalFaultCaseResult>,
+}
+
+/// Builds and dry-run validates a synthetic v0.4 Rehearsal [`FlashPlan`] using `crates/verdict` + `crates/planner`.
+pub fn build_sim_rehearsal_plan(already_unlocked: bool) -> Result<SimRehearsalPlanDto, String> {
+    let (bundle, key_hex) = build_signed_sim_oracle_bundle().map_err(|e| e.to_string())?;
+    let bundle_json = bundle.to_pretty_json().map_err(|e| e.to_string())?;
+    let registry =
+        Registry::from_signed_bundle_json(&bundle_json, &key_hex).map_err(|e| e.to_string())?;
+
+    let mut profile = sim_oracle_profile(
+        "sim-device",
+        "RomPilot Sim Phone",
+        Some("SIM-01"),
+        Some(already_unlocked),
+        Some(85),
+        Some(2),
+    );
+    profile.transport_mode = TransportMode::UsbAdb;
+    let assessment = assess(&profile, &registry);
+    let rom_sha = "a".repeat(64);
+    let stock_sha = "b".repeat(64);
+
+    // For locked-device rehearsal, build_plan still models RequireUserUnlockConfirm when Verdict is Supported.
+    let plan = if already_unlocked {
+        build_verified_plan(&profile, &assessment, &stock_sha, &rom_sha, true)
+            .map_err(|e| e.to_string())?
+    } else {
+        let unlocked_probe = sim_oracle_profile(
+            "sim-device",
+            "RomPilot Sim Phone",
+            Some("SIM-01"),
+            Some(true),
+            Some(85),
+            Some(2),
+        );
+        let ok_assessment = assess(&unlocked_probe, &registry);
+        let mut p =
+            build_verified_plan(&unlocked_probe, &ok_assessment, &stock_sha, &rom_sha, true)
+                .map_err(|e| e.to_string())?;
+        let locked_step = PlanStep {
+            id: "unlock-confirm".to_string(),
+            action: PlanAction::RequireUserUnlockConfirm,
+            preconditions: vec![
+                "Verified stock restore image present on disk".to_string(),
+                "Explicit plain-language data erasure consent recorded".to_string(),
+            ],
+            postcondition: "Bootloader unlock confirmed on device by user".to_string(),
+            on_failure: "Stop plan with bootloader unchanged".to_string(),
+            needs_user: true,
+            destructive: true,
+            interrupt_safe: false,
+        };
+        p.steps.insert(2, locked_step);
+        p
+    };
+
+    let dry_run_journal = dry_run_validate(&plan).map_err(|e| e.to_string())?;
+    Ok(SimRehearsalPlanDto {
+        plan,
+        dry_run_journal,
+        consent_statement: ERASURE_CONSENT_STATEMENT.to_string(),
+    })
+}
+
+/// Runs a single simulated rehearsal (optionally injecting an interruption/fault) and resumes if interrupted.
+pub fn run_single_sim_rehearsal(
+    already_unlocked: bool,
+    inject_step_id: Option<String>,
+    inject_point: Option<InterruptPoint>,
+    erasure_consent_granted: bool,
+) -> Result<RehearsalFaultCaseResult, String> {
+    let dto = build_sim_rehearsal_plan(already_unlocked)?;
+    let plan = dto.plan;
+
+    let inject = match (inject_step_id, inject_point) {
+        (Some(step_id), Some(point)) => Some(InjectedInterruption { step_id, point }),
+        _ => None,
+    };
+
+    let mut runner = SimRehearsalRunner::new_ready(already_unlocked);
+    let seq = SIM_TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let journal_path = std::env::temp_dir().join(format!(
+        "rompilot-sim-rehearsal-{}-{seq}.json",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_file(&journal_path);
+
+    let cfg = ExecutionConfig {
+        erasure_consent_granted,
+        inject: inject.clone(),
+    };
+
+    let outcome = execute_plan(&plan, &mut runner, &cfg, Some(&journal_path));
+    let result = match outcome {
+        Err(ExecutorError::ConsentRequired) => RehearsalFaultCaseResult {
+            step_id: inject
+                .as_ref()
+                .map(|i| i.step_id.clone())
+                .unwrap_or_else(|| "consent-gate".to_string()),
+            point: inject
+                .as_ref()
+                .map(|i| i.point)
+                .unwrap_or(InterruptPoint::BeforeApply),
+            initial_status: "ConsentRequired".to_string(),
+            final_status: "ConsentRequired".to_string(),
+            recovered_to_stock: false,
+            passed: !erasure_consent_granted,
+            summary: "Refused destructive rehearsal without explicit S12 erasure consent."
+                .to_string(),
+            journal: ExecutionJournal::default(),
+        },
+        Err(err) => {
+            let _ = std::fs::remove_file(&journal_path);
+            return Err(err.to_string());
+        }
+        Ok(ExecutorOutcome::Completed {
+            steps_verified,
+            journal,
+        }) => RehearsalFaultCaseResult {
+            step_id: inject
+                .as_ref()
+                .map(|i| i.step_id.clone())
+                .unwrap_or_else(|| "all-steps".to_string()),
+            point: inject
+                .as_ref()
+                .map(|i| i.point)
+                .unwrap_or(InterruptPoint::BeforeApply),
+            initial_status: "Completed".to_string(),
+            final_status: "Completed".to_string(),
+            recovered_to_stock: runner.recovered_to_stock,
+            passed: inject.is_none() && steps_verified == plan.steps.len(),
+            summary: format!("Completed all {steps_verified} steps with clean journal."),
+            journal,
+        },
+        Ok(ExecutorOutcome::Interrupted {
+            step_id,
+            phase,
+            journal: _,
+        }) => {
+            let saved =
+                ExecutionJournal::load_from_path(&journal_path).map_err(|e| e.to_string())?;
+            let resumed = resume_plan(
+                &plan,
+                &mut runner,
+                saved,
+                &ExecutionConfig {
+                    erasure_consent_granted,
+                    inject: None,
+                },
+                Some(&journal_path),
+            )
+            .map_err(|e| e.to_string())?;
+            match resumed {
+                ExecutorOutcome::Completed {
+                    steps_verified,
+                    journal,
+                } => RehearsalFaultCaseResult {
+                    step_id: step_id.clone(),
+                    point: inject
+                        .as_ref()
+                        .map(|i| i.point)
+                        .unwrap_or(InterruptPoint::BeforeApply),
+                    initial_status: format!("Interrupted({phase:?})"),
+                    final_status: "Completed".to_string(),
+                    recovered_to_stock: runner.recovered_to_stock,
+                    passed: steps_verified == plan.steps.len(),
+                    summary: format!(
+                        "Interrupted at '{step_id}' ({phase:?}), reloaded journal, resumed cleanly to Completed ({steps_verified} steps)."
+                    ),
+                    journal,
+                },
+                other => RehearsalFaultCaseResult {
+                    step_id,
+                    point: inject
+                        .as_ref()
+                        .map(|i| i.point)
+                        .unwrap_or(InterruptPoint::BeforeApply),
+                    initial_status: format!("Interrupted({phase:?})"),
+                    final_status: format!("{other:?}"),
+                    recovered_to_stock: runner.recovered_to_stock,
+                    passed: false,
+                    summary: "Resume did not complete.".to_string(),
+                    journal: ExecutionJournal::default(),
+                },
+            }
+        }
+        Ok(ExecutorOutcome::AbortedCleanly {
+            step_id,
+            reason,
+            journal,
+        }) => RehearsalFaultCaseResult {
+            step_id: step_id.clone(),
+            point: inject
+                .as_ref()
+                .map(|i| i.point)
+                .unwrap_or(InterruptPoint::ApplyFails),
+            initial_status: "AbortedCleanly".to_string(),
+            final_status: "AbortedCleanly".to_string(),
+            recovered_to_stock: runner.recovered_to_stock,
+            passed: !runner.rom_flashed,
+            summary: format!("Aborted cleanly at '{step_id}' before any ROM write: {reason}"),
+            journal,
+        },
+        Ok(ExecutorOutcome::RecoveredToStock {
+            step_id,
+            reason,
+            journal,
+        }) => RehearsalFaultCaseResult {
+            step_id: step_id.clone(),
+            point: inject
+                .as_ref()
+                .map(|i| i.point)
+                .unwrap_or(InterruptPoint::ApplyFails),
+            initial_status: "RecoveredToStock".to_string(),
+            final_status: "RecoveredToStock".to_string(),
+            recovered_to_stock: runner.recovered_to_stock,
+            passed: runner.recovered_to_stock
+                && journal.latest_phase(&step_id) == Some(StepPhase::Recovered),
+            summary: format!("Recovered to verified stock image at '{step_id}': {reason}"),
+            journal,
+        },
+    };
+
+    let _ = std::fs::remove_file(&journal_path);
+    Ok(result)
+}
+
+/// Runs the exhaustive v0.4 Rehearsal matrix across EVERY step and EVERY interruption/fault point.
+pub fn run_exhaustive_rehearsal_fault_matrix() -> Result<SimRehearsalMatrixReport, String> {
+    let dto = build_sim_rehearsal_plan(false)?;
+    let consent_check = run_single_sim_rehearsal(false, None, None, false)?;
+    let consent_gate_verified =
+        consent_check.final_status == "ConsentRequired" && consent_check.passed;
+
+    let points = [
+        InterruptPoint::BeforeApply,
+        InterruptPoint::AfterApplyBeforePostVerify,
+        InterruptPoint::ApplyFails,
+        InterruptPoint::PostVerifyFails,
+    ];
+
+    let mut cases = Vec::with_capacity(dto.plan.steps.len() * points.len());
+    for step in &dto.plan.steps {
+        for point in points {
+            let outcome =
+                run_single_sim_rehearsal(false, Some(step.id.clone()), Some(point), true)?;
+            cases.push(outcome);
+        }
+    }
+
+    let total_cases = cases.len();
+    let passed_cases = cases.iter().filter(|c| c.passed).count();
+    Ok(SimRehearsalMatrixReport {
+        total_cases,
+        passed_cases,
+        all_passed: consent_gate_verified && total_cases > 0 && passed_cases == total_cases,
+        consent_gate_verified,
+        cases,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FaultMode, SimulatedPhone};
@@ -1168,5 +1573,15 @@ mod tests {
             assert!(!outcome.includes_app_data);
             assert!(outcome.limitation_notice.contains("NOT backed up"));
         }
+    }
+
+    #[test]
+    fn exhaustive_rehearsal_matrix_resumes_or_recovers_on_every_step() {
+        let matrix = super::run_exhaustive_rehearsal_fault_matrix()
+            .expect("rehearsal fault matrix should execute cleanly");
+        assert!(matrix.consent_gate_verified);
+        assert_eq!(matrix.total_cases, 20);
+        assert_eq!(matrix.passed_cases, 20);
+        assert!(matrix.all_passed);
     }
 }

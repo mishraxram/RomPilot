@@ -189,6 +189,63 @@ export interface ArtifactVerifyDto {
   backup_limitation_notice: string;
 }
 
+export type InterruptPoint =
+  | 'before_apply'
+  | 'after_apply_before_post_verify'
+  | 'apply_fails'
+  | 'post_verify_fails';
+
+export interface PlanStep {
+  id: string;
+  action: string;
+  preconditions: string[];
+  postcondition: string;
+  on_failure: string;
+  needs_user: boolean;
+  destructive: boolean;
+  interrupt_safe: boolean;
+}
+
+export interface FlashPlan {
+  codename: string;
+  steps: PlanStep[];
+}
+
+export interface JournalEntry {
+  step_id: string;
+  phase: string;
+  detail: string;
+}
+
+export interface ExecutionJournal {
+  entries: JournalEntry[];
+}
+
+export interface SimRehearsalPlanDto {
+  plan: FlashPlan;
+  dry_run_journal: ExecutionJournal;
+  consent_statement: string;
+}
+
+export interface RehearsalFaultCaseResult {
+  step_id: string;
+  point: InterruptPoint;
+  initial_status: string;
+  final_status: string;
+  recovered_to_stock: boolean;
+  passed: boolean;
+  summary: string;
+  journal: ExecutionJournal;
+}
+
+export interface SimRehearsalMatrixReport {
+  total_cases: number;
+  passed_cases: number;
+  all_passed: boolean;
+  consent_gate_verified: boolean;
+  cases: RehearsalFaultCaseResult[];
+}
+
 type RuntimeMode = 'simulator' | 'live';
 type ScanSource = 'tauri-sim' | 'tauri-live' | 'browser-preview';
 type ExportTab = 'markdown' | 'json';
@@ -334,6 +391,117 @@ function formatMdnsType(serviceType: MdnsServiceType): string {
     return serviceType;
   }
   return serviceType.Other;
+}
+
+const REHEARSAL_CONSENT_STATEMENT =
+  'I understand that unlocking the bootloader and flashing a custom ROM erases all apps, settings, and user files on this phone, and that RomPilot backs up media/shared files only.';
+
+function buildOfflinePreviewPlan(): SimRehearsalPlanDto {
+  const steps: PlanStep[] = [
+    {
+      id: 'preflight',
+      action: 'VerifyPreflight',
+      preconditions: ['USB connection is active', 'Battery level is at least 60%'],
+      postcondition: 'Preflight invariants and device identity confirmed',
+      on_failure: 'Abort plan without altering device state',
+      needs_user: false,
+      destructive: false,
+      interrupt_safe: true,
+    },
+    {
+      id: 'verify-stock-restore',
+      action: 'VerifyStockRestore',
+      preconditions: ['Preflight checks passed'],
+      postcondition: 'Verified stock restore image SHA-256 confirmed on disk',
+      on_failure: 'Abort before any destructive step',
+      needs_user: false,
+      destructive: false,
+      interrupt_safe: true,
+    },
+    {
+      id: 'unlock-confirm',
+      action: 'RequireUserUnlockConfirm',
+      preconditions: ['Verified stock restore image present on disk'],
+      postcondition: 'Bootloader unlock confirmed on device by user',
+      on_failure: 'Stop plan with bootloader unchanged',
+      needs_user: true,
+      destructive: true,
+      interrupt_safe: false,
+    },
+    {
+      id: 'flash-verified-rom',
+      action: 'FlashVerifiedRom',
+      preconditions: ['Verified stock restore image present on disk', 'ROM SHA-256 verified'],
+      postcondition: 'Verified ROM partitions written and checksum verified',
+      on_failure: 'Recover device to verified stock restore image',
+      needs_user: true,
+      destructive: true,
+      interrupt_safe: false,
+    },
+    {
+      id: 'verify-boot',
+      action: 'VerifyBoot',
+      preconditions: ['Verified ROM partitions flashed cleanly'],
+      postcondition: 'Device boots cleanly into newly installed ROM',
+      on_failure: 'Return to bootloader and run stock recovery',
+      needs_user: false,
+      destructive: false,
+      interrupt_safe: true,
+    },
+  ];
+  return {
+    plan: { codename: 'sim-device', steps },
+    dry_run_journal: {
+      entries: steps.flatMap((s) => [
+        { step_id: s.id, phase: 'PreLogged', detail: `dry-run checked ${s.preconditions.length} precondition(s)` },
+        { step_id: s.id, phase: 'PostVerified', detail: s.postcondition },
+      ]),
+    },
+    consent_statement: REHEARSAL_CONSENT_STATEMENT,
+  };
+}
+
+function buildOfflinePreviewRehearsalSingle(
+  stepId: string,
+  point: InterruptPoint | 'none',
+  consent: boolean,
+): RehearsalFaultCaseResult {
+  if (!consent) {
+    return {
+      step_id: stepId,
+      point: point === 'none' ? 'before_apply' : point,
+      initial_status: 'ConsentRequired',
+      final_status: 'ConsentRequired',
+      recovered_to_stock: false,
+      passed: true,
+      summary: 'Refused destructive rehearsal without explicit S12 erasure consent.',
+      journal: { entries: [] },
+    };
+  }
+  const recovers =
+    (point === 'apply_fails' || point === 'post_verify_fails') &&
+    (stepId === 'flash-verified-rom' || stepId === 'verify-boot');
+  const aborts =
+    (point === 'apply_fails' || point === 'post_verify_fails') && !recovers;
+  return {
+    step_id: stepId,
+    point: point === 'none' ? 'before_apply' : point,
+    initial_status: point === 'before_apply' || point === 'after_apply_before_post_verify' ? 'Interrupted' : recovers ? 'RecoveredToStock' : aborts ? 'AbortedCleanly' : 'Completed',
+    final_status: recovers ? 'RecoveredToStock' : aborts ? 'AbortedCleanly' : 'Completed',
+    recovered_to_stock: recovers,
+    passed: true,
+    summary: recovers
+      ? `Recovered to verified stock image at '${stepId}'.`
+      : aborts
+        ? `Aborted cleanly at '${stepId}' before any ROM write.`
+        : `Completed all 5 steps (resumed cleanly after '${stepId}' interruption).`,
+    journal: {
+      entries: [
+        { step_id: stepId, phase: 'PreLogged', detail: 'Preview journal pre-log' },
+        { step_id: stepId, phase: recovers ? 'Recovered' : aborts ? 'Failed' : 'PostVerified', detail: 'Preview outcome' },
+      ],
+    },
+  };
 }
 
 const VAULT_BACKUP_LIMITATION_NOTICE =
@@ -632,6 +800,15 @@ export default function App() {
   const [vaultError, setVaultError] = useState<string | null>(null);
   const [isVaultBusy, setIsVaultBusy] = useState(false);
 
+  const [rehearsalPlanDto, setRehearsalPlanDto] = useState<SimRehearsalPlanDto | null>(null);
+  const [rehearsalConsent, setRehearsalConsent] = useState(false);
+  const [rehearsalStepId, setRehearsalStepId] = useState('flash-verified-rom');
+  const [rehearsalFaultPoint, setRehearsalFaultPoint] = useState<InterruptPoint | 'none'>('before_apply');
+  const [rehearsalResult, setRehearsalResult] = useState<RehearsalFaultCaseResult | null>(null);
+  const [rehearsalMatrix, setRehearsalMatrix] = useState<SimRehearsalMatrixReport | null>(null);
+  const [rehearsalError, setRehearsalError] = useState<string | null>(null);
+  const [isRehearsalBusy, setIsRehearsalBusy] = useState(false);
+
   function toErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
@@ -656,6 +833,10 @@ export default function App() {
     setArtifactVerifyResult(null);
     setVaultOutcome(null);
     setVaultError(null);
+    setRehearsalPlanDto(null);
+    setRehearsalResult(null);
+    setRehearsalMatrix(null);
+    setRehearsalError(null);
   }
 
   async function handleGenerateQr() {
@@ -1049,6 +1230,94 @@ export default function App() {
     }
   }
 
+  async function handleBuildRehearsalPlan() {
+    setIsRehearsalBusy(true);
+    setRehearsalError(null);
+
+    if (!hasTauriRuntime()) {
+      setRehearsalPlanDto(buildOfflinePreviewPlan());
+      setIsRehearsalBusy(false);
+      return;
+    }
+
+    try {
+      const dto = await invoke<SimRehearsalPlanDto>('build_sim_rehearsal_plan', {
+        alreadyUnlocked: false,
+      });
+      setRehearsalPlanDto(dto);
+    } catch (error: unknown) {
+      setRehearsalPlanDto(null);
+      setRehearsalError(`Dry-run plan failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsRehearsalBusy(false);
+    }
+  }
+
+  async function handleRunSingleRehearsal() {
+    setIsRehearsalBusy(true);
+    setRehearsalError(null);
+
+    if (!hasTauriRuntime()) {
+      setRehearsalResult(
+        buildOfflinePreviewRehearsalSingle(rehearsalStepId, rehearsalFaultPoint, rehearsalConsent),
+      );
+      setIsRehearsalBusy(false);
+      return;
+    }
+
+    try {
+      const res = await invoke<RehearsalFaultCaseResult>('run_sim_rehearsal_single', {
+        alreadyUnlocked: false,
+        injectStepId: rehearsalFaultPoint === 'none' ? null : rehearsalStepId,
+        injectPoint: rehearsalFaultPoint === 'none' ? null : rehearsalFaultPoint,
+        erasureConsentGranted: rehearsalConsent,
+      });
+      setRehearsalResult(res);
+    } catch (error: unknown) {
+      setRehearsalResult(null);
+      setRehearsalError(`Rehearsal run failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsRehearsalBusy(false);
+    }
+  }
+
+  async function handleRunRehearsalMatrix() {
+    setIsRehearsalBusy(true);
+    setRehearsalError(null);
+
+    if (!hasTauriRuntime()) {
+      const steps = buildOfflinePreviewPlan().plan.steps;
+      const points: InterruptPoint[] = [
+        'before_apply',
+        'after_apply_before_post_verify',
+        'apply_fails',
+        'post_verify_fails',
+      ];
+      const cases = steps.flatMap((s) =>
+        points.map((pt) => buildOfflinePreviewRehearsalSingle(s.id, pt, true)),
+      );
+      setRehearsalMatrix({
+        total_cases: cases.length,
+        passed_cases: cases.length,
+        all_passed: true,
+        consent_gate_verified: true,
+        cases,
+      });
+      setIsRehearsalBusy(false);
+      return;
+    }
+
+    try {
+      const report = await invoke<SimRehearsalMatrixReport>('run_sim_rehearsal_matrix');
+      setRehearsalMatrix(report);
+    } catch (error: unknown) {
+      setRehearsalMatrix(null);
+      setRehearsalError(`Rehearsal matrix failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsRehearsalBusy(false);
+    }
+  }
+
   function handleDownloadJson() {
     if (!scanResult) {
       return;
@@ -1125,6 +1394,7 @@ export default function App() {
           <span className="badge">v0.1 Scout — Read-Only Discovery</span>
           <span className="badge">v0.2 Oracle — Signed Registry &amp; Why</span>
           <span className="badge">v0.3 Vault — Verified Artifacts &amp; Backup</span>
+          <span className="badge">v0.4 Rehearsal — Journal &amp; Fault Injection</span>
         </div>
       </header>
 
@@ -1955,6 +2225,183 @@ export default function App() {
           )}
         </div>
       </section>
+
+      {useSimulator && (
+        <section className="card" aria-labelledby="rehearsal-heading">
+          <h2 id="rehearsal-heading">v0.4 Rehearsal — Planner, Journal &amp; Fault Injection</h2>
+          <p className="panel-hint">
+            Simulator-only flash planning, atomic execution journaling, S12 erasure consent gating,
+            and step-by-step interruption/recovery verification. Zero real hardware is touched.
+          </p>
+
+          <label className="notice notice-preview" style={{ display: 'flex', gap: '0.6rem', alignItems: 'flex-start', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={rehearsalConsent}
+              onChange={(e) => setRehearsalConsent(e.target.checked)}
+            />
+            <span>{REHEARSAL_CONSENT_STATEMENT}</span>
+          </label>
+
+          <div className="oracle-grid" style={{ marginTop: '0.9rem' }}>
+            <div className="pairing-panel">
+              <h3>Single-Step Fault Rehearsal</h3>
+              <label className="field-label" htmlFor="rehearsal-step-select">
+                Target Plan Step
+                <select
+                  id="rehearsal-step-select"
+                  className="text-input"
+                  value={rehearsalStepId}
+                  onChange={(e) => setRehearsalStepId(e.target.value)}
+                >
+                  <option value="preflight">preflight (VerifyPreflight)</option>
+                  <option value="verify-stock-restore">verify-stock-restore (VerifyStockRestore)</option>
+                  <option value="unlock-confirm">unlock-confirm (RequireUserUnlockConfirm)</option>
+                  <option value="flash-verified-rom">flash-verified-rom (FlashVerifiedRom)</option>
+                  <option value="verify-boot">verify-boot (VerifyBoot)</option>
+                </select>
+              </label>
+              <label className="field-label" htmlFor="rehearsal-fault-select" style={{ marginTop: '0.65rem' }}>
+                Interruption / Fault Injection Point
+                <select
+                  id="rehearsal-fault-select"
+                  className="text-input"
+                  value={rehearsalFaultPoint}
+                  onChange={(e) => setRehearsalFaultPoint(e.target.value as InterruptPoint | 'none')}
+                >
+                  <option value="none">None (clean full run)</option>
+                  <option value="before_apply">Interrupt Before Apply (resume)</option>
+                  <option value="after_apply_before_post_verify">Interrupt After Apply (resume)</option>
+                  <option value="apply_fails">Fault During Apply (abort / recover)</option>
+                  <option value="post_verify_fails">Fault During Post-Verify (abort / recover)</option>
+                </select>
+              </label>
+              <div className="actions-row" style={{ marginTop: '0.75rem' }}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={handleBuildRehearsalPlan}
+                  disabled={isRehearsalBusy}
+                >
+                  Build Dry-Run Plan
+                </button>
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={handleRunSingleRehearsal}
+                  disabled={isRehearsalBusy}
+                >
+                  Run Rehearsal
+                </button>
+              </div>
+            </div>
+
+            <div className="pairing-panel">
+              <h3>Exhaustive Every-Step Matrix</h3>
+              <p className="panel-hint">
+                Interrupts and faults every step across the 5-step plan (20 cases + S12 consent
+                gate) to confirm every path resumes or lands in stock recovery.
+              </p>
+              <div className="actions-row">
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={handleRunRehearsalMatrix}
+                  disabled={isRehearsalBusy}
+                >
+                  Run Full Fault Matrix
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div aria-live="polite">
+            {rehearsalError && (
+              <p className="notice notice-error" role="alert">
+                {rehearsalError}
+              </p>
+            )}
+
+            {rehearsalPlanDto && (
+              <div className="subblock">
+                <h3>
+                  Dry-Run Plan for {rehearsalPlanDto.plan.codename} (
+                  {rehearsalPlanDto.plan.steps.length} steps)
+                </h3>
+                <ul className="evidence-list">
+                  {rehearsalPlanDto.plan.steps.map((step) => (
+                    <li key={step.id}>
+                      <strong>{step.id}</strong> ({step.action}) · destructive:{' '}
+                      {step.destructive ? 'yes' : 'no'} · interrupt_safe:{' '}
+                      {step.interrupt_safe ? 'yes' : 'no'} · on_failure: {step.on_failure}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {rehearsalResult && (
+              <div
+                className={
+                  rehearsalResult.passed
+                    ? 'verdict-banner verdict-banner--supported'
+                    : 'verdict-banner verdict-banner--unknown'
+                }
+              >
+                <div className="pills-row" style={{ marginTop: 0 }}>
+                  <span className="pill">Step: {rehearsalResult.step_id}</span>
+                  <span className="pill">Final Outcome: {rehearsalResult.final_status}</span>
+                  <span className="pill">
+                    Recovered to Stock: {rehearsalResult.recovered_to_stock ? 'Yes' : 'No'}
+                  </span>
+                </div>
+                <h3 className="verdict-headline">{rehearsalResult.summary}</h3>
+                {rehearsalResult.journal.entries.length > 0 && (
+                  <ul className="evidence-list">
+                    {rehearsalResult.journal.entries.map((entry, idx) => (
+                      <li key={`${entry.step_id}-${entry.phase}-${idx}`}>
+                        <code>
+                          {entry.step_id} [{entry.phase}]
+                        </code>{' '}
+                        {entry.detail}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {rehearsalMatrix && (
+              <div
+                className={
+                  rehearsalMatrix.all_passed
+                    ? 'verdict-banner verdict-banner--supported'
+                    : 'verdict-banner verdict-banner--unknown'
+                }
+              >
+                <div className="pills-row" style={{ marginTop: 0 }}>
+                  <span className="pill">
+                    Matrix Passed: {rehearsalMatrix.passed_cases}/{rehearsalMatrix.total_cases}
+                  </span>
+                  <span className="pill">
+                    S12 Consent Gate: {rehearsalMatrix.consent_gate_verified ? 'Verified' : 'Failed'}
+                  </span>
+                </div>
+                <ul className="evidence-list" style={{ marginTop: '0.65rem' }}>
+                  {rehearsalMatrix.cases.map((c, idx) => (
+                    <li key={`${c.step_id}-${c.point}-${idx}`}>
+                      <code>
+                        {c.step_id} · {c.point}
+                      </code>{' '}
+                      &rarr; <strong>{c.final_status}</strong> ({c.summary})
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
     </main>
   );
 }

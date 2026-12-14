@@ -5,9 +5,11 @@ import App, {
   type OracleEvaluationDto,
   type PairingOutcome,
   type PairingQrResponse,
+  type RehearsalFaultCaseResult,
   type ScoutDiscoveryResponse,
   type ScoutScanResultDto,
   type SimOracleOutcome,
+  type SimRehearsalMatrixReport,
   type SimVaultOutcome,
 } from './App';
 
@@ -47,6 +49,7 @@ describe('App (v0.1 Scout)', () => {
     expect(screen.getByText('v0.1 Scout — Read-Only Discovery')).toBeInTheDocument();
     expect(screen.getByText('v0.2 Oracle — Signed Registry & Why')).toBeInTheDocument();
     expect(screen.getByText('v0.3 Vault — Verified Artifacts & Backup')).toBeInTheDocument();
+    expect(screen.getByText('v0.4 Rehearsal — Journal & Fault Injection')).toBeInTheDocument();
     expect(
       screen.getByText(/Android app data, system settings, accounts, and keystore secrets are NOT backed up/i),
     ).toBeInTheDocument();
@@ -530,5 +533,71 @@ describe('App (v0.1 Scout)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Artifact rejected (fail-closed): SHA-256 mismatch',
     );
+  });
+
+  it('runs v0.4 Rehearsal S12 consent gate, step fault injection, and full 20-case matrix', async () => {
+    render(<App />);
+
+    // Without S12 consent checked, Run Rehearsal stops at ConsentRequired.
+    fireEvent.click(screen.getByRole('button', { name: 'Run Rehearsal' }));
+    expect(await screen.findByText('Final Outcome: ConsentRequired')).toBeInTheDocument();
+
+    // Grant S12 consent and run full browser preview matrix.
+    fireEvent.click(
+      screen.getByLabelText(/I understand that unlocking the bootloader and flashing a custom ROM/i),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Run Full Fault Matrix' }));
+    expect(await screen.findByText('Matrix Passed: 20/20')).toBeInTheDocument();
+    expect(screen.getByText('S12 Consent Gate: Verified')).toBeInTheDocument();
+
+    // Tauri IPC verification
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+
+    const tauriSingle: RehearsalFaultCaseResult = {
+      step_id: 'flash-verified-rom',
+      point: 'apply_fails',
+      initial_status: 'RecoveredToStock',
+      final_status: 'RecoveredToStock',
+      recovered_to_stock: true,
+      passed: true,
+      summary: "Recovered to verified stock image at 'flash-verified-rom'.",
+      journal: {
+        entries: [
+          { step_id: 'flash-verified-rom', phase: 'Failed', detail: 'Simulated fault' },
+          { step_id: 'flash-verified-rom', phase: 'Recovered', detail: 'Stock restored' },
+        ],
+      },
+    };
+    const tauriMatrix: SimRehearsalMatrixReport = {
+      total_cases: 20,
+      passed_cases: 20,
+      all_passed: true,
+      consent_gate_verified: true,
+      cases: [tauriSingle],
+    };
+
+    mockInvoke
+      .mockResolvedValueOnce(tauriSingle)
+      .mockResolvedValueOnce(tauriMatrix);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run Rehearsal' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_sim_rehearsal_single', {
+        alreadyUnlocked: false,
+        injectStepId: 'flash-verified-rom',
+        injectPoint: 'before_apply',
+        erasureConsentGranted: true,
+      });
+    });
+    expect(await screen.findByText('Final Outcome: RecoveredToStock')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run Full Fault Matrix' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_sim_rehearsal_matrix');
+    });
+    expect(await screen.findByText('Matrix Passed: 20/20')).toBeInTheDocument();
   });
 });
