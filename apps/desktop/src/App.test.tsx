@@ -2,12 +2,14 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App, {
   type ArtifactVerifyDto,
+  type OptInDiagnosticsDto,
   type OracleEvaluationDto,
   type PairingOutcome,
   type PairingQrResponse,
   type RehearsalFaultCaseResult,
   type ScoutDiscoveryResponse,
   type ScoutScanResultDto,
+  type SimArmorSuiteReport,
   type SimFirstFlightRunResult,
   type SimFirstFlightSuiteReport,
   type SimFleetFamilyGateResult,
@@ -451,6 +453,7 @@ describe('App (v0.1 Scout)', () => {
       });
     });
     expect(await screen.findByText('Verdict: Supported')).toBeInTheDocument();
+    expect(screen.getByText('Trust Tier: Custom Key (Unpinned)')).toBeInTheDocument();
     expect(screen.getByText('Matched Verified Recipe')).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Run Simulator Scout Scan' }));
@@ -474,6 +477,7 @@ describe('App (v0.1 Scout)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Signature check failed closed (no downgrade to unsigned): registry signature is unverified',
     );
+    expect(screen.queryByText(/Trust Tier:/i)).not.toBeInTheDocument();
   });
 
   it('runs v0.3 Vault checks and fail-closed SHA-256 verification while stating app data is not backed up', async () => {
@@ -750,6 +754,12 @@ describe('App (v0.1 Scout)', () => {
     fireEvent.change(screen.getByLabelText('Simulated Scenario / Fault Mode'), {
       target: { value: 'boot_verify_fails_recover_to_stock' },
     });
+    const unlockCheckbox = screen.getByLabelText(
+      /On-device bootloader unlock confirmed \(Volume \+ Power keys\)/i,
+    ) as HTMLInputElement;
+    expect(unlockCheckbox.checked).toBe(false);
+    fireEvent.click(unlockCheckbox);
+    expect(unlockCheckbox.checked).toBe(true);
     fireEvent.click(screen.getByRole('button', { name: 'Run First Flight' }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith('run_sim_first_flight_single', {
@@ -916,5 +926,118 @@ describe('App (v0.1 Scout)', () => {
     expect(
       screen.getByText(/Live Fleet execution is disabled until physical hardware attestation/i),
     ).toBeInTheDocument();
+  });
+
+  it('verifies v0.8 Armor security suite, opt-in OFF-by-default diagnostics gate, and Tauri IPC', async () => {
+    render(<App />);
+
+    expect(screen.getByText('Internal Open P0/P1: 0')).toBeInTheDocument();
+    expect(screen.getByText('External Audit: Pending')).toBeInTheDocument();
+    expect(screen.getByText('Hardware Tested Units: 0')).toBeInTheDocument();
+
+    const optInCheckbox = screen.getByLabelText(
+      /I opt in to generate an offline redacted diagnostics bundle/i,
+    ) as HTMLInputElement;
+    expect(optInCheckbox.checked).toBe(false);
+
+    // Fail-closed when consent is OFF by default.
+    fireEvent.click(screen.getByRole('button', { name: 'Preview Opt-In Diagnostics Bundle' }));
+    expect(mockInvoke).not.toHaveBeenCalled();
+    expect(await screen.findByText(/Opt-in consent is OFF by default/i)).toBeInTheDocument();
+
+    // Browser preview Armor suite.
+    fireEvent.click(screen.getByRole('button', { name: 'Run v0.8 Armor Security Suite' }));
+    expect(await screen.findByText('registry_trust_and_curve_armor')).toBeInTheDocument();
+    expect(screen.getByText('vault_toctou_private_staging')).toBeInTheDocument();
+    expect(screen.getByText('executor_journal_replay_and_context_guard')).toBeInTheDocument();
+    expect(screen.getByText('fail_closed_absent_region_and_arb')).toBeInTheDocument();
+    expect(screen.getByText('opt_in_diagnostics_consent_and_scrub')).toBeInTheDocument();
+
+    // Consented browser preview diagnostics bundle.
+    fireEvent.click(optInCheckbox);
+    expect(optInCheckbox.checked).toBe(true);
+    fireEvent.click(screen.getByRole('button', { name: 'Preview Opt-In Diagnostics Bundle' }));
+    expect(await screen.findByText('offline_only: Yes')).toBeInTheDocument();
+    expect(screen.getByText('auto_upload: No')).toBeInTheDocument();
+    expect(screen.getByText('external_audit_completed: No')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Diagnostics Markdown' }));
+    expect(
+      await screen.findByText(/RomPilot Opt-In Offline Diagnostics/i),
+    ).toBeInTheDocument();
+
+    // Tauri IPC verification
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+
+    const tauriArmor: SimArmorSuiteReport = {
+      checks: [
+        {
+          check_id: 'registry_trust_and_curve_armor',
+          passed: true,
+          summary: 'Pinned key & small-order curve check passed.',
+        },
+      ],
+      all_passed: true,
+      internal_open_p0_p1_count: 0,
+      external_audit_completed: false,
+      hardware_tested_units: 0,
+      summary: 'v0.8 Armor security gates passed (Tauri IPC).',
+    };
+
+    const tauriDiag: OptInDiagnosticsDto = {
+      bundle: {
+        schema_version: 'rompilot.diagnostics.v1',
+        app_version: '0.0.1',
+        opt_in_consented: true,
+        offline_only: true,
+        auto_upload: false,
+        privacy_notice: 'Offline redacted bundle only.',
+        platform_label: 'linux',
+        device_family: 'unselected',
+        codename: 'none',
+        verdict_kind: 'UnknownDevice',
+        posture: {
+          registry_trust_anchored: true,
+          toctou_staging_enforced: true,
+          dry_run_replay_blocked: true,
+          external_audit_completed: false,
+          internal_open_p0_p1_count: 0,
+          hardware_tested_units: 0,
+        },
+        journal_entries: [],
+        warnings: [],
+        scrubbed: false,
+      },
+      json: '{"schema_version":"rompilot.diagnostics.v1","offline_only":true,"auto_upload":false}',
+      markdown: '# Tauri Diagnostics Export',
+    };
+
+    mockInvoke
+      .mockResolvedValueOnce(tauriArmor)
+      .mockResolvedValueOnce(tauriDiag);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run v0.8 Armor Security Suite' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_sim_armor_suite');
+    });
+    expect(
+      await screen.findByText('v0.8 Armor security gates passed (Tauri IPC).'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Preview Opt-In Diagnostics Bundle' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'export_opt_in_diagnostics',
+        expect.objectContaining({
+          request: expect.objectContaining({
+            consent: { opt_in_consented: true },
+          }),
+        }),
+      );
+    });
+    expect(await screen.findByText('# Tauri Diagnostics Export')).toBeInTheDocument();
   });
 });

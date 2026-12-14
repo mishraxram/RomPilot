@@ -5,7 +5,7 @@
 
 use crate::VaultError;
 use std::collections::BTreeSet;
-use std::fs::{self, File};
+use std::fs::{self, OpenOptions};
 use std::io::Write;
 use std::path::{Component, Path, PathBuf};
 
@@ -114,7 +114,22 @@ pub fn extract_entries_safely(
                 if let Some(parent) = target.parent() {
                     fs::create_dir_all(parent)?;
                 }
-                let mut file = File::create(&target)?;
+                ensure_no_symlink_components(&canonical_root, &rel)?;
+                if let Ok(existing_meta) = fs::symlink_metadata(&target) {
+                    if existing_meta.file_type().is_symlink()
+                        || !existing_meta.file_type().is_file()
+                    {
+                        return Err(VaultError::UnsafeArchiveEntry(format!(
+                            "destination leaf is a symlink or non-regular file '{}'",
+                            target.display()
+                        )));
+                    }
+                    fs::remove_file(&target)?;
+                }
+                let mut file = OpenOptions::new()
+                    .write(true)
+                    .create_new(true)
+                    .open(&target)?;
                 file.write_all(entry.contents)?;
                 file.sync_all()?;
                 extracted.push(target);
@@ -136,14 +151,17 @@ fn ensure_no_symlink_components(root: &Path, rel: &Path) -> Result<(), VaultErro
     for component in rel.components() {
         if let Component::Normal(seg) = component {
             current.push(seg);
-            if current.exists() {
-                let meta = fs::symlink_metadata(&current)?;
-                if meta.file_type().is_symlink() {
-                    return Err(VaultError::UnsafeArchiveEntry(format!(
-                        "destination contains symlink at '{}'",
-                        current.display()
-                    )));
+            match fs::symlink_metadata(&current) {
+                Ok(meta) => {
+                    if meta.file_type().is_symlink() {
+                        return Err(VaultError::UnsafeArchiveEntry(format!(
+                            "destination contains symlink at '{}'",
+                            current.display()
+                        )));
+                    }
                 }
+                Err(err) if err.kind() == std::io::ErrorKind::NotFound => {}
+                Err(err) => return Err(VaultError::Io(err)),
             }
         }
     }
@@ -216,6 +234,31 @@ mod tests {
             }],
         );
         assert!(matches!(refused, Err(VaultError::UnsafeArchiveEntry(_))));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::symlink;
+            let dangling = dir.join("images").join("dangling.img");
+            let outside = dir.with_file_name("outside-target-must-not-exist.img");
+            let _ = std::fs::remove_file(&outside);
+            symlink(&outside, &dangling).expect("create dangling symlink");
+            let symlink_refused = extract_entries_safely(
+                &dir,
+                &[ArchiveEntry {
+                    raw_path: "images/dangling.img",
+                    kind: ArchiveEntryKind::RegularFile,
+                    contents: b"pwn",
+                }],
+            );
+            assert!(matches!(
+                symlink_refused,
+                Err(VaultError::UnsafeArchiveEntry(_))
+            ));
+            assert!(
+                !outside.exists(),
+                "dangling symlink target outside root must never be created"
+            );
+        }
 
         let _ = std::fs::remove_dir_all(&dir);
     }

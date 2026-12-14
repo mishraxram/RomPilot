@@ -1,13 +1,18 @@
-use crate::{record_phase, ExecutionJournal, ExecutorError, StepPhase};
+use crate::{
+    format_vault_error_without_host_paths, record_phase, ExecutionJournal, ExecutorError,
+    JournalContext, StepPhase,
+};
 use probe::{
     discover_devices, discover_fastboot_devices, probe_fastboot_read_only, redact_target,
     scan_read_only_for, DeviceConnectionState, FastbootDevice, FastbootProbeReport, TransportMode,
 };
-use registry::{Registry, SignatureStatus, StockPartitionImage, StockRestoreSpec};
+use registry::{
+    RecipeActionKind, Registry, SignatureStatus, StockPartitionImage, StockRestoreSpec,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use transport::{CommandSpec, Transport, TransportError};
-use vault::open_verified_for_flash;
+use vault::{open_verified_for_flash, stage_verified_file_for_flash};
 
 /// Minimum battery percentage required before rebooting into bootloader for Lifeline restore (S5).
 pub const LIFELINE_MIN_BATTERY_PERCENT: u8 = 60;
@@ -66,7 +71,6 @@ pub enum LifelineOutcome {
 pub(crate) struct VerifiedDiskImage {
     pub(crate) spec: StockPartitionImage,
     pub(crate) path: PathBuf,
-    pub(crate) path_str: String,
 }
 
 /// Executes or resumes a safety-gated v0.5 Lifeline USB restore-to-stock operation.
@@ -108,6 +112,18 @@ pub fn execute_lifeline_restore(
         );
     };
 
+    if !recipe.actions.contains(&RecipeActionKind::FlashPartition) {
+        return refuse_with_journal(
+            &mut journal,
+            "lifeline-actions",
+            format!(
+                "Verified recipe '{}' does not permit FlashPartition action (S11).",
+                recipe.codename
+            ),
+            journal_path,
+        );
+    }
+
     let Some(stock_spec) = &recipe.stock_restore else {
         return refuse_with_journal(
             &mut journal,
@@ -127,6 +143,26 @@ pub fn execute_lifeline_restore(
             format!("Invalid stock_restore specification: {err}"),
             journal_path,
         );
+    }
+
+    if !config.dry_run {
+        let expected_ctx = JournalContext {
+            operation_kind: "lifeline_restore".to_string(),
+            codename: recipe.codename.clone(),
+            model: expected_model.to_string(),
+            sku: expected_sku.map(str::to_string),
+            target_fingerprint: config.target.as_deref().map(redact_target),
+            stock_version: Some(stock_spec.version.clone()),
+            rom_sha256: None,
+        };
+        if let Err(reason) = journal.bind_or_verify_context(expected_ctx) {
+            return refuse_with_journal(
+                &mut journal,
+                "lifeline-journal-context",
+                reason,
+                journal_path,
+            );
+        }
     }
 
     // S3, S4, S8: Verify every stock partition image on disk before rebooting or touching hardware.
@@ -167,18 +203,24 @@ pub fn execute_lifeline_restore(
 
     let redacted_target = redact_target(&fb_target);
 
-    let fb_probe =
-        match verify_fastboot_preflight(transport, &fb_target, &recipe.codename, stock_spec) {
-            Ok(report) => report,
-            Err(reason) => {
-                return refuse_with_journal(
-                    &mut journal,
-                    "lifeline-fastboot-preflight",
-                    reason,
-                    journal_path,
-                );
-            }
-        };
+    let fb_probe = match verify_fastboot_preflight(
+        transport,
+        &fb_target,
+        &recipe.codename,
+        expected_sku,
+        &recipe.skus,
+        stock_spec,
+    ) {
+        Ok(report) => report,
+        Err(reason) => {
+            return refuse_with_journal(
+                &mut journal,
+                "lifeline-fastboot-preflight",
+                reason,
+                journal_path,
+            );
+        }
+    };
 
     record_phase(
         &mut journal,
@@ -224,24 +266,45 @@ pub fn execute_lifeline_restore(
             journal_path,
         )?;
 
-        // S3: Re-hash the open file handle immediately before streaming to fastboot.
-        if let Err(err) = open_verified_for_flash(&img.path, &img.spec.sha256, Some(img.spec.bytes))
-        {
+        // S3 & P0-1: Copy from verified regular-file descriptor into a private 0700 stage
+        // right before invoking external fastboot, eliminating user-writable dir TOCTOU.
+        let staged = match stage_verified_file_for_flash(
+            &img.path,
+            &img.spec.sha256,
+            Some(img.spec.bytes),
+            &format!("ll-{}", img.spec.partition),
+        ) {
+            Ok(stage) => stage,
+            Err(err) => {
+                return fail_with_journal(
+                    &mut journal,
+                    &step_id,
+                    format!(
+                        "Pre-flash SHA-256 verification failed for '{}': {}",
+                        img.spec.partition,
+                        format_vault_error_without_host_paths(&err)
+                    ),
+                    journal_path,
+                );
+            }
+        };
+
+        let Some(staged_path_str) = staged.path().to_str() else {
             return fail_with_journal(
                 &mut journal,
                 &step_id,
                 format!(
-                    "Pre-flash SHA-256 verification failed for '{}': {err}",
+                    "Staged path for '{}' is not valid UTF-8",
                     img.spec.partition
                 ),
                 journal_path,
             );
-        }
+        };
 
         let flash_spec = match CommandSpec::fastboot_flash_image(
             Some(&fb_target),
             &img.spec.partition,
-            &img.path_str,
+            staged_path_str,
             img.spec.allow_critical_partition,
         ) {
             Ok(spec) => spec,
@@ -258,6 +321,7 @@ pub fn execute_lifeline_restore(
         match transport.execute(&flash_spec) {
             Ok(_) => {}
             Err(err @ (TransportError::Disconnected | TransportError::Timeout)) => {
+                drop(staged);
                 return Ok(LifelineOutcome::Interrupted {
                     step_id,
                     phase: StepPhase::PreLogged,
@@ -266,6 +330,7 @@ pub fn execute_lifeline_restore(
                 });
             }
             Err(err) => {
+                drop(staged);
                 return fail_with_journal(
                     &mut journal,
                     &step_id,
@@ -274,6 +339,7 @@ pub fn execute_lifeline_restore(
                 );
             }
         }
+        drop(staged);
 
         record_phase(
             &mut journal,
@@ -467,8 +533,10 @@ pub(crate) fn verify_partition_list_on_disk(
         let path = artifact_dir.join(&part.image_filename);
         if let Err(err) = open_verified_for_flash(&path, &part.sha256, Some(part.bytes)) {
             return Ok(Err(format!(
-                "Verified {label} image check failed for '{}' ({}): {err}",
-                part.partition, part.image_filename
+                "Verified {label} image check failed for '{}' ({}): {}",
+                part.partition,
+                part.image_filename,
+                format_vault_error_without_host_paths(&err)
             )));
         }
 
@@ -495,7 +563,6 @@ pub(crate) fn verify_partition_list_on_disk(
         verified.push(VerifiedDiskImage {
             spec: part.clone(),
             path,
-            path_str,
         });
     }
 
@@ -684,6 +751,8 @@ fn verify_fastboot_preflight(
     transport: &dyn Transport,
     fb_target: &str,
     expected_codename: &str,
+    expected_sku: Option<&str>,
+    allowed_skus: &[String],
     stock_spec: &StockRestoreSpec,
 ) -> Result<FastbootProbeReport, String> {
     let fb_probe = probe_fastboot_read_only(transport, Some(fb_target))
@@ -696,6 +765,45 @@ fn verify_fastboot_preflight(
         ));
     }
 
+    if fb_probe.is_userspace {
+        return Err(
+            "Device reported fastbootd userspace mode (`is-userspace=yes`); reboot to bootloader mode for Lifeline stock restore."
+                .to_string(),
+        );
+    }
+
+    if !allowed_skus.is_empty() || expected_sku.is_some() {
+        match fb_probe
+            .sku
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        {
+            Some(fb_sku) => {
+                if let Some(exp) = expected_sku {
+                    if fb_sku != exp {
+                        return Err(format!(
+                            "Fastboot hw-revision '{fb_sku}' disagrees with expected SKU '{exp}' (S2 fail-closed)."
+                        ));
+                    }
+                }
+                if !allowed_skus.is_empty() && !allowed_skus.iter().any(|allowed| allowed == fb_sku)
+                {
+                    return Err(format!(
+                        "Fastboot hw-revision '{fb_sku}' is outside recipe SKUs {:?} (S2 fail-closed).",
+                        allowed_skus
+                    ));
+                }
+            }
+            None => {
+                return Err(
+                    "Fastboot hw-revision (SKU) unavailable while recipe constrains SKUs; failing closed (S1, S2)."
+                        .to_string(),
+                );
+            }
+        }
+    }
+
     if !fb_probe.unlocked {
         return Err(
             "Bootloader reports unlocked=no; Lifeline stock restore refuses writing to a locked bootloader (S1, S10)."
@@ -703,13 +811,19 @@ fn verify_fastboot_preflight(
         );
     }
 
-    if let (Some(stock_arb), Some(dev_arb)) =
-        (stock_spec.min_anti_rollback, fb_probe.anti_rollback_index)
-    {
-        if dev_arb > stock_arb {
-            return Err(format!(
-                "Device anti-rollback index ({dev_arb}) exceeds stock image level ({stock_arb}); refusing downgrade past burned fuse (S6)."
-            ));
+    if let Some(stock_arb) = stock_spec.min_anti_rollback {
+        match fb_probe.anti_rollback_index {
+            Some(dev_arb) if dev_arb <= stock_arb => {}
+            Some(dev_arb) => {
+                return Err(format!(
+                    "Device anti-rollback index ({dev_arb}) exceeds stock image level ({stock_arb}); refusing downgrade past burned fuse (S6)."
+                ));
+            }
+            None => {
+                return Err(format!(
+                    "Fastboot anti-rollback index is unknown while stock image specifies level {stock_arb}; failing closed (S1, S6)."
+                ));
+            }
         }
     }
 
@@ -748,14 +862,28 @@ fn fail_with_journal(
 #[cfg(test)]
 mod tests {
     use super::{execute_lifeline_restore, LifelineOutcome, LifelineRestoreConfig};
-    use crate::{ExecutionJournal, ExecutorError, StepPhase};
+    use crate::{ExecutionJournal, ExecutorError, JournalContext, StepPhase};
     use registry::{
-        BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, HardwareAttestation, RecipeActionKind,
-        Registry, StockPartitionImage, StockRestoreSpec, UnlockPolicy, VariantConstraints,
+        BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, EphemeralSigningKey,
+        HardwareAttestation, RecipeActionKind, Registry, SignedRegistryBundle, StockPartitionImage,
+        StockRestoreSpec, UnlockPolicy, VariantConstraints,
     };
     use std::cell::RefCell;
     use std::fs;
     use std::path::{Path, PathBuf};
+
+    fn signed_lifeline_test_registry(recipes: Vec<DeviceRecipe>) -> Registry {
+        let signer = EphemeralSigningKey::from_seed([0x51; 32]);
+        let bundle = SignedRegistryBundle::sign_with(
+            "lifeline-test-key",
+            "2026-12-14T12:00:00Z",
+            &recipes,
+            &signer,
+        )
+        .expect("lifeline test bundle signs");
+        Registry::from_signed_bundle(&bundle, &signer.verifying_key())
+            .expect("lifeline test bundle verifies")
+    }
     use std::sync::atomic::{AtomicU64, Ordering};
     use transport::{CommandOutput, CommandSpec, Transport, TransportAction, TransportError};
     use vault::Sha256;
@@ -777,6 +905,8 @@ mod tests {
         codename: String,
         unlocked: bool,
         anti_rollback: u64,
+        omit_anti_rollback: bool,
+        userspace: bool,
         slot: RefCell<String>,
         disconnect_on_flash_count: RefCell<Option<usize>>,
         flashed_partitions: RefCell<Vec<String>>,
@@ -789,6 +919,8 @@ mod tests {
                 codename: "bluejay".to_string(),
                 unlocked: true,
                 anti_rollback: 2,
+                omit_anti_rollback: false,
+                userspace: false,
                 slot: RefCell::new("a".to_string()),
                 disconnect_on_flash_count: RefCell::new(None),
                 flashed_partitions: RefCell::new(Vec::new()),
@@ -812,8 +944,11 @@ mod tests {
                         "product" => Some(self.codename.clone()),
                         "unlocked" => Some(if self.unlocked { "yes" } else { "no" }.to_string()),
                         "current-slot" => Some(self.slot.borrow().clone()),
-                        "anti" => Some(self.anti_rollback.to_string()),
-                        "is-userspace" => Some("no".to_string()),
+                        "anti" if !self.omit_anti_rollback => Some(self.anti_rollback.to_string()),
+                        "is-userspace" => {
+                            Some(if self.userspace { "yes" } else { "no" }.to_string())
+                        }
+                        "hw-revision" => Some("GX7AS".to_string()),
                         "serialno" => Some("BLUEJAYUSB01".to_string()),
                         _ => None,
                     };
@@ -869,7 +1004,7 @@ mod tests {
                     stderr: "Rebooting\n".to_string(),
                 }),
                 _ => Err(TransportError::NonZeroExit {
-                    program: spec.program.binary_name().to_string(),
+                    program: spec.program().binary_name().to_string(),
                     code: 1,
                     stderr: "unexpected command in mock fastboot".to_string(),
                 }),
@@ -922,7 +1057,7 @@ mod tests {
             hardware_attestation: HardwareAttestation::default(),
         };
 
-        Registry::from_verified_recipes(vec![recipe])
+        signed_lifeline_test_registry(vec![recipe])
     }
 
     #[test]
@@ -951,7 +1086,7 @@ mod tests {
         )
         .expect("dry run should succeed");
         assert!(matches!(dry, LifelineOutcome::DryRunValidated { .. }));
-        assert!(transport.commands.borrow().iter().all(|c| c.read_only));
+        assert!(transport.commands.borrow().iter().all(|c| c.is_read_only()));
 
         // 2. Real restore requires S12 consent.
         let no_consent = execute_lifeline_restore(
@@ -1112,7 +1247,7 @@ mod tests {
                 allow_critical_partition: false,
             }];
         }
-        let crit_reg = Registry::from_verified_recipes(vec![crit_recipe]);
+        let crit_reg = signed_lifeline_test_registry(vec![crit_recipe]);
         let transport = MockFastbootTransport::bluejay_ready();
         let crit_out = execute_lifeline_restore(
             &transport,
@@ -1127,6 +1262,71 @@ mod tests {
         )
         .expect("S8 critical block returns Refused");
         assert!(matches!(crit_out, LifelineOutcome::Refused { .. }));
+
+        // Absent fastboot ARB when stock_spec sets min_anti_rollback must fail closed (P1-2).
+        let mut no_arb = MockFastbootTransport::bluejay_ready();
+        no_arb.omit_anti_rollback = true;
+        let no_arb_out = execute_lifeline_restore(
+            &no_arb,
+            &registry,
+            "bluejay",
+            "Pixel 6a",
+            Some("GX7AS"),
+            &dir,
+            &cfg,
+            ExecutionJournal::default(),
+            None,
+        )
+        .expect("missing ARB returns Refused");
+        assert!(matches!(no_arb_out, LifelineOutcome::Refused { .. }));
+
+        // Fastbootd (is-userspace=yes) must fail closed for bootloader Lifeline (P2-2).
+        let mut userspace = MockFastbootTransport::bluejay_ready();
+        userspace.userspace = true;
+        let userspace_out = execute_lifeline_restore(
+            &userspace,
+            &registry,
+            "bluejay",
+            "Pixel 6a",
+            Some("GX7AS"),
+            &dir,
+            &cfg,
+            ExecutionJournal::default(),
+            None,
+        )
+        .expect("fastbootd returns Refused");
+        assert!(matches!(userspace_out, LifelineOutcome::Refused { .. }));
+
+        // Context mismatch when resuming a non-empty journal across codenames must fail closed (P0-3).
+        let stale_ctx_journal = ExecutionJournal {
+            context: Some(JournalContext {
+                operation_kind: "lifeline_restore".to_string(),
+                codename: "oriole".to_string(),
+                model: "Pixel 6".to_string(),
+                sku: Some("OTHER".to_string()),
+                target_fingerprint: None,
+                stock_version: Some("other-stock".to_string()),
+                rom_sha256: None,
+            }),
+            entries: vec![crate::JournalEntry {
+                step_id: "lifeline-flash-boot".to_string(),
+                phase: StepPhase::PostVerified,
+                detail: "wrong device".to_string(),
+            }],
+        };
+        let mismatched = execute_lifeline_restore(
+            &transport,
+            &registry,
+            "bluejay",
+            "Pixel 6a",
+            Some("GX7AS"),
+            &dir,
+            &cfg,
+            stale_ctx_journal,
+            None,
+        )
+        .expect("mismatched journal context returns Refused");
+        assert!(matches!(mismatched, LifelineOutcome::Refused { .. }));
 
         let _ = fs::remove_dir_all(&dir);
     }

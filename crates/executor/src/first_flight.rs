@@ -2,7 +2,10 @@ use crate::lifeline::{
     execute_lifeline_restore, verify_partition_list_on_disk, LifelineOutcome,
     LifelineRestoreConfig, VerifiedDiskImage, LIFELINE_MIN_BATTERY_PERCENT,
 };
-use crate::{record_phase, ExecutionJournal, ExecutorError, StepPhase};
+use crate::{
+    format_vault_error_without_host_paths, record_phase, ExecutionJournal, ExecutorError,
+    JournalContext, StepPhase,
+};
 use probe::{
     discover_devices, discover_fastboot_devices, extract_motorola_unlock_data,
     probe_fastboot_read_only, redact_target, scan_read_only_for, DeviceConnectionState,
@@ -13,12 +16,13 @@ use registry::{
     VariantConstraints,
 };
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use std::path::{Path, PathBuf};
 use transport::{CommandSpec, Transport, TransportError};
-use vault::open_verified_for_flash;
+use vault::{open_verified_for_flash, stage_verified_file_for_flash};
 
 /// Configuration governing a v0.6 First Flight guided unlock & verified ROM installation.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct FirstFlightConfig {
     pub project: String,
     pub version: String,
@@ -29,6 +33,30 @@ pub struct FirstFlightConfig {
     pub unlock_confirmed_on_device: bool,
     #[serde(default)]
     pub motorola_unlock_key: Option<String>,
+}
+
+impl fmt::Debug for FirstFlightConfig {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("FirstFlightConfig")
+            .field("project", &self.project)
+            .field("version", &self.version)
+            .field("erasure_consent_granted", &self.erasure_consent_granted)
+            .field("dry_run", &self.dry_run)
+            .field("target", &self.target.as_deref().map(redact_target))
+            .field(
+                "allow_adb_reboot_to_bootloader",
+                &self.allow_adb_reboot_to_bootloader,
+            )
+            .field(
+                "unlock_confirmed_on_device",
+                &self.unlock_confirmed_on_device,
+            )
+            .field(
+                "motorola_unlock_key",
+                &self.motorola_unlock_key.as_ref().map(|_| "[REDACTED]"),
+            )
+            .finish()
+    }
 }
 
 /// Terminal, interactive, resumable, or recovered outcome of [`execute_first_flight_install`].
@@ -165,6 +193,26 @@ pub fn execute_first_flight_install(
         );
     };
 
+    if !config.dry_run {
+        let expected_ctx = JournalContext {
+            operation_kind: "first_flight_install".to_string(),
+            codename: recipe.codename.clone(),
+            model: expected_model.to_string(),
+            sku: expected_sku.map(str::to_string),
+            target_fingerprint: config.target.as_deref().map(redact_target),
+            stock_version: Some(stock_spec.version.clone()),
+            rom_sha256: Some(rom_entry.sha256.clone()),
+        };
+        if let Err(reason) = journal.bind_or_verify_context(expected_ctx) {
+            return refuse_ff(
+                &mut journal,
+                "first-flight-journal-context",
+                reason,
+                journal_path,
+            );
+        }
+    }
+
     // S4: Verify all stock restore images on disk BEFORE any destructive step or unlock.
     match verify_partition_list_on_disk(
         "first-flight-verify-stock",
@@ -201,7 +249,6 @@ pub fn execute_first_flight_install(
             Err(exec_err) => return Err(exec_err),
         };
     let rom_zip_path = rom_artifacts.archive_path;
-    let rom_zip_str = rom_artifacts.archive_str;
     let verified_boot_parts = rom_artifacts.boot_parts;
 
     // S12: Explicit plain-language erasure consent required before any non-dry-run install.
@@ -278,18 +325,109 @@ pub fn execute_first_flight_install(
             );
         }
 
-        if let (Some(req_arb), Some(dev_arb)) =
-            (rom_entry.min_anti_rollback, fb_probe.anti_rollback_index)
-        {
-            if dev_arb < req_arb {
-                return refuse_ff(
-                    &mut journal,
-                    "first-flight-s6",
-                    format!(
-                        "Device anti-rollback ({dev_arb}) is below ROM minimum ({req_arb}) (S6)."
-                    ),
-                    journal_path,
-                );
+        if fb_probe.is_userspace {
+            return refuse_ff(
+                &mut journal,
+                "first-flight-fastbootd",
+                "Device reported fastbootd userspace mode (`is-userspace=yes`); reboot to bootloader mode before unlocking or flashing.",
+                journal_path,
+            );
+        }
+
+        if !recipe.skus.is_empty() || expected_sku.is_some() {
+            match fb_probe
+                .sku
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+            {
+                Some(fb_sku) => {
+                    if let Some(exp) = expected_sku {
+                        if fb_sku != exp {
+                            return refuse_ff(
+                                &mut journal,
+                                "first-flight-s2-sku",
+                                format!(
+                                    "Fastboot hw-revision '{fb_sku}' disagrees with expected SKU '{exp}' (S2)."
+                                ),
+                                journal_path,
+                            );
+                        }
+                    }
+                    if !recipe.skus.is_empty()
+                        && !recipe.skus.iter().any(|allowed| allowed == fb_sku)
+                    {
+                        return refuse_ff(
+                            &mut journal,
+                            "first-flight-s2-sku",
+                            format!(
+                                "Fastboot hw-revision '{fb_sku}' is outside recipe SKUs {:?} (S2).",
+                                recipe.skus
+                            ),
+                            journal_path,
+                        );
+                    }
+                }
+                None => {
+                    return refuse_ff(
+                        &mut journal,
+                        "first-flight-s2-sku",
+                        "Fastboot hw-revision (SKU) unavailable while recipe constrains SKUs; failing closed (S1, S2).",
+                        journal_path,
+                    );
+                }
+            }
+        }
+
+        if let Some(req_arb) = rom_entry.min_anti_rollback {
+            match fb_probe.anti_rollback_index {
+                Some(dev_arb) if dev_arb >= req_arb => {}
+                Some(dev_arb) => {
+                    return refuse_ff(
+                        &mut journal,
+                        "first-flight-s6",
+                        format!(
+                            "Device anti-rollback ({dev_arb}) is below ROM minimum ({req_arb}) (S6)."
+                        ),
+                        journal_path,
+                    );
+                }
+                None => {
+                    return refuse_ff(
+                        &mut journal,
+                        "first-flight-s6",
+                        format!(
+                            "Fastboot anti-rollback index unknown while ROM requires >= {req_arb}; failing closed (S1, S6)."
+                        ),
+                        journal_path,
+                    );
+                }
+            }
+        }
+
+        if let Some(stock_arb) = stock_spec.min_anti_rollback {
+            match fb_probe.anti_rollback_index {
+                Some(dev_arb) if dev_arb <= stock_arb => {}
+                Some(dev_arb) => {
+                    return refuse_ff(
+                        &mut journal,
+                        "first-flight-s4-s6",
+                        format!(
+                            "Device anti-rollback ({dev_arb}) exceeds stock restore floor ({stock_arb}); refusing unlock/install without valid S4 rollback (S4, S6)."
+                        ),
+                        journal_path,
+                    );
+                }
+                None => {
+                    return refuse_ff(
+                        &mut journal,
+                        "first-flight-s4-s6",
+                        format!(
+                            "Fastboot anti-rollback index unknown while stock restore ceiling is {stock_arb}; failing closed (S1, S4, S6)."
+                        ),
+                        journal_path,
+                    );
+                }
             }
         }
 
@@ -512,9 +650,35 @@ pub fn execute_first_flight_install(
                 journal_path,
             )?;
 
-            if let Err(err) =
-                open_verified_for_flash(&img.path, &img.spec.sha256, Some(img.spec.bytes))
-            {
+            let staged = match stage_verified_file_for_flash(
+                &img.path,
+                &img.spec.sha256,
+                Some(img.spec.bytes),
+                &format!("ff-{}", img.spec.partition),
+            ) {
+                Ok(stage) => stage,
+                Err(err) => {
+                    return recover_to_stock_or_refuse(
+                        transport,
+                        registry,
+                        &recipe.codename,
+                        expected_model,
+                        expected_sku,
+                        &stock_spec.version,
+                        stock_dir,
+                        config,
+                        &mut journal,
+                        &step_id,
+                        format!(
+                            "ROM partition SHA-256 verification failed: {}",
+                            format_vault_error_without_host_paths(&err)
+                        ),
+                        journal_path,
+                    );
+                }
+            };
+
+            let Some(staged_path_str) = staged.path().to_str() else {
                 return recover_to_stock_or_refuse(
                     transport,
                     registry,
@@ -526,15 +690,18 @@ pub fn execute_first_flight_install(
                     config,
                     &mut journal,
                     &step_id,
-                    format!("ROM partition SHA-256 verification failed: {err}"),
+                    format!(
+                        "Staged ROM partition path for '{}' is not valid UTF-8",
+                        img.spec.partition
+                    ),
                     journal_path,
                 );
-            }
+            };
 
             let flash_spec = match CommandSpec::fastboot_flash_image(
                 Some(&fastboot_target),
                 &img.spec.partition,
-                &img.path_str,
+                staged_path_str,
                 img.spec.allow_critical_partition,
             ) {
                 Ok(s) => s,
@@ -559,6 +726,7 @@ pub fn execute_first_flight_install(
             match transport.execute(&flash_spec) {
                 Ok(_) => {}
                 Err(err @ (TransportError::Disconnected | TransportError::Timeout)) => {
+                    drop(staged);
                     return Ok(FirstFlightOutcome::Interrupted {
                         step_id,
                         phase: StepPhase::PreLogged,
@@ -570,6 +738,7 @@ pub fn execute_first_flight_install(
                     });
                 }
                 Err(err) => {
+                    drop(staged);
                     return recover_to_stock_or_refuse(
                         transport,
                         registry,
@@ -586,6 +755,7 @@ pub fn execute_first_flight_install(
                     );
                 }
             }
+            drop(staged);
 
             record_phase(
                 &mut journal,
@@ -646,10 +816,10 @@ pub fn execute_first_flight_install(
         )?;
     }
 
-    // Sideload verified ROM zip over USB ADB.
+    // Sideload verified ROM zip over USB ADB (re-verify target identity on resume per P0-3).
     let sideload_step = "first-flight-sideload-rom";
     let sideload_target = if journal.latest_phase(sideload_step) != Some(StepPhase::PostVerified) {
-        let target = match find_usb_adb_target(
+        let dev = match find_usb_adb_device(
             transport,
             config.target.as_deref(),
             &[
@@ -657,7 +827,7 @@ pub fn execute_first_flight_install(
                 DeviceConnectionState::Recovery,
             ],
         ) {
-            Ok(t) => t,
+            Ok(d) => d,
             Err(reason) => {
                 return recover_to_stock_or_refuse(
                     transport,
@@ -675,6 +845,55 @@ pub fn execute_first_flight_install(
                 );
             }
         };
+        if let Some(prod) = dev.product.as_deref() {
+            if prod != recipe.codename {
+                return recover_to_stock_or_refuse(
+                    transport,
+                    registry,
+                    &recipe.codename,
+                    expected_model,
+                    expected_sku,
+                    &stock_spec.version,
+                    stock_dir,
+                    config,
+                    &mut journal,
+                    sideload_step,
+                    format!(
+                        "Recovery/sideload ADB device product '{prod}' does not match recipe '{}' (S2, P0-3).",
+                        recipe.codename
+                    ),
+                    journal_path,
+                );
+            }
+        }
+        if dev.state == DeviceConnectionState::Recovery {
+            if let Ok(rec_codename) =
+                CommandSpec::adb_getprop_for(Some(&dev.target), "ro.product.device")
+                    .and_then(|spec| transport.execute(&spec))
+            {
+                let reported = rec_codename.stdout.trim();
+                if !reported.is_empty() && reported != recipe.codename {
+                    return recover_to_stock_or_refuse(
+                        transport,
+                        registry,
+                        &recipe.codename,
+                        expected_model,
+                        expected_sku,
+                        &stock_spec.version,
+                        stock_dir,
+                        config,
+                        &mut journal,
+                        sideload_step,
+                        format!(
+                            "Recovery ro.product.device '{reported}' does not match recipe '{}' (S2, P0-3).",
+                            recipe.codename
+                        ),
+                        journal_path,
+                    );
+                }
+            }
+        }
+        let target = dev.target;
 
         record_phase(
             &mut journal,
@@ -687,10 +906,36 @@ pub fn execute_first_flight_install(
             journal_path,
         )?;
 
-        // S3: Re-hash ROM archive immediately before sideloading (zero check-then-swap gap).
-        if let Err(err) =
-            open_verified_for_flash(&rom_zip_path, &rom_entry.sha256, rom_entry.archive_bytes)
-        {
+        // S3 & P0-1: Stage verified ROM archive from open FD into private 0700 stage before adb sideload.
+        let staged_rom = match stage_verified_file_for_flash(
+            &rom_zip_path,
+            &rom_entry.sha256,
+            rom_entry.archive_bytes,
+            "ff-rom-archive",
+        ) {
+            Ok(stage) => stage,
+            Err(err) => {
+                return recover_to_stock_or_refuse(
+                    transport,
+                    registry,
+                    &recipe.codename,
+                    expected_model,
+                    expected_sku,
+                    &stock_spec.version,
+                    stock_dir,
+                    config,
+                    &mut journal,
+                    sideload_step,
+                    format!(
+                        "Pre-sideload SHA-256 verification failed: {}",
+                        format_vault_error_without_host_paths(&err)
+                    ),
+                    journal_path,
+                );
+            }
+        };
+
+        let Some(staged_rom_str) = staged_rom.path().to_str() else {
             return recover_to_stock_or_refuse(
                 transport,
                 registry,
@@ -702,16 +947,17 @@ pub fn execute_first_flight_install(
                 config,
                 &mut journal,
                 sideload_step,
-                format!("Pre-sideload SHA-256 verification failed: {err}"),
+                "Staged ROM archive path is not valid UTF-8.".to_string(),
                 journal_path,
             );
-        }
+        };
 
-        let sideload_spec = CommandSpec::adb_sideload(Some(&target), &rom_zip_str)
+        let sideload_spec = CommandSpec::adb_sideload(Some(&target), staged_rom_str)
             .map_err(|err| ExecutorError::DestructiveStepRequiresDryRun(err.to_string()))?;
         match transport.execute(&sideload_spec) {
             Ok(_) => {}
             Err(err @ (TransportError::Disconnected | TransportError::Timeout)) => {
+                drop(staged_rom);
                 return Ok(FirstFlightOutcome::Interrupted {
                     step_id: sideload_step.to_string(),
                     phase: StepPhase::PreLogged,
@@ -720,6 +966,7 @@ pub fn execute_first_flight_install(
                 });
             }
             Err(err) => {
+                drop(staged_rom);
                 return recover_to_stock_or_refuse(
                     transport,
                     registry,
@@ -736,6 +983,7 @@ pub fn execute_first_flight_install(
                 );
             }
         }
+        drop(staged_rom);
 
         record_phase(
             &mut journal,
@@ -930,22 +1178,6 @@ fn check_adb_variant_constraints(
     properties: &std::collections::BTreeMap<String, String>,
     constraints: &VariantConstraints,
 ) -> Option<String> {
-    if !constraints.allowed_regions.is_empty() {
-        if let Some(hwc) = properties.get("ro.boot.hwc") {
-            let trimmed = hwc.trim();
-            if !constraints
-                .allowed_regions
-                .iter()
-                .any(|allowed| allowed.eq_ignore_ascii_case(trimmed))
-            {
-                return Some(format!(
-                    "Hardware region '{hwc}' is outside verified allowed_regions {:?} (S2).",
-                    constraints.allowed_regions
-                ));
-            }
-        }
-    }
-
     for key in ["ro.carrier", "ro.boot.carrier", "ro.boot.cid"] {
         if let Some(val) = properties.get(key) {
             let trimmed = val.trim();
@@ -971,6 +1203,33 @@ fn check_adb_variant_constraints(
             return Some(format!(
                 "Project ID '{proj}' (ro.boot.project_name) is blocked from bootloader unlocking (S10)."
             ));
+        }
+    }
+
+    if !constraints.allowed_regions.is_empty() {
+        match properties
+            .get("ro.boot.hwc")
+            .map(|v| v.trim())
+            .filter(|v| !v.is_empty())
+        {
+            Some(trimmed) => {
+                if !constraints
+                    .allowed_regions
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(trimmed))
+                {
+                    return Some(format!(
+                        "Hardware region '{trimmed}' is outside verified allowed_regions {:?} (S2).",
+                        constraints.allowed_regions
+                    ));
+                }
+            }
+            None => {
+                return Some(format!(
+                    "Hardware region (ro.boot.hwc) is missing while recipe requires allowed_regions {:?}; failing closed (S1, S2).",
+                    constraints.allowed_regions
+                ));
+            }
         }
     }
 
@@ -1006,6 +1265,36 @@ fn check_fastboot_variant_constraints(
             return Some(format!(
                 "Fastboot project_name '{proj}' is blocked from bootloader unlocking (S10)."
             ));
+        }
+    }
+
+    if !constraints.allowed_regions.is_empty() {
+        let fb_region = ["hwc", "region"].into_iter().find_map(|key| {
+            fb_probe
+                .vars
+                .get(key)
+                .map(|val| val.trim())
+                .filter(|val| !val.is_empty())
+        });
+        match fb_region {
+            Some(trimmed) => {
+                if !constraints
+                    .allowed_regions
+                    .iter()
+                    .any(|allowed| allowed.eq_ignore_ascii_case(trimmed))
+                {
+                    return Some(format!(
+                        "Fastboot region '{trimmed}' is outside verified allowed_regions {:?} (S2).",
+                        constraints.allowed_regions
+                    ));
+                }
+            }
+            None => {
+                return Some(format!(
+                    "Fastboot region (hwc/region) is unavailable while recipe requires allowed_regions {:?}; failing closed (S1, S2).",
+                    constraints.allowed_regions
+                ));
+            }
         }
     }
 
@@ -1166,9 +1455,21 @@ fn ensure_fastboot_or_unlock_guidance(
             )));
         }
     };
-    let Some(first_fb) = fb_after.into_iter().next() else {
+    let matched_fb = if let Some(target_serial) = &config.target {
+        fb_after.into_iter().find(|d| &d.target == target_serial)
+    } else if fb_after.len() == 1 {
+        fb_after.into_iter().next()
+    } else if fb_after.len() > 1 {
+        return Ok(FastbootOrGuide::Refused(format!(
+            "Multiple USB fastboot devices ({}) connected after reboot; attach target device only (P1-5).",
+            fb_after.len()
+        )));
+    } else {
+        None
+    };
+    let Some(first_fb) = matched_fb else {
         return Ok(FastbootOrGuide::Refused(
-            "Device did not appear in USB fastboot mode after ADB reboot.".to_string(),
+            "Target device did not appear in USB fastboot mode after ADB reboot.".to_string(),
         ));
     };
 
@@ -1185,7 +1486,6 @@ fn ensure_fastboot_or_unlock_guidance(
 
 struct VerifiedRomArtifacts {
     archive_path: PathBuf,
-    archive_str: String,
     boot_parts: Vec<VerifiedDiskImage>,
 }
 
@@ -1206,8 +1506,9 @@ fn verify_rom_artifacts_on_disk(
         open_verified_for_flash(&rom_zip_path, &rom_entry.sha256, rom_entry.archive_bytes)
     {
         return Ok(Err(format!(
-            "Verified ROM archive check failed for '{}': {err}",
-            archive_filename
+            "Verified ROM archive check failed for '{}': {}",
+            archive_filename,
+            format_vault_error_without_host_paths(&err)
         )));
     }
     let Some(rom_zip_str) = rom_zip_path.to_str().map(str::to_string) else {
@@ -1245,16 +1546,15 @@ fn verify_rom_artifacts_on_disk(
 
     Ok(Ok(VerifiedRomArtifacts {
         archive_path: rom_zip_path,
-        archive_str: rom_zip_str,
         boot_parts,
     }))
 }
 
-fn find_usb_adb_target(
+fn find_usb_adb_device(
     transport: &dyn Transport,
     requested_target: Option<&str>,
     allowed_states: &[DeviceConnectionState],
-) -> Result<String, String> {
+) -> Result<probe::DiscoveredDevice, String> {
     let devices =
         discover_devices(transport).map_err(|err| format!("USB ADB scan failed: {err}"))?;
     let matches: Vec<_> = devices
@@ -1266,9 +1566,11 @@ fn find_usb_adb_target(
         return matches
             .into_iter()
             .find(|d| d.target == serial)
-            .map(|d| d.target)
             .ok_or_else(|| {
-                format!("Target USB ADB device '{serial}' not found in expected state.")
+                format!(
+                    "Target USB ADB device '{}' not found in expected state.",
+                    redact_target(serial)
+                )
             });
     }
 
@@ -1282,8 +1584,15 @@ fn find_usb_adb_target(
     matches
         .into_iter()
         .next()
-        .map(|d| d.target)
         .ok_or_else(|| "No USB ADB/sideload device attached in expected state.".to_string())
+}
+
+fn find_usb_adb_target(
+    transport: &dyn Transport,
+    requested_target: Option<&str>,
+    allowed_states: &[DeviceConnectionState],
+) -> Result<String, String> {
+    find_usb_adb_device(transport, requested_target, allowed_states).map(|d| d.target)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1378,12 +1687,25 @@ fn refuse_ff(
 #[cfg(test)]
 mod tests {
     use super::{execute_first_flight_install, FirstFlightConfig, FirstFlightOutcome};
-    use crate::{ExecutionJournal, ExecutorError, StepPhase};
+    use crate::{ExecutionJournal, ExecutorError, JournalContext, StepPhase};
     use registry::{
-        BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, HardwareAttestation, RecipeActionKind,
-        Registry, RomEntry, StockPartitionImage, StockRestoreSpec, UnlockPolicy,
-        VariantConstraints,
+        BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, EphemeralSigningKey,
+        HardwareAttestation, RecipeActionKind, Registry, RomEntry, SignedRegistryBundle,
+        StockPartitionImage, StockRestoreSpec, UnlockPolicy, VariantConstraints,
     };
+
+    fn signed_ff_test_registry(recipes: Vec<DeviceRecipe>) -> Registry {
+        let signer = EphemeralSigningKey::from_seed([0x61; 32]);
+        let bundle = SignedRegistryBundle::sign_with(
+            "ff-test-key",
+            "2026-12-14T12:00:00Z",
+            &recipes,
+            &signer,
+        )
+        .expect("ff test bundle signs");
+        Registry::from_signed_bundle(&bundle, &signer.verifying_key())
+            .expect("ff test bundle verifies")
+    }
     use std::cell::RefCell;
     use std::fs;
     use std::path::{Path, PathBuf};
@@ -1457,7 +1779,7 @@ mod tests {
                     if mode == Mode::BootedCustomRom && self.fail_boot_after_sideload {
                         return Err(TransportError::Disconnected);
                     }
-                    let key = spec.args.last().map(String::as_str).unwrap_or("");
+                    let key = spec.args().last().map(String::as_str).unwrap_or("");
                     let val = match key {
                         "ro.product.device" => "bluejay",
                         "ro.product.model" => "Pixel 6a",
@@ -1527,6 +1849,7 @@ mod tests {
                         "current-slot" => Some("a".to_string()),
                         "anti" => Some("2".to_string()),
                         "is-userspace" => Some("no".to_string()),
+                        "hw-revision" => Some("GX7AS".to_string()),
                         "serialno" => Some("BLUEJAYUSB".to_string()),
                         _ => None,
                     };
@@ -1598,7 +1921,7 @@ mod tests {
                     })
                 }
                 _ => Err(TransportError::NonZeroExit {
-                    program: spec.program.binary_name().to_string(),
+                    program: spec.program().binary_name().to_string(),
                     code: 1,
                     stderr: "unexpected command in mock first flight".to_string(),
                 }),
@@ -1661,7 +1984,7 @@ mod tests {
             hardware_attestation: HardwareAttestation::default(),
         };
 
-        Registry::from_verified_recipes(vec![recipe])
+        signed_ff_test_registry(vec![recipe])
     }
 
     #[test]
@@ -1705,7 +2028,7 @@ mod tests {
         )
         .expect("dry run returns DryRunValidated");
         assert!(matches!(dry, FirstFlightOutcome::DryRunValidated { .. }));
-        assert!(dry_t.commands.borrow().iter().all(|c| c.read_only));
+        assert!(dry_t.commands.borrow().iter().all(|c| c.is_read_only()));
 
         // 2. Non-dry-run refuses without S12 consent.
         assert!(matches!(
@@ -1852,7 +2175,7 @@ mod tests {
                     })
                 }
                 TransportAction::AdbGetprop => {
-                    let key = spec.args.last().map(String::as_str).unwrap_or("");
+                    let key = spec.args().last().map(String::as_str).unwrap_or("");
                     let val = match key {
                         "ro.product.device" => self.codename.as_str(),
                         "ro.product.model" => self.model.as_str(),
@@ -1912,6 +2235,8 @@ mod tests {
                         "current-slot" => Some("a".to_string()),
                         "anti" => Some("2".to_string()),
                         "is-userspace" => Some("no".to_string()),
+                        "hw-revision" => Some(self.sku.clone()),
+                        "hwc" => Some("NA".to_string()),
                         "ro.carrier" => Some(self.carrier.clone()),
                         "serialno" => Some("MOTODEV01".to_string()),
                         _ => None,
@@ -1975,7 +2300,7 @@ mod tests {
                     })
                 }
                 _ => Err(TransportError::NonZeroExit {
-                    program: spec.program.binary_name().to_string(),
+                    program: spec.program().binary_name().to_string(),
                     code: 1,
                     stderr: "unexpected command".to_string(),
                 }),
@@ -2067,7 +2392,7 @@ mod tests {
             },
             hardware_attestation: HardwareAttestation::default(),
         };
-        let registry = Registry::from_verified_recipes(vec![recipe]);
+        let registry = signed_ff_test_registry(vec![recipe]);
 
         // 1. Carrier-blocked variant is refused BEFORE any write commands.
         let vzw = MotoAndCarrierMock {
@@ -2104,7 +2429,7 @@ mod tests {
         )
         .expect("carrier block returns Refused");
         assert!(matches!(refused, FirstFlightOutcome::Refused { .. }));
-        assert!(vzw.commands.borrow().iter().all(|c| c.read_only));
+        assert!(vzw.commands.borrow().iter().all(|c| c.is_read_only()));
 
         // 2. Without motorola_unlock_key, Motorola queries oem get_unlock_data and guides user.
         let retus = MotoAndCarrierMock {
@@ -2170,6 +2495,63 @@ mod tests {
             .borrow()
             .iter()
             .any(|c| c.action_kind() == TransportAction::FastbootOemUnlock));
+
+        // Verify FirstFlightConfig::Debug redacts secrets and target mismatch fails cleanly with redacted serial (P1-6).
+        let debug_str = format!("{cfg_with_key:?}");
+        assert!(!debug_str.contains("MOTO99SIMKEY12345678"));
+        let bad_target = execute_first_flight_install(
+            &retus,
+            &registry,
+            "sim-moto-fleet",
+            "RomPilot Sim Moto",
+            Some("SIM-MOTO-RETUS"),
+            &stock_dir,
+            &rom_dir,
+            &FirstFlightConfig {
+                target: Some("SECRET_SERIAL_XYZ".to_string()),
+                ..cfg_with_key.clone()
+            },
+            ExecutionJournal::default(),
+            None,
+        )
+        .expect("missing target returns Refused");
+        if let FirstFlightOutcome::Refused { reason, .. } = bad_target {
+            assert!(!reason.contains("SECRET_SERIAL_XYZ"));
+        } else {
+            panic!("expected Refused outcome on missing target");
+        }
+
+        // Verify stale JournalContext fails closed on resume (P0-3).
+        let stale_ff_journal = ExecutionJournal {
+            context: Some(JournalContext {
+                operation_kind: "first_flight_install".to_string(),
+                codename: "other-codename".to_string(),
+                model: "Other".to_string(),
+                sku: None,
+                target_fingerprint: None,
+                stock_version: Some("other-stock".to_string()),
+                rom_sha256: Some("0".repeat(64)),
+            }),
+            entries: vec![crate::JournalEntry {
+                step_id: "first-flight-reboot-recovery".to_string(),
+                phase: StepPhase::PostVerified,
+                detail: "spoofed recovery".to_string(),
+            }],
+        };
+        let spoofed = execute_first_flight_install(
+            &retus,
+            &registry,
+            "sim-moto-fleet",
+            "RomPilot Sim Moto",
+            Some("SIM-MOTO-RETUS"),
+            &stock_dir,
+            &rom_dir,
+            &cfg_with_key,
+            stale_ff_journal,
+            None,
+        )
+        .expect("spoofed journal returns Refused");
+        assert!(matches!(spoofed, FirstFlightOutcome::Refused { .. }));
 
         let _ = fs::remove_dir_all(&dir);
     }

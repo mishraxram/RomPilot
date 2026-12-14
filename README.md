@@ -25,7 +25,7 @@
 </div>
 
 > [!IMPORTANT]
-> **RomPilot is in pre-alpha (`v0.1`–`v0.7` software/simulator ready on `pvt`). There is no installable release yet.** Read-only wireless ADB pairing, discovery, redacted Scout reporting, offline Ed25519 signed-registry verification, fail-closed verdicts, SHA-256 artifact/backup verification, simulator fault-injection rehearsal, USB Lifeline stock-recovery software, First Flight guided unlock/install software, and **v0.7 Fleet** multi-family (`Pixel`, `Motorola`, `OnePlusGlobal`) capability/variant software + simulator suites exist; physical multi-phone hardware validation, production signed recipes, and physical family attestations (`0` physical units attested per family) remain ahead.
+> **RomPilot is in pre-alpha (`v0.1`–`v0.8` software, simulator & security hardening ready on `pvt`). There is no production release yet.** Read-only wireless ADB pairing, discovery, redacted Scout reporting, offline Ed25519 signed-registry verification (with pinned-key policy, small-order curve checks, and anti-rollback versions), fail-closed verdicts, TOCTOU-free private staging & SHA-256 verification, simulator fault-injection rehearsal, USB Lifeline stock-recovery software, First Flight guided unlock/install software, **v0.7 Fleet** multi-family (`Pixel`, `Motorola`, `OnePlusGlobal`) software/simulators, and **v0.8 Armor** threat modeling, CI signing/notarisation pipelines, internal adversarial security fixes (`0` open internal P0/P1), and OFF-by-default offline redacted diagnostics exist; physical multi-phone hardware validation (`0` tested units), production signed recipes, maintainer signing secrets, and independent external third-party human review remain ahead.
 
 ## What is RomPilot?
 
@@ -116,7 +116,7 @@ The full set (S1 to S12) is in [`roadmap.md`](roadmap.md#2-safety-invariants-nev
 
 ## Roadmap
 
-**Current focus:** `v0.7 Fleet` (multi-family `Pixel`, `Motorola`, and `OnePlusGlobal` capabilities, carrier/region variant exclusions, Motorola `oem get_unlock_data` / `oem unlock` flow, per-family Lifeline & First Flight simulator gates, desktop UI, and [`docs/guides/v0.7-fleet.md`](docs/guides/v0.7-fleet.md) ready on `pvt`; physical hardware attestations pending). **First useful release:** `v0.1` and `v0.2`, a scanner and verdict tool that cannot brick anything.
+**Current focus:** `v0.8 Armor` ([threat model](docs/security/threat-model.md), [signing & notarisation pipeline](docs/security/signing-and-notarisation.md), Ed25519 trust anchoring & TOCTOU staging across workspace crates, offline OFF-by-default redacted diagnostics, and internal adversarial security fixes with `0` open internal P0/P1 findings on `pvt`; independent external human review, production signing secrets, and physical hardware testing across `v0.1`–`v0.7` remain pending). **First useful release:** `v0.1` and `v0.2`, a scanner and verdict tool that cannot brick anything.
 
 | Version | Name | Delivers | State |
 |---|---|---|---|
@@ -126,15 +126,15 @@ The full set (S1 to S12) is in [`roadmap.md`](roadmap.md#2-safety-invariants-nev
 | v0.3 | Vault | Verified downloads and file backup | Software, SHA-256/archive checks, and simulator UI ready (`dev`); live HTTPS/hardware pending |
 | v0.4 | Rehearsal | Flash planner tested with fault injection | Simulator matrix (20/20), persistent journal, and UI ready (`dev`) |
 | v0.5 | Lifeline | Restore to stock on one reference phone | Software, 5/5 simulator suite, USB probe, & recovery guide ready (`dev`); 0/5 physical restores pending |
-| v0.6 | First Flight | First real custom ROM install | Software, 20/20 simulator suite, auto-rollback, & guide ready (`pvt`); 0/20 physical installs pending |
-| v0.7 | Fleet | Multi-family recipes (Motorola, global OnePlus) | Software, 3-family simulator gates, & guide ready (`pvt`); per-family physical attestations pending |
+| v0.6 | First Flight | First real custom ROM install | Software, 20/20 simulator suite, auto-rollback, & guide ready (`dev`); 0/20 physical installs pending |
+| v0.7 | Fleet | Multi-family recipes (Motorola, global OnePlus) | Software, 3-family simulator gates, & guide ready (`dev`); per-family physical attestations pending |
+| v0.8 | Armor | Threat model, signed installers, opt-in diagnostics, audit fixes | Software, threat model, signing CI, & 5/5 security gates ready (`pvt`, `0` open internal P0/P1); external review & signing secrets pending |
 
 <details>
-<summary><b>Beyond Fleet</b></summary>
+<summary><b>Beyond Armor</b></summary>
 
 | Version | Name | Delivers |
 |---|---|---|
-| v0.8 | Armor | Threat model, signed installers, external review |
 | v0.9 | Public beta | Hindi and English UI, incident playbook |
 | v1.0 | General availability | Stable registry format and signed updates |
 
@@ -157,7 +157,7 @@ crates/sim/          fake phone with fault injection
 registry/            recipe data and schema
 ```
 
-This is the current workspace layout (`v0.1`–`v0.7` add real device behaviour crate by crate).
+This is the current workspace layout (`v0.1`–`v0.8` add real device, security, and simulator behaviour crate by crate).
 
 ## Getting involved
 
@@ -169,6 +169,8 @@ Code, device testing, documentation and Hindi translation all help. Start with [
 | [`mind.md`](mind.md) | Current progress and decision log |
 | [`prompt.md`](prompt.md) | Starting prompt for an AI coding agent |
 | [`SECURITY.md`](SECURITY.md) | How to report a vulnerability |
+| [`docs/security/threat-model.md`](docs/security/threat-model.md) | Trust boundaries & STRIDE threat model (`v0.8 Armor`) |
+| [`docs/security/signing-and-notarisation.md`](docs/security/signing-and-notarisation.md) | Installer signing, notarisation & build provenance guide |
 
 ## FAQ
 
@@ -207,7 +209,7 @@ No, and requests for it will be closed.
 
 1. Push `main` and `dev`, including the hidden `.github/` folder.
 2. Optional secrets: `TELEGRAM_BOT_TOKEN`, `TELEGRAM_CHAT_ID`, `TELEGRAM_TOPIC_ID`.
-3. Optional macOS signing secrets: `APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`. Windows signing is not configured yet.
+3. Optional macOS signing secrets (`APPLE_CERTIFICATE`, `APPLE_CERTIFICATE_PASSWORD`, `APPLE_SIGNING_IDENTITY`, `APPLE_ID`, `APPLE_PASSWORD`, `APPLE_TEAM_ID`), Windows Authenticode secrets (`WINDOWS_CERTIFICATE_BASE64`, `WINDOWS_CERTIFICATE_PASSWORD`), release signing key (`ROMPILOT_RELEASE_SIGNING_KEY`), and variable `REQUIRE_SIGNED_RELEASE=true` (see [`docs/security/signing-and-notarisation.md`](docs/security/signing-and-notarisation.md)).
 4. Protect `main`: require the `PR gate` check and a review.
 5. Enable Discussions and private vulnerability reporting.
 6. Review [`LICENSE`](LICENSE) (GNU GPL-3.0) before accepting outside code.

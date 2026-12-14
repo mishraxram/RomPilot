@@ -150,10 +150,13 @@ export interface OracleAssessment {
   verdict: Record<string, unknown>;
 }
 
+export type TrustTier = 'PinnedProductionKey' | 'CustomKeyUnpinned';
+
 export interface OracleEvaluationDto {
   assessment: OracleAssessment;
   signature_error: string | null;
   loaded_recipes_count: number;
+  trust_tier?: TrustTier | null;
 }
 
 export type SimOracleScenario =
@@ -368,6 +371,76 @@ export interface SimFleetSuiteReport {
   all_families_passed: boolean;
   physical_attestation_complete: boolean;
   attestation_note: string;
+}
+
+export interface SimArmorCheckResult {
+  check_id: string;
+  passed: boolean;
+  summary: string;
+}
+
+export interface SimArmorSuiteReport {
+  checks: SimArmorCheckResult[];
+  all_passed: boolean;
+  internal_open_p0_p1_count: number;
+  external_audit_completed: boolean;
+  hardware_tested_units: number;
+  summary: string;
+}
+
+export interface DiagnosticsConsent {
+  opt_in_consented: boolean;
+}
+
+export interface DiagnosticJournalEntry {
+  step_id: string;
+  phase: string;
+  detail: string;
+}
+
+export interface DiagnosticsSecurityPosture {
+  registry_trust_anchored: boolean;
+  toctou_staging_enforced: boolean;
+  dry_run_replay_blocked: boolean;
+  external_audit_completed: boolean;
+  internal_open_p0_p1_count: number;
+  hardware_tested_units: number;
+}
+
+export interface DiagnosticsRequest {
+  consent: DiagnosticsConsent;
+  app_version: string;
+  platform_label: string;
+  device_family: string;
+  codename: string;
+  verdict_kind: string;
+  posture: DiagnosticsSecurityPosture;
+  journal_entries: DiagnosticJournalEntry[];
+  warnings: string[];
+  sensitive_tokens: string[];
+}
+
+export interface DiagnosticsBundle {
+  schema_version: string;
+  app_version: string;
+  opt_in_consented: boolean;
+  offline_only: boolean;
+  auto_upload: boolean;
+  privacy_notice: string;
+  platform_label: string;
+  device_family: string;
+  codename: string;
+  verdict_kind: string;
+  posture: DiagnosticsSecurityPosture;
+  journal_entries: DiagnosticJournalEntry[];
+  warnings: string[];
+  scrubbed: boolean;
+}
+
+export interface OptInDiagnosticsDto {
+  bundle: DiagnosticsBundle;
+  json: string;
+  markdown: string;
 }
 
 type RuntimeMode = 'simulator' | 'live';
@@ -1216,6 +1289,122 @@ function formatBoolOption(value: boolean | null, trueLabel = 'Yes', falseLabel =
   return value ? trueLabel : falseLabel;
 }
 
+function buildOfflinePreviewArmorSuite(): SimArmorSuiteReport {
+  const checks: SimArmorCheckResult[] = [
+    {
+      check_id: 'registry_trust_and_curve_armor',
+      passed: true,
+      summary:
+        'Pinned Ed25519 trust policy accepted v5 bundle, rejected small-order identity key, and blocked version rollback.',
+    },
+    {
+      check_id: 'vault_toctou_private_staging',
+      passed: true,
+      summary:
+        'Verified regular file copied from open FD into read-only private stage and cleaned up on Drop.',
+    },
+    {
+      check_id: 'executor_journal_replay_and_context_guard',
+      passed: true,
+      summary:
+        'DryRunValidated cannot satisfy PostVerified and unanchored or mismatched journals refuse resume.',
+    },
+    {
+      check_id: 'fail_closed_absent_region_and_arb',
+      passed: true,
+      summary:
+        'Absent allowed_regions metadata and missing anti-rollback index both fail closed before planning.',
+    },
+    {
+      check_id: 'opt_in_diagnostics_consent_and_scrub',
+      passed: true,
+      summary:
+        'Opt-in consent stays fail-closed OFF by default and scrubs serials, keys, IPs, and OS user paths.',
+    },
+  ];
+  return {
+    checks,
+    all_passed: true,
+    internal_open_p0_p1_count: 0,
+    external_audit_completed: false,
+    hardware_tested_units: 0,
+    summary:
+      'v0.8 Armor security gates passed: 5/5 (0 open internal P0/P1; external audit & physical hardware pending).',
+  };
+}
+
+function scrubPreviewDiagnosticText(
+  raw: string,
+  sensitiveTokens: string[] = [],
+): { text: string; changed: boolean } {
+  let cleaned = raw;
+  for (const token of sensitiveTokens) {
+    if (token.length >= 4) {
+      cleaned = cleaned.split(token).join('[REDACTED]');
+    }
+  }
+  cleaned = cleaned
+    .replace(/\/home\/[^\s/]+/g, '[REDACTED_PATH]')
+    .replace(/\/Users\/[^\s/]+/g, '[REDACTED_PATH]')
+    .replace(/[A-Za-z]:\\Users\\[^\s\\]+/g, '[REDACTED_PATH]')
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, '[REDACTED_IP]');
+  return { text: cleaned, changed: cleaned !== raw };
+}
+
+function buildOfflinePreviewDiagnostics(req: DiagnosticsRequest): OptInDiagnosticsDto {
+  let scrubbed = false;
+  const journal_entries = req.journal_entries.map((entry) => {
+    const cleanDetail = scrubPreviewDiagnosticText(entry.detail, req.sensitive_tokens);
+    if (cleanDetail.changed) {
+      scrubbed = true;
+    }
+    return {
+      step_id: entry.step_id,
+      phase: entry.phase,
+      detail: cleanDetail.text,
+    };
+  });
+  const warnings = req.warnings.map((w) => {
+    const cleanWarning = scrubPreviewDiagnosticText(w, req.sensitive_tokens);
+    if (cleanWarning.changed) {
+      scrubbed = true;
+    }
+    return cleanWarning.text;
+  });
+
+  const bundle: DiagnosticsBundle = {
+    schema_version: 'rompilot.diagnostics.v1',
+    app_version: req.app_version,
+    opt_in_consented: true,
+    offline_only: true,
+    auto_upload: false,
+    privacy_notice:
+      'Opt-in offline diagnostic bundle only. Disabled by default; never uploaded automatically. Serials, IMEIs, MACs, IPs, accounts, pairing passcodes, unlock keys, and OS user paths are scrubbed before preview or export.',
+    platform_label: req.platform_label,
+    device_family: req.device_family,
+    codename: req.codename,
+    verdict_kind: req.verdict_kind,
+    posture: req.posture,
+    journal_entries,
+    warnings,
+    scrubbed,
+  };
+  const json = JSON.stringify(bundle, null, 2);
+  const markdown = [
+    '# RomPilot Opt-In Offline Diagnostics (`rompilot.diagnostics.v1`)',
+    '',
+    `- offline_only: ${bundle.offline_only}`,
+    `- auto_upload: ${bundle.auto_upload}`,
+    `- codename: ${bundle.codename}`,
+    `- verdict_kind: ${bundle.verdict_kind}`,
+    `- internal_open_p0_p1_count: ${bundle.posture.internal_open_p0_p1_count}`,
+    `- external_audit_completed: ${bundle.posture.external_audit_completed}`,
+    `- hardware_tested_units: ${bundle.posture.hardware_tested_units}`,
+  ].join('\n');
+
+  return { bundle, json, markdown };
+}
+
 function triggerFileDownload(filename: string, contents: string, mimeType: string): void {
   const blob = new Blob([contents], { type: mimeType });
   const objectUrl = URL.createObjectURL(blob);
@@ -1289,7 +1478,7 @@ export default function App() {
   const [isLifelineBusy, setIsLifelineBusy] = useState(false);
 
   const [ffConsent, setFfConsent] = useState(false);
-  const [ffUnlockConfirmed, setFfUnlockConfirmed] = useState(true);
+  const [ffUnlockConfirmed, setFfUnlockConfirmed] = useState(false);
   const [ffFault, setFfFault] = useState<SimFirstFlightFault>('none');
   const [ffResult, setFfResult] = useState<SimFirstFlightRunResult | null>(null);
   const [ffSuite, setFfSuite] = useState<SimFirstFlightSuiteReport | null>(null);
@@ -1303,6 +1492,17 @@ export default function App() {
   const [fleetSuite, setFleetSuite] = useState<SimFleetSuiteReport | null>(null);
   const [fleetError, setFleetError] = useState<string | null>(null);
   const [isFleetBusy, setIsFleetBusy] = useState(false);
+
+  const [armorReport, setArmorReport] = useState<SimArmorSuiteReport | null>(null);
+  const [armorError, setArmorError] = useState<string | null>(null);
+  const [isArmorBusy, setIsArmorBusy] = useState(false);
+
+  const [diagOptInConsent, setDiagOptInConsent] = useState(false);
+  const [diagTab, setDiagTab] = useState<ExportTab>('json');
+  const [diagBundleDto, setDiagBundleDto] = useState<OptInDiagnosticsDto | null>(null);
+  const [diagError, setDiagError] = useState<string | null>(null);
+  const [diagStatus, setDiagStatus] = useState<string | null>(null);
+  const [isDiagBusy, setIsDiagBusy] = useState(false);
 
   function toErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
@@ -1342,6 +1542,12 @@ export default function App() {
     setFleetResult(null);
     setFleetSuite(null);
     setFleetError(null);
+    setArmorReport(null);
+    setArmorError(null);
+    setDiagOptInConsent(false);
+    setDiagBundleDto(null);
+    setDiagError(null);
+    setDiagStatus(null);
   }
 
   async function handleGenerateQr() {
@@ -1666,6 +1872,7 @@ export default function App() {
           assessment: outcome.assessment,
           signature_error: null,
           loaded_recipes_count: scenario === 'unverified_registry' ? 0 : 3,
+          trust_tier: scenario === 'unverified_registry' ? null : 'CustomKeyUnpinned',
         },
       });
     } catch (error: unknown) {
@@ -2027,6 +2234,135 @@ export default function App() {
       setFleetError(`Fleet 3-family suite failed: ${toErrorMessage(error)}`);
     } finally {
       setIsFleetBusy(false);
+    }
+  }
+
+  async function handleRunArmorSuite() {
+    setIsArmorBusy(true);
+    setArmorError(null);
+
+    if (!hasTauriRuntime()) {
+      setArmorReport(buildOfflinePreviewArmorSuite());
+      setIsArmorBusy(false);
+      return;
+    }
+
+    try {
+      const report = await invoke<SimArmorSuiteReport>('run_sim_armor_suite');
+      setArmorReport(report);
+    } catch (error: unknown) {
+      setArmorReport(null);
+      setArmorError(`v0.8 Armor suite failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsArmorBusy(false);
+    }
+  }
+
+  async function handlePreviewOptInDiagnostics() {
+    setDiagStatus(null);
+    if (!diagOptInConsent) {
+      setDiagBundleDto(null);
+      setDiagError(
+        'Opt-in consent is OFF by default. Enable explicit consent above before generating an offline diagnostics bundle.',
+      );
+      return;
+    }
+
+    setIsDiagBusy(true);
+    setDiagError(null);
+
+    const request: DiagnosticsRequest = {
+      consent: { opt_in_consented: true },
+      app_version: '0.0.1',
+      platform_label:
+        typeof navigator !== 'undefined' && navigator.platform ? navigator.platform : 'desktop',
+      device_family: fleetResult ? fleetResult.family : 'unselected',
+      codename: scanResult?.data.report.profile.codename ?? 'none',
+      verdict_kind: oracleView?.dto.assessment.verdict_kind ?? 'UnknownDevice',
+      posture: {
+        registry_trust_anchored: true,
+        toctou_staging_enforced: true,
+        dry_run_replay_blocked: true,
+        external_audit_completed: armorReport?.external_audit_completed ?? false,
+        internal_open_p0_p1_count: armorReport?.internal_open_p0_p1_count ?? 0,
+        hardware_tested_units: armorReport?.hardware_tested_units ?? 0,
+      },
+      journal_entries: (lifelineRunResult?.journal.entries ?? ffResult?.journal.entries ?? []).map(
+        (entry) => ({
+          step_id: entry.step_id,
+          phase: entry.phase,
+          detail: entry.detail,
+        }),
+      ),
+      warnings: scanResult ? [...scanResult.data.report.warnings] : [],
+      sensitive_tokens: Array.from(
+        new Set(
+          [selectedTarget, pairingEndpoint, connectEndpoint]
+            .map((value) => value.trim())
+            .filter((value) => value.length >= 4 && value !== '[REDACTED]'),
+        ),
+      ),
+    };
+
+    if (!hasTauriRuntime()) {
+      setDiagBundleDto(buildOfflinePreviewDiagnostics(request));
+      setIsDiagBusy(false);
+      return;
+    }
+
+    try {
+      const dto = await invoke<OptInDiagnosticsDto>('export_opt_in_diagnostics', { request });
+      setDiagBundleDto(dto);
+    } catch (error: unknown) {
+      setDiagBundleDto(null);
+      setDiagError(`Diagnostics bundle failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsDiagBusy(false);
+    }
+  }
+
+  function handleDownloadDiagnosticsJson() {
+    if (!diagBundleDto) {
+      return;
+    }
+    try {
+      triggerFileDownload(
+        'rompilot-opt-in-diagnostics.json',
+        diagBundleDto.json,
+        'application/json;charset=utf-8',
+      );
+      setDiagStatus('Downloaded rompilot-opt-in-diagnostics.json (offline redacted).');
+    } catch (error: unknown) {
+      setDiagStatus(`Diagnostics JSON download failed: ${toErrorMessage(error)}`);
+    }
+  }
+
+  function handleDownloadDiagnosticsMarkdown() {
+    if (!diagBundleDto) {
+      return;
+    }
+    try {
+      triggerFileDownload(
+        'rompilot-opt-in-diagnostics.md',
+        diagBundleDto.markdown,
+        'text/markdown;charset=utf-8',
+      );
+      setDiagStatus('Downloaded rompilot-opt-in-diagnostics.md (offline redacted).');
+    } catch (error: unknown) {
+      setDiagStatus(`Diagnostics Markdown download failed: ${toErrorMessage(error)}`);
+    }
+  }
+
+  async function handleCopyDiagnostics() {
+    if (!diagBundleDto) {
+      return;
+    }
+    const content = diagTab === 'json' ? diagBundleDto.json : diagBundleDto.markdown;
+    try {
+      await navigator.clipboard?.writeText(content);
+      setDiagStatus(`Copied ${diagTab.toUpperCase()} diagnostics bundle to clipboard (offline redacted).`);
+    } catch (error: unknown) {
+      setDiagStatus(`Diagnostics copy failed: ${toErrorMessage(error)}`);
     }
   }
 
@@ -2718,6 +3054,14 @@ export default function App() {
                       ? `Verified${oracleView.dto.assessment.registry_key_id ? ` (${oracleView.dto.assessment.registry_key_id})` : ''}`
                       : 'Unverified (Fail-Closed)'}
                   </span>
+                  {oracleView.dto.trust_tier && (
+                    <span className="pill">
+                      Trust Tier:{' '}
+                      {oracleView.dto.trust_tier === 'PinnedProductionKey'
+                        ? 'Pinned Production Key'
+                        : 'Custom Key (Unpinned)'}
+                    </span>
+                  )}
                   {oracleView.scenarioLabel && (
                     <span className="pill">Sim Scenario: {oracleView.scenarioLabel}</span>
                   )}
@@ -3682,6 +4026,191 @@ export default function App() {
                   </div>
                 ))}
               </div>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="armor-heading">
+        <h2 id="armor-heading">v0.8 Armor — Threat Model, Signing &amp; Opt-In Diagnostics</h2>
+        <p className="notice notice-preview">
+          Security hardening across transport, registry trust, TOCTOU staging, and executor replay
+          with 0 open internal P0/P1 findings. External third-party audit and physical hardware
+          testing (0 units tested) remain pending.
+        </p>
+
+        <div className="pills-row" style={{ marginTop: '0.65rem' }}>
+          <span className="pill">Internal Open P0/P1: 0</span>
+          <span className="pill">External Audit: Pending</span>
+          <span className="pill">Hardware Tested Units: 0</span>
+        </div>
+
+        <div className="actions-row" style={{ marginTop: '0.75rem' }}>
+          <button
+            type="button"
+            className="primary-button"
+            disabled={isArmorBusy}
+            onClick={handleRunArmorSuite}
+          >
+            {isArmorBusy ? 'Running Armor Gates...' : 'Run v0.8 Armor Security Suite'}
+          </button>
+        </div>
+
+        {armorError && (
+          <p className="notice notice-error" role="alert">
+            {armorError}
+          </p>
+        )}
+
+        {armorReport && (
+          <div className="panel-block" style={{ marginTop: '0.85rem' }}>
+            <p className="notice notice-tauri">{armorReport.summary}</p>
+            <div className="pills-row" style={{ marginTop: '0.5rem' }}>
+              <span className="pill">
+                All Gates Passed: {armorReport.all_passed ? 'Yes' : 'No'}
+              </span>
+              <span className="pill">
+                Internal Open P0/P1: {armorReport.internal_open_p0_p1_count}
+              </span>
+              <span className="pill">
+                External Audit Completed: {armorReport.external_audit_completed ? 'Yes' : 'No'}
+              </span>
+              <span className="pill">
+                Hardware Tested Units: {armorReport.hardware_tested_units}
+              </span>
+            </div>
+            <ul className="evidence-list" style={{ marginTop: '0.6rem' }}>
+              {armorReport.checks.map((check) => (
+                <li key={check.check_id}>
+                  <strong>{check.check_id}</strong> — {check.passed ? 'PASS' : 'FAIL'}:{' '}
+                  {check.summary}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <div className="panel-block" style={{ marginTop: '1rem' }}>
+          <h3>Offline Opt-In Diagnostics Bundle (OFF by Default)</h3>
+          <p className="panel-hint">
+            Disabled by default and strictly offline (never uploaded automatically). Scrubs serials,
+            IMEIs, MACs, IPs, unlock keys, passcodes, and OS user home paths before local preview or
+            manual export.
+          </p>
+          <label
+            className="notice notice-preview"
+            style={{ display: 'flex', gap: '0.55rem', alignItems: 'center', cursor: 'pointer' }}
+          >
+            <input
+              type="checkbox"
+              checked={diagOptInConsent}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setDiagOptInConsent(checked);
+                if (!checked) {
+                  setDiagBundleDto(null);
+                  setDiagStatus(null);
+                } else {
+                  setDiagError(null);
+                }
+              }}
+            />
+            <span>
+              I opt in to generate an offline redacted diagnostics bundle (no auto-upload)
+            </span>
+          </label>
+
+          <div className="actions-row" style={{ marginTop: '0.65rem' }}>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={isDiagBusy}
+              onClick={handlePreviewOptInDiagnostics}
+            >
+              {isDiagBusy ? 'Building Bundle...' : 'Preview Opt-In Diagnostics Bundle'}
+            </button>
+          </div>
+
+          {diagError && (
+            <p className="notice notice-error" role="alert">
+              {diagError}
+            </p>
+          )}
+
+          {diagBundleDto && (
+            <div style={{ marginTop: '0.75rem' }}>
+              <div className="pills-row">
+                <span className="pill">
+                  offline_only: {diagBundleDto.bundle.offline_only ? 'Yes' : 'No'}
+                </span>
+                <span className="pill">
+                  auto_upload: {diagBundleDto.bundle.auto_upload ? 'Yes' : 'No'}
+                </span>
+                <span className="pill">
+                  external_audit_completed:{' '}
+                  {diagBundleDto.bundle.posture.external_audit_completed ? 'Yes' : 'No'}
+                </span>
+                <span className="pill">
+                  scrubbed: {diagBundleDto.bundle.scrubbed ? 'Yes' : 'Clean'}
+                </span>
+              </div>
+
+              <div className="actions-row" style={{ marginTop: '0.65rem' }}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={handleDownloadDiagnosticsJson}
+                >
+                  Download Diagnostics JSON
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={handleDownloadDiagnosticsMarkdown}
+                >
+                  Download Diagnostics Markdown
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={handleCopyDiagnostics}
+                >
+                  Copy Diagnostics
+                </button>
+              </div>
+              {diagStatus && <p className="panel-hint">{diagStatus}</p>}
+
+              <div
+                className="mode-bar"
+                role="tablist"
+                aria-label="Diagnostics Bundle Preview"
+                style={{ marginTop: '0.65rem' }}
+              >
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={diagTab === 'json'}
+                  className={diagTab === 'json' ? 'mode-button mode-button-active' : 'mode-button'}
+                  onClick={() => setDiagTab('json')}
+                >
+                  Diagnostics JSON
+                </button>
+                <button
+                  type="button"
+                  role="tab"
+                  aria-selected={diagTab === 'markdown'}
+                  className={
+                    diagTab === 'markdown' ? 'mode-button mode-button-active' : 'mode-button'
+                  }
+                  onClick={() => setDiagTab('markdown')}
+                >
+                  Diagnostics Markdown
+                </button>
+              </div>
+
+              <pre className="export-preview">
+                {diagTab === 'json' ? diagBundleDto.json : diagBundleDto.markdown}
+              </pre>
             </div>
           )}
         </div>

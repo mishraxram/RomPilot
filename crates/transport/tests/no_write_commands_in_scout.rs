@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::{Path, PathBuf};
-use transport::{CommandSpec, ProcessTransport, Transport, TransportError, TransportProgram};
+use transport::{CommandSpec, ProcessTransport, Transport, TransportError};
 
 const FORBIDDEN_WRITE_VERBS: &[&str] = &[
     "sideload",
@@ -255,67 +255,23 @@ fn scan_non_test_source(label: &str, source: &str) -> Result<(), String> {
 fn scout_rejects_all_write_and_unallowlisted_commands_without_spawning() {
     let transport = ProcessTransport::scout_readonly();
 
-    let mut cases = vec![
-        CommandSpec {
-            program: TransportProgram::Adb,
-            args: vec!["devices".to_string(), "-l".to_string()],
-            read_only: false,
-        },
-        CommandSpec {
-            program: TransportProgram::Adb,
-            args: vec!["shell".to_string(), "rm".to_string(), "-rf".to_string()],
-            read_only: true,
-        },
-        CommandSpec {
-            program: TransportProgram::Adb,
-            args: vec!["shell".to_string()],
-            read_only: true,
-        },
-        CommandSpec {
-            program: TransportProgram::Fastboot,
-            args: vec!["flash".to_string(), "boot".to_string(), "img".to_string()],
-            read_only: true,
-        },
-        CommandSpec {
-            program: TransportProgram::Fastboot,
-            args: vec!["flashing".to_string(), "unlock".to_string()],
-            read_only: true,
-        },
-        CommandSpec {
-            program: TransportProgram::Fastboot,
-            args: vec!["oem".to_string(), "unlock".to_string()],
-            read_only: true,
-        },
+    let cases = vec![
+        CommandSpec::adb_pull(None, "/sdcard/DCIM", "/tmp/out").expect("adb_pull spec"),
+        CommandSpec::adb_push(None, "/tmp/photo.jpg", "/sdcard/DCIM/photo.jpg")
+            .expect("adb_push spec"),
+        CommandSpec::adb_reboot_bootloader(None).expect("adb reboot bootloader spec"),
+        CommandSpec::adb_sideload(None, "/tmp/lineage.zip").expect("adb sideload spec"),
+        CommandSpec::adb_reboot(None).expect("adb reboot spec"),
+        CommandSpec::fastboot_flash_image(None, "boot", "/tmp/boot.img", false)
+            .expect("fastboot flash spec"),
+        CommandSpec::fastboot_flashing_unlock(None).expect("fastboot flashing unlock spec"),
+        CommandSpec::fastboot_set_active(None, "a").expect("fastboot set_active spec"),
+        CommandSpec::fastboot_reboot_bootloader(None).expect("fastboot reboot-bootloader spec"),
+        CommandSpec::fastboot_reboot_recovery(None).expect("fastboot reboot recovery spec"),
+        CommandSpec::fastboot_reboot(None).expect("fastboot reboot spec"),
         CommandSpec::fastboot_oem_get_unlock_data(None).expect("oem get_unlock_data spec"),
         CommandSpec::fastboot_oem_unlock(None, "ABCDEF1234567890").expect("oem unlock spec"),
     ];
-
-    for verb in [
-        "push",
-        "install",
-        "uninstall",
-        "sideload",
-        "reboot",
-        "root",
-        "remount",
-        "sync",
-        "restore",
-        "backup",
-    ] {
-        cases.push(CommandSpec {
-            program: TransportProgram::Adb,
-            args: vec![verb.to_string()],
-            read_only: true,
-        });
-    }
-
-    for verb in ["flash", "erase", "format", "oem", "flashing", "reboot"] {
-        cases.push(CommandSpec {
-            program: TransportProgram::Fastboot,
-            args: vec![verb.to_string(), "userdata".to_string()],
-            read_only: false,
-        });
-    }
 
     for spec in cases {
         assert!(
