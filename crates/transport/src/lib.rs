@@ -837,10 +837,29 @@ fn validate_android_media_path(path: &str) -> Result<(), TransportError> {
 }
 
 fn validate_local_path_arg(path: &str) -> Result<(), TransportError> {
-    reject_common_bad_chars(path, "local path")?;
+    if path.is_empty() {
+        return Err(TransportError::InvalidArgument(
+            "local path must not be empty".to_string(),
+        ));
+    }
+    if path.starts_with('-') {
+        return Err(TransportError::InvalidArgument(
+            "local path must not start with '-'".to_string(),
+        ));
+    }
     if path.contains("..") {
         return Err(TransportError::InvalidArgument(
             "local path must not contain '..'".to_string(),
+        ));
+    }
+    // Host filesystem paths on Windows legitimately contain '\', ':', '(', ')', and spaces.
+    // Processes are spawned via argument arrays (never a shell), so only control chars and
+    // non-path shell operators need to be blocked here.
+    if path.chars().any(|c| {
+        c.is_control() || matches!(c, ';' | '&' | '|' | '$' | '`' | '<' | '>' | '\'' | '"')
+    }) {
+        return Err(TransportError::InvalidArgument(
+            "local path contains control or unsafe characters".to_string(),
         ));
     }
     Ok(())
@@ -1118,6 +1137,26 @@ mod tests {
             CommandSpec::adb_push(None, "/tmp/../evil", "/sdcard/DCIM/a.jpg"),
             Err(TransportError::InvalidArgument(_))
         ));
+        assert!(matches!(
+            CommandSpec::adb_pull(None, "/sdcard/DCIM/a.jpg", "C:\\tmp\\evil;rm"),
+            Err(TransportError::InvalidArgument(_))
+        ));
+
+        let win_flash = CommandSpec::fastboot_flash_image(
+            None,
+            "boot",
+            r"C:\Users\RUNNER~1\AppData\Local\Temp\rompilot (test)\boot.img",
+            false,
+        )
+        .expect("Windows backslash and spaced host image path should succeed");
+        assert_eq!(
+            win_flash.fastboot_flash_args(),
+            Some((
+                None,
+                "boot",
+                r"C:\Users\RUNNER~1\AppData\Local\Temp\rompilot (test)\boot.img"
+            ))
+        );
     }
 
     #[test]
