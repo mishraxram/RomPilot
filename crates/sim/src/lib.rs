@@ -1,5 +1,11 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod fleet;
+
+pub use fleet::{
+    run_sim_fleet_family, run_sim_fleet_suite, SimFleetFamilyGateResult, SimFleetSuiteReport,
+};
+
 use executor::first_flight::{execute_first_flight_install, FirstFlightConfig, FirstFlightOutcome};
 use executor::lifeline::{execute_lifeline_restore, LifelineOutcome, LifelineRestoreConfig};
 use executor::{
@@ -13,8 +19,9 @@ use probe::{
     PairingQrPayload, ProbeError, ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
 };
 use registry::{
-    DeviceRecipe, EphemeralSigningKey, RecipeActionKind, Registry, RegistryError, RomEntry,
-    SignedRegistryBundle, StockPartitionImage, StockRestoreSpec, UnlockPolicy,
+    BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, EphemeralSigningKey, HardwareAttestation,
+    RecipeActionKind, Registry, RegistryError, RomEntry, SignedRegistryBundle, StockPartitionImage,
+    StockRestoreSpec, UnlockPolicy, VariantConstraints,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
@@ -33,7 +40,7 @@ use vault::{
 };
 use verdict::{assess, OracleAssessment, Verdict};
 
-static SIM_TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
+pub(crate) static SIM_TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
 fn next_ephemeral_sim_qr_passcode() -> String {
     let seq = SIM_TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
@@ -514,7 +521,7 @@ pub struct SimOracleOutcome {
     pub assessment: OracleAssessment,
 }
 
-fn next_ephemeral_sim_seed() -> [u8; 32] {
+pub(crate) fn next_ephemeral_sim_seed() -> [u8; 32] {
     let seq = SIM_TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -554,6 +561,10 @@ pub fn build_signed_sim_oracle_bundle() -> Result<(SignedRegistryBundle, String)
             ],
             unlock_policy: UnlockPolicy::Allowed,
             stock_restore: None,
+            family: DeviceFamily::Pixel,
+            unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+            variant_constraints: VariantConstraints::default(),
+            hardware_attestation: HardwareAttestation::default(),
         },
         DeviceRecipe {
             codename: "sim-blocked".to_string(),
@@ -575,6 +586,10 @@ pub fn build_signed_sim_oracle_bundle() -> Result<(SignedRegistryBundle, String)
                         .to_string(),
             },
             stock_restore: None,
+            family: DeviceFamily::Pixel,
+            unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+            variant_constraints: VariantConstraints::default(),
+            hardware_attestation: HardwareAttestation::default(),
         },
         DeviceRecipe {
             codename: "sim-norom".to_string(),
@@ -584,6 +599,10 @@ pub fn build_signed_sim_oracle_bundle() -> Result<(SignedRegistryBundle, String)
             actions: vec![RecipeActionKind::UnlockGuidance],
             unlock_policy: UnlockPolicy::Allowed,
             stock_restore: None,
+            family: DeviceFamily::Pixel,
+            unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+            variant_constraints: VariantConstraints::default(),
+            hardware_attestation: HardwareAttestation::default(),
         },
     ];
 
@@ -1695,6 +1714,10 @@ fn setup_sim_bluejay_stock_dir(
         ],
         unlock_policy: UnlockPolicy::Allowed,
         stock_restore: Some(stock_spec.clone()),
+        family: DeviceFamily::Pixel,
+        unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+        variant_constraints: VariantConstraints::default(),
+        hardware_attestation: HardwareAttestation::default(),
     };
 
     let signer = EphemeralSigningKey::from_seed(next_ephemeral_sim_seed());
@@ -2327,6 +2350,10 @@ fn setup_sim_first_flight_dirs(
         ],
         unlock_policy: UnlockPolicy::Allowed,
         stock_restore: Some(stock_spec.clone()),
+        family: DeviceFamily::Pixel,
+        unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+        variant_constraints: VariantConstraints::default(),
+        hardware_attestation: HardwareAttestation::default(),
     };
 
     let signer = EphemeralSigningKey::from_seed(next_ephemeral_sim_seed());
@@ -2428,6 +2455,7 @@ fn run_sim_first_flight_in_dir(
         target: None,
         allow_adb_reboot_to_bootloader: true,
         unlock_confirmed_on_device,
+        motorola_unlock_key: None,
     };
 
     let outcome = execute_first_flight_install(

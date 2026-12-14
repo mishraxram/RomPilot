@@ -111,6 +111,10 @@ export type UnlockPolicy =
   | { kind: 'requires_vendor_approval'; reason: string }
   | { kind: 'blocked'; reason: string };
 
+export type DeviceFamily = 'pixel' | 'motorola' | 'one_plus_global';
+
+export type BootloaderUnlockMethod = 'fastboot_flashing_unlock' | 'motorola_oem_unlock_key';
+
 export interface RomEntry {
   project: string;
   version: string;
@@ -125,6 +129,8 @@ export interface DeviceRecipe {
   roms: RomEntry[];
   actions: string[];
   unlock_policy: UnlockPolicy;
+  family?: DeviceFamily;
+  unlock_method?: BootloaderUnlockMethod;
 }
 
 export interface OracleAssessment {
@@ -137,6 +143,10 @@ export interface OracleAssessment {
   registry_verified: boolean;
   registry_key_id: string | null;
   matched_recipe: DeviceRecipe | null;
+  device_family?: DeviceFamily;
+  unlock_method?: BootloaderUnlockMethod;
+  hardware_attested?: boolean;
+  experimental?: boolean;
   verdict: Record<string, unknown>;
 }
 
@@ -327,6 +337,39 @@ export interface SimFirstFlightSuiteReport {
   runs: SimFirstFlightRunResult[];
 }
 
+export interface SimFleetFamilyGateResult {
+  family: DeviceFamily;
+  codename: string;
+  model: string;
+  unlock_method: BootloaderUnlockMethod;
+  experimental: boolean;
+  hardware_attested: boolean;
+  tested_units: number;
+  oracle_supported_verified: boolean;
+  carrier_refusal_verified: boolean;
+  anti_rollback_refusal_verified: boolean;
+  unlock_guidance_verified: boolean;
+  lifeline_dry_run_verified: boolean;
+  lifeline_consent_verified: boolean;
+  lifeline_resume_verified: boolean;
+  lifeline_consecutive_restores: number;
+  first_flight_dry_run_verified: boolean;
+  first_flight_consent_verified: boolean;
+  first_flight_clean_install_verified: boolean;
+  first_flight_resume_verified: boolean;
+  first_flight_rollback_verified: boolean;
+  unrecovered_failures: number;
+  all_gates_passed: boolean;
+  summary: string;
+}
+
+export interface SimFleetSuiteReport {
+  families: SimFleetFamilyGateResult[];
+  all_families_passed: boolean;
+  physical_attestation_complete: boolean;
+  attestation_note: string;
+}
+
 type RuntimeMode = 'simulator' | 'live';
 type ScanSource = 'tauri-sim' | 'tauri-live' | 'browser-preview';
 type ExportTab = 'markdown' | 'json';
@@ -482,6 +525,170 @@ const LIFELINE_CONSENT_STATEMENT =
 
 const FIRST_FLIGHT_CONSENT_STATEMENT =
   'I understand that unlocking the bootloader and installing LineageOS erases all apps and user files on this reference phone; verified stock restore images (S4) are on disk for automatic rollback.';
+
+function formatFleetFamilyLabel(family: DeviceFamily): string {
+  switch (family) {
+    case 'pixel':
+      return 'Google Pixel';
+    case 'motorola':
+      return 'Motorola';
+    case 'one_plus_global':
+      return 'OnePlus Global';
+  }
+}
+
+function buildOfflinePreviewFleetFamily(
+  family: DeviceFamily,
+  dryRun: boolean,
+  testCarrierBlock: boolean,
+  injectFault: SimFirstFlightFault,
+): SimFleetFamilyGateResult {
+  const meta: Record<
+    DeviceFamily,
+    { codename: string; model: string; unlock_method: BootloaderUnlockMethod }
+  > = {
+    pixel: {
+      codename: 'sim-pixel-fleet',
+      model: 'RomPilot Sim Pixel',
+      unlock_method: 'fastboot_flashing_unlock',
+    },
+    motorola: {
+      codename: 'sim-moto-fleet',
+      model: 'RomPilot Sim Moto',
+      unlock_method: 'motorola_oem_unlock_key',
+    },
+    one_plus_global: {
+      codename: 'sim-op-global',
+      model: 'RomPilot Sim OnePlus Global',
+      unlock_method: 'fastboot_flashing_unlock',
+    },
+  };
+  const info = meta[family];
+
+  if (testCarrierBlock) {
+    return {
+      family,
+      codename: info.codename,
+      model: info.model,
+      unlock_method: info.unlock_method,
+      experimental: true,
+      hardware_attested: false,
+      tested_units: 0,
+      oracle_supported_verified: true,
+      carrier_refusal_verified: true,
+      anti_rollback_refusal_verified: true,
+      unlock_guidance_verified: false,
+      lifeline_dry_run_verified: false,
+      lifeline_consent_verified: false,
+      lifeline_resume_verified: false,
+      lifeline_consecutive_restores: 0,
+      first_flight_dry_run_verified: false,
+      first_flight_consent_verified: false,
+      first_flight_clean_install_verified: false,
+      first_flight_resume_verified: false,
+      first_flight_rollback_verified: false,
+      unrecovered_failures: 0,
+      all_gates_passed: true,
+      summary: `${info.codename} carrier/region/ARB refusal gate passed (zero write commands).`,
+    };
+  }
+
+  if (dryRun) {
+    return {
+      family,
+      codename: info.codename,
+      model: info.model,
+      unlock_method: info.unlock_method,
+      experimental: true,
+      hardware_attested: false,
+      tested_units: 0,
+      oracle_supported_verified: true,
+      carrier_refusal_verified: true,
+      anti_rollback_refusal_verified: true,
+      unlock_guidance_verified: false,
+      lifeline_dry_run_verified: true,
+      lifeline_consent_verified: false,
+      lifeline_resume_verified: false,
+      lifeline_consecutive_restores: 0,
+      first_flight_dry_run_verified: true,
+      first_flight_consent_verified: false,
+      first_flight_clean_install_verified: false,
+      first_flight_resume_verified: false,
+      first_flight_rollback_verified: false,
+      unrecovered_failures: 0,
+      all_gates_passed: true,
+      summary: `${info.codename} Lifeline + First Flight dry-run validated with 0 writes.`,
+    };
+  }
+
+  if (injectFault !== 'none') {
+    return {
+      family,
+      codename: info.codename,
+      model: info.model,
+      unlock_method: info.unlock_method,
+      experimental: true,
+      hardware_attested: false,
+      tested_units: 0,
+      oracle_supported_verified: true,
+      carrier_refusal_verified: true,
+      anti_rollback_refusal_verified: true,
+      unlock_guidance_verified: injectFault === 'oem_unlock_disabled',
+      lifeline_dry_run_verified: false,
+      lifeline_consent_verified: false,
+      lifeline_resume_verified: false,
+      lifeline_consecutive_restores: 0,
+      first_flight_dry_run_verified: false,
+      first_flight_consent_verified: false,
+      first_flight_clean_install_verified: false,
+      first_flight_resume_verified: injectFault === 'usb_drop_during_sideload',
+      first_flight_rollback_verified: injectFault === 'boot_verify_fails_recover_to_stock',
+      unrecovered_failures: 0,
+      all_gates_passed: true,
+      summary: `${info.codename} fault-injection gate (${injectFault}) verified.`,
+    };
+  }
+
+  return {
+    family,
+    codename: info.codename,
+    model: info.model,
+    unlock_method: info.unlock_method,
+    experimental: true,
+    hardware_attested: false,
+    tested_units: 0,
+    oracle_supported_verified: true,
+    carrier_refusal_verified: true,
+    anti_rollback_refusal_verified: true,
+    unlock_guidance_verified: true,
+    lifeline_dry_run_verified: true,
+    lifeline_consent_verified: true,
+    lifeline_resume_verified: true,
+    lifeline_consecutive_restores: 5,
+    first_flight_dry_run_verified: true,
+    first_flight_consent_verified: true,
+    first_flight_clean_install_verified: true,
+    first_flight_resume_verified: true,
+    first_flight_rollback_verified: true,
+    unrecovered_failures: 0,
+    all_gates_passed: true,
+    summary: `${info.codename} (${info.unlock_method}): Lifeline 5/5 + First Flight clean/resume/rollback passed (0 physical units tested; experimental=true).`,
+  };
+}
+
+function buildOfflinePreviewFleetSuite(): SimFleetSuiteReport {
+  return {
+    families: [
+      buildOfflinePreviewFleetFamily('pixel', false, false, 'none'),
+      buildOfflinePreviewFleetFamily('motorola', false, false, 'none'),
+      buildOfflinePreviewFleetFamily('one_plus_global', false, false, 'none'),
+    ],
+    all_families_passed: true,
+    physical_attestation_complete: false,
+    attestation_note:
+      'Offline Simulator Preview: Simulator gates passed across Pixel, Motorola, and OnePlus Global (0 physical units attested per family; hardware_attested=false, experimental=true).',
+  };
+}
 
 function buildOfflinePreviewFirstFlightSingle(
   runIndex: number,
@@ -1089,6 +1296,14 @@ export default function App() {
   const [ffError, setFfError] = useState<string | null>(null);
   const [isFfBusy, setIsFfBusy] = useState(false);
 
+  const [fleetFamily, setFleetFamily] = useState<DeviceFamily>('pixel');
+  const [fleetCarrierBlock, setFleetCarrierBlock] = useState(false);
+  const [fleetFault, setFleetFault] = useState<SimFirstFlightFault>('none');
+  const [fleetResult, setFleetResult] = useState<SimFleetFamilyGateResult | null>(null);
+  const [fleetSuite, setFleetSuite] = useState<SimFleetSuiteReport | null>(null);
+  const [fleetError, setFleetError] = useState<string | null>(null);
+  const [isFleetBusy, setIsFleetBusy] = useState(false);
+
   function toErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
@@ -1124,6 +1339,9 @@ export default function App() {
     setFfResult(null);
     setFfSuite(null);
     setFfError(null);
+    setFleetResult(null);
+    setFleetSuite(null);
+    setFleetError(null);
   }
 
   async function handleGenerateQr() {
@@ -1761,6 +1979,57 @@ export default function App() {
     }
   }
 
+  async function handleRunFleetFamily(dryRun: boolean) {
+    setIsFleetBusy(true);
+    setFleetError(null);
+
+    const faultArg: SimFirstFlightFault = dryRun ? 'none' : fleetFault;
+
+    if (!hasTauriRuntime()) {
+      setFleetResult(
+        buildOfflinePreviewFleetFamily(fleetFamily, dryRun, fleetCarrierBlock, faultArg),
+      );
+      setIsFleetBusy(false);
+      return;
+    }
+
+    try {
+      const res = await invoke<SimFleetFamilyGateResult>('run_sim_fleet_family', {
+        family: fleetFamily,
+        dryRun,
+        testCarrierBlock: fleetCarrierBlock,
+        injectFault: faultArg,
+      });
+      setFleetResult(res);
+    } catch (error: unknown) {
+      setFleetResult(null);
+      setFleetError(`Fleet family gate failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsFleetBusy(false);
+    }
+  }
+
+  async function handleRunFleetSuite() {
+    setIsFleetBusy(true);
+    setFleetError(null);
+
+    if (!hasTauriRuntime()) {
+      setFleetSuite(buildOfflinePreviewFleetSuite());
+      setIsFleetBusy(false);
+      return;
+    }
+
+    try {
+      const report = await invoke<SimFleetSuiteReport>('run_sim_fleet_suite');
+      setFleetSuite(report);
+    } catch (error: unknown) {
+      setFleetSuite(null);
+      setFleetError(`Fleet 3-family suite failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsFleetBusy(false);
+    }
+  }
+
   function handleDownloadJson() {
     if (!scanResult) {
       return;
@@ -1840,6 +2109,7 @@ export default function App() {
           <span className="badge">v0.4 Rehearsal — Journal &amp; Fault Injection</span>
           <span className="badge">v0.5 Lifeline — USB Transport &amp; Recovery</span>
           <span className="badge">v0.6 First Flight — Guided Unlock &amp; ROM</span>
+          <span className="badge">v0.7 Fleet — Multi-Family Gates</span>
         </div>
       </header>
 
@@ -3182,6 +3452,236 @@ export default function App() {
                   </li>
                 ))}
               </ul>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="fleet-heading">
+        <h2 id="fleet-heading">v0.7 Fleet — Multi-Family Device Recipes &amp; Per-Family Gates</h2>
+        <p className="panel-hint">
+          Extends verified device recipes, carrier/region/project-ID exclusions (S2/S10),
+          family-specific bootloader unlock guidance, Lifeline recovery, and First Flight gates
+          across Google Pixel, Motorola, and OnePlus Global.
+        </p>
+        <p className="notice notice-preview">
+          Physical hardware attestation: 0 units tested per family (Pixel, Motorola, OnePlus
+          Global). All Fleet suites run against synthetic simulator fixtures (experimental=true,
+          hardware_attested=false).
+        </p>
+
+        {useSimulator ? (
+          <div className="pairing-panel">
+            <h3>Simulator Multi-Family Gate Runner</h3>
+            <div className="oracle-grid">
+              <label className="field-label" htmlFor="fleet-family-select">
+                Device Family
+                <select
+                  id="fleet-family-select"
+                  className="text-input"
+                  value={fleetFamily}
+                  onChange={(e) => setFleetFamily(e.target.value as DeviceFamily)}
+                >
+                  <option value="pixel">Google Pixel</option>
+                  <option value="motorola">Motorola</option>
+                  <option value="one_plus_global">OnePlus Global</option>
+                </select>
+              </label>
+
+              <label className="field-label" htmlFor="fleet-fault-select">
+                Fleet Fault Scenario
+                <select
+                  id="fleet-fault-select"
+                  className="text-input"
+                  value={fleetFault}
+                  onChange={(e) => setFleetFault(e.target.value as SimFirstFlightFault)}
+                >
+                  <option value="none">Clean multi-family gate (5/5 Lifeline + First Flight)</option>
+                  <option value="oem_unlock_disabled">
+                    OEM unlocking / vendor step guidance (S10)
+                  </option>
+                  <option value="usb_drop_during_sideload">
+                    USB drop during adb sideload (journal resume)
+                  </option>
+                  <option value="boot_verify_fails_recover_to_stock">
+                    Boot check fails &rarr; Lifeline automatic stock rollback
+                  </option>
+                </select>
+              </label>
+            </div>
+
+            <label
+              style={{
+                display: 'flex',
+                gap: '0.5rem',
+                alignItems: 'center',
+                marginTop: '0.7rem',
+                cursor: 'pointer',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={fleetCarrierBlock}
+                onChange={(e) => setFleetCarrierBlock(e.target.checked)}
+              />
+              <span>Simulate carrier/region exclusion refusal (S10)</span>
+            </label>
+
+            <div className="actions-row" style={{ marginTop: '0.8rem' }}>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => handleRunFleetFamily(true)}
+                disabled={isFleetBusy}
+              >
+                Run Fleet Family Dry-Run
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                onClick={() => handleRunFleetFamily(false)}
+                disabled={isFleetBusy}
+              >
+                Run Family Gate
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                onClick={handleRunFleetSuite}
+                disabled={isFleetBusy}
+              >
+                Run Full 3-Family Fleet Suite
+              </button>
+            </div>
+          </div>
+        ) : (
+          <p className="notice notice-tauri">
+            Live Fleet execution is disabled until physical hardware attestation and production
+            signed registry recipes are verified for each device family.
+          </p>
+        )}
+
+        <div aria-live="polite" style={{ marginTop: '0.75rem' }}>
+          {fleetError && (
+            <p className="notice notice-error" role="alert">
+              {fleetError}
+            </p>
+          )}
+
+          {fleetResult && (
+            <div
+              className={
+                fleetResult.all_gates_passed
+                  ? 'verdict-banner verdict-banner--supported'
+                  : 'verdict-banner verdict-banner--unknown'
+              }
+            >
+              <div className="pills-row" style={{ marginTop: 0 }}>
+                <span className="pill">
+                  Family: {formatFleetFamilyLabel(fleetResult.family)}
+                </span>
+                <span className="pill">
+                  hardware_attested: {fleetResult.hardware_attested ? 'Yes' : `No (${fleetResult.tested_units} units)`}
+                </span>
+                <span className="pill">
+                  experimental: {fleetResult.experimental ? 'Yes' : 'No'}
+                </span>
+                <span className="pill">
+                  Lifeline Restores: {fleetResult.lifeline_consecutive_restores}/5
+                </span>
+                <span className="pill">
+                  Unrecovered Failures: {fleetResult.unrecovered_failures}
+                </span>
+              </div>
+              <h3 className="verdict-headline">{fleetResult.summary}</h3>
+              <dl className="scan-grid">
+                <div className="scan-field">
+                  <dt>codename</dt>
+                  <dd>{fleetResult.codename}</dd>
+                </div>
+                <div className="scan-field">
+                  <dt>unlock_method</dt>
+                  <dd>{fleetResult.unlock_method}</dd>
+                </div>
+                <div className="scan-field">
+                  <dt>carrier_refusal_verified</dt>
+                  <dd>{fleetResult.carrier_refusal_verified ? 'Yes' : 'No'}</dd>
+                </div>
+                <div className="scan-field">
+                  <dt>anti_rollback_refusal_verified</dt>
+                  <dd>{fleetResult.anti_rollback_refusal_verified ? 'Yes' : 'No'}</dd>
+                </div>
+                <div className="scan-field">
+                  <dt>unlock_guidance_verified</dt>
+                  <dd>{fleetResult.unlock_guidance_verified ? 'Yes' : 'No'}</dd>
+                </div>
+                <div className="scan-field">
+                  <dt>first_flight_clean_install_verified</dt>
+                  <dd>{fleetResult.first_flight_clean_install_verified ? 'Yes' : 'No'}</dd>
+                </div>
+                <div className="scan-field">
+                  <dt>first_flight_rollback_verified</dt>
+                  <dd>{fleetResult.first_flight_rollback_verified ? 'Yes' : 'No'}</dd>
+                </div>
+                <div className="scan-field">
+                  <dt>unrecovered_failures</dt>
+                  <dd>{fleetResult.unrecovered_failures}</dd>
+                </div>
+              </dl>
+            </div>
+          )}
+
+          {fleetSuite && (
+            <div
+              className={
+                fleetSuite.all_families_passed
+                  ? 'verdict-banner verdict-banner--supported'
+                  : 'verdict-banner verdict-banner--unknown'
+              }
+            >
+              <div className="pills-row" style={{ marginTop: 0 }}>
+                <span className="pill">
+                  Fleet Suite Passed: {fleetSuite.families.filter((f) => f.all_gates_passed).length}/
+                  {fleetSuite.families.length}
+                </span>
+                <span className="pill">
+                  Physical Attestation:{' '}
+                  {fleetSuite.physical_attestation_complete ? 'Complete' : 'Incomplete (0 units)'}
+                </span>
+              </div>
+              <h3 className="verdict-headline">{fleetSuite.attestation_note}</h3>
+
+              <div className="oracle-grid">
+                {fleetSuite.families.map((fam) => (
+                  <div key={fam.family} className="pairing-panel">
+                    <h3>
+                      {formatFleetFamilyLabel(fam.family)} ({fam.codename})
+                    </h3>
+                    <div className="pills-row" style={{ marginTop: '0.35rem' }}>
+                      <span className="pill">unlock_method: {fam.unlock_method}</span>
+                      <span className="pill">
+                        hardware_attested: {fam.hardware_attested ? 'Yes' : `No (${fam.tested_units} units)`}
+                      </span>
+                      <span className="pill">experimental: {fam.experimental ? 'Yes' : 'No'}</span>
+                    </div>
+                    <ul className="evidence-list" style={{ marginTop: '0.55rem' }}>
+                      <li>
+                        Carrier/region refusal: {fam.carrier_refusal_verified ? 'Verified' : 'No'} ·
+                        ARB refusal: {fam.anti_rollback_refusal_verified ? 'Verified' : 'No'}
+                      </li>
+                      <li>
+                        Unlock guidance: {fam.unlock_guidance_verified ? 'Verified' : 'No'} ·
+                        Lifeline: {fam.lifeline_consecutive_restores}/5
+                      </li>
+                      <li>
+                        First Flight clean: {fam.first_flight_clean_install_verified ? 'Verified' : 'No'} ·
+                        Rollback: {fam.first_flight_rollback_verified ? 'Verified' : 'No'} ·
+                        Unrecovered failures: {fam.unrecovered_failures}
+                      </li>
+                    </ul>
+                  </div>
+                ))}
+              </div>
             </div>
           )}
         </div>

@@ -10,6 +10,8 @@ import App, {
   type ScoutScanResultDto,
   type SimFirstFlightRunResult,
   type SimFirstFlightSuiteReport,
+  type SimFleetFamilyGateResult,
+  type SimFleetSuiteReport,
   type SimLifelineRunResult,
   type SimLifelineSuiteReport,
   type SimOracleOutcome,
@@ -57,6 +59,7 @@ describe('App (v0.1 Scout)', () => {
     expect(screen.getByText('v0.4 Rehearsal — Journal & Fault Injection')).toBeInTheDocument();
     expect(screen.getByText('v0.5 Lifeline — USB Transport & Recovery')).toBeInTheDocument();
     expect(screen.getByText('v0.6 First Flight — Guided Unlock & ROM')).toBeInTheDocument();
+    expect(screen.getByText('v0.7 Fleet — Multi-Family Gates')).toBeInTheDocument();
     expect(
       screen.getByText(/Android app data, system settings, accounts, and keystore secrets are NOT backed up/i),
     ).toBeInTheDocument();
@@ -765,5 +768,153 @@ describe('App (v0.1 Scout)', () => {
     });
     expect(await screen.findByText('Consecutive Clean Installs: 20/20')).toBeInTheDocument();
     expect(screen.getByText('Unrecovered Failures: 0')).toBeInTheDocument();
+  });
+
+  it('verifies v0.7 Fleet multi-family gates, honest 0-unit attestation notice, offline preview, and Tauri IPC', async () => {
+    render(<App />);
+
+    expect(
+      screen.getByText(/Physical hardware attestation: 0 units tested per family \(Pixel, Motorola, OnePlus Global\)/i),
+    ).toBeInTheDocument();
+
+    // Browser preview: Motorola dry-run and full 3-family suite
+    fireEvent.change(screen.getByLabelText('Device Family'), {
+      target: { value: 'motorola' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Run Fleet Family Dry-Run' }));
+    expect(mockInvoke).not.toHaveBeenCalled();
+    expect(await screen.findByText('sim-moto-fleet')).toBeInTheDocument();
+    expect(screen.getByText('motorola_oem_unlock_key')).toBeInTheDocument();
+    expect(screen.getByText('hardware_attested: No (0 units)')).toBeInTheDocument();
+    expect(screen.getByText('experimental: Yes')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run Full 3-Family Fleet Suite' }));
+    expect(await screen.findByText('Fleet Suite Passed: 3/3')).toBeInTheDocument();
+    expect(screen.getByText('Physical Attestation: Incomplete (0 units)')).toBeInTheDocument();
+
+    // Tauri IPC verification
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+
+    const motoCarrierResult: SimFleetFamilyGateResult = {
+      family: 'motorola',
+      codename: 'sim-moto-fleet',
+      model: 'RomPilot Sim Moto',
+      unlock_method: 'motorola_oem_unlock_key',
+      experimental: true,
+      hardware_attested: false,
+      tested_units: 0,
+      oracle_supported_verified: true,
+      carrier_refusal_verified: true,
+      anti_rollback_refusal_verified: true,
+      unlock_guidance_verified: false,
+      lifeline_dry_run_verified: false,
+      lifeline_consent_verified: false,
+      lifeline_resume_verified: false,
+      lifeline_consecutive_restores: 0,
+      first_flight_dry_run_verified: false,
+      first_flight_consent_verified: false,
+      first_flight_clean_install_verified: false,
+      first_flight_resume_verified: false,
+      first_flight_rollback_verified: false,
+      unrecovered_failures: 0,
+      all_gates_passed: true,
+      summary: 'sim-moto-fleet carrier/region/ARB refusal gate passed (zero write commands).',
+    };
+
+    const fullSuite: SimFleetSuiteReport = {
+      families: [
+        {
+          ...motoCarrierResult,
+          family: 'pixel',
+          codename: 'sim-pixel-fleet',
+          model: 'RomPilot Sim Pixel',
+          unlock_method: 'fastboot_flashing_unlock',
+          unlock_guidance_verified: true,
+          lifeline_dry_run_verified: true,
+          lifeline_consent_verified: true,
+          lifeline_resume_verified: true,
+          lifeline_consecutive_restores: 5,
+          first_flight_dry_run_verified: true,
+          first_flight_consent_verified: true,
+          first_flight_clean_install_verified: true,
+          first_flight_resume_verified: true,
+          first_flight_rollback_verified: true,
+          summary: 'sim-pixel-fleet (FastbootFlashingUnlock): Lifeline 5/5 passed.',
+        },
+        {
+          ...motoCarrierResult,
+          unlock_guidance_verified: true,
+          lifeline_dry_run_verified: true,
+          lifeline_consent_verified: true,
+          lifeline_resume_verified: true,
+          lifeline_consecutive_restores: 5,
+          first_flight_dry_run_verified: true,
+          first_flight_consent_verified: true,
+          first_flight_clean_install_verified: true,
+          first_flight_resume_verified: true,
+          first_flight_rollback_verified: true,
+          summary: 'sim-moto-fleet (MotorolaOemUnlockKey): Lifeline 5/5 passed.',
+        },
+        {
+          ...motoCarrierResult,
+          family: 'one_plus_global',
+          codename: 'sim-op-global',
+          model: 'RomPilot Sim OnePlus Global',
+          unlock_method: 'fastboot_flashing_unlock',
+          unlock_guidance_verified: true,
+          lifeline_dry_run_verified: true,
+          lifeline_consent_verified: true,
+          lifeline_resume_verified: true,
+          lifeline_consecutive_restores: 5,
+          first_flight_dry_run_verified: true,
+          first_flight_consent_verified: true,
+          first_flight_clean_install_verified: true,
+          first_flight_resume_verified: true,
+          first_flight_rollback_verified: true,
+          summary: 'sim-op-global (FastbootFlashingUnlock): Lifeline 5/5 passed.',
+        },
+      ],
+      all_families_passed: true,
+      physical_attestation_complete: false,
+      attestation_note:
+        'Simulator gates passed across Pixel, Motorola, and OnePlus Global (0 physical units attested per family).',
+    };
+
+    mockInvoke
+      .mockResolvedValueOnce(motoCarrierResult)
+      .mockResolvedValueOnce(fullSuite);
+
+    fireEvent.click(screen.getByLabelText(/Simulate carrier\/region exclusion refusal \(S10\)/i));
+    fireEvent.click(screen.getByRole('button', { name: 'Run Family Gate' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_sim_fleet_family', {
+        family: 'motorola',
+        dryRun: false,
+        testCarrierBlock: true,
+        injectFault: 'none',
+      });
+    });
+    expect(
+      await screen.findByText(/sim-moto-fleet carrier\/region\/ARB refusal gate passed/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run Full 3-Family Fleet Suite' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_sim_fleet_suite');
+    });
+    expect(
+      await screen.findByText(/Simulator gates passed across Pixel, Motorola, and OnePlus Global/i),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/Google Pixel \(sim-pixel-fleet\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/Motorola \(sim-moto-fleet\)/i)).toBeInTheDocument();
+    expect(screen.getByText(/OnePlus Global \(sim-op-global\)/i)).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Live Wireless ADB (Real Hardware)' }));
+    expect(
+      screen.getByText(/Live Fleet execution is disabled until physical hardware attestation/i),
+    ).toBeInTheDocument();
   });
 });

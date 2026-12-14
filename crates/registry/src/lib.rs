@@ -26,6 +26,64 @@ pub enum RecipeActionKind {
     VerifyBoot,
 }
 
+/// Hardware device family determining carrier/region checks and unlock flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceFamily {
+    #[default]
+    Pixel,
+    Motorola,
+    OnePlusGlobal,
+}
+
+/// Bootloader unlock protocol required by a [`DeviceRecipe`] family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BootloaderUnlockMethod {
+    #[default]
+    FastbootFlashingUnlock,
+    MotorolaOemUnlockKey,
+}
+
+/// Carrier, regional, and project-ID restrictions enforced before unlocking or flashing (S2, S10).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct VariantConstraints {
+    #[serde(default)]
+    pub blocked_carriers: Vec<String>,
+    #[serde(default)]
+    pub allowed_regions: Vec<String>,
+    #[serde(default)]
+    pub blocked_project_ids: Vec<String>,
+}
+
+fn default_experimental() -> bool {
+    true
+}
+
+/// Physical hardware attestation metadata for a device recipe (`roadmap.md` §3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HardwareAttestation {
+    #[serde(default = "default_experimental")]
+    pub experimental: bool,
+    #[serde(default)]
+    pub hardware_attested: bool,
+    #[serde(default)]
+    pub tested_units: u32,
+    #[serde(default)]
+    pub notes: String,
+}
+
+impl Default for HardwareAttestation {
+    fn default() -> Self {
+        Self {
+            experimental: true,
+            hardware_attested: false,
+            tested_units: 0,
+            notes: String::new(),
+        }
+    }
+}
+
 /// Vendor or carrier bootloader unlock policy recorded for a device recipe.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -90,6 +148,14 @@ pub struct DeviceRecipe {
     pub unlock_policy: UnlockPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stock_restore: Option<StockRestoreSpec>,
+    #[serde(default)]
+    pub family: DeviceFamily,
+    #[serde(default)]
+    pub unlock_method: BootloaderUnlockMethod,
+    #[serde(default)]
+    pub variant_constraints: VariantConstraints,
+    #[serde(default)]
+    pub hardware_attestation: HardwareAttestation,
 }
 
 /// Offline-signed registry bundle verified before parsing untrusted recipe JSON.
@@ -173,6 +239,33 @@ impl DeviceRecipe {
         }
         if let Some(stock) = &self.stock_restore {
             stock.validate()?;
+        }
+        if self
+            .variant_constraints
+            .blocked_carriers
+            .iter()
+            .any(|c| c.trim().is_empty())
+            || self
+                .variant_constraints
+                .allowed_regions
+                .iter()
+                .any(|r| r.trim().is_empty())
+            || self
+                .variant_constraints
+                .blocked_project_ids
+                .iter()
+                .any(|p| p.trim().is_empty())
+        {
+            return Err(RegistryError::InvalidRecipe(
+                "variant_constraints must not contain empty entries".to_string(),
+            ));
+        }
+        if self.hardware_attestation.hardware_attested
+            && self.hardware_attestation.tested_units == 0
+        {
+            return Err(RegistryError::InvalidRecipe(
+                "hardware_attested recipe must record tested_units >= 1".to_string(),
+            ));
         }
         Ok(())
     }
@@ -496,8 +589,10 @@ fn is_safe_image_filename(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        DeviceRecipe, EphemeralSigningKey, RecipeActionKind, Registry, RegistryError, RomEntry,
-        SignatureStatus, SignedRegistryBundle, StockPartitionImage, StockRestoreSpec, UnlockPolicy,
+        BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, EphemeralSigningKey,
+        HardwareAttestation, RecipeActionKind, Registry, RegistryError, RomEntry, SignatureStatus,
+        SignedRegistryBundle, StockPartitionImage, StockRestoreSpec, UnlockPolicy,
+        VariantConstraints,
     };
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -534,6 +629,10 @@ mod tests {
             ],
             unlock_policy: UnlockPolicy::Allowed,
             stock_restore: None,
+            family: DeviceFamily::Pixel,
+            unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+            variant_constraints: VariantConstraints::default(),
+            hardware_attestation: HardwareAttestation::default(),
         }
     }
 
@@ -693,6 +792,42 @@ mod tests {
         }
         assert!(matches!(
             bad_file.validate(),
+            Err(RegistryError::InvalidRecipe(_))
+        ));
+    }
+
+    #[test]
+    fn fleet_variant_constraints_and_hardware_attestation_validate_cleanly() {
+        let mut recipe = synthetic_recipe();
+        recipe.family = DeviceFamily::OnePlusGlobal;
+        recipe.unlock_method = BootloaderUnlockMethod::FastbootFlashingUnlock;
+        recipe.variant_constraints = VariantConstraints {
+            blocked_carriers: vec!["tmo".to_string()],
+            allowed_regions: vec!["GLOBAL".to_string()],
+            blocked_project_ids: vec!["SIM_OP_TMO".to_string()],
+        };
+        assert!(recipe.validate().is_ok());
+
+        let json = serde_json::to_string(&recipe).expect("recipe serializes");
+        assert!(json.contains("\"one_plus_global\""));
+        assert!(json.contains("\"fastboot_flashing_unlock\""));
+
+        let mut empty_carrier = recipe.clone();
+        empty_carrier.variant_constraints.blocked_carriers = vec!["   ".to_string()];
+        assert!(matches!(
+            empty_carrier.validate(),
+            Err(RegistryError::InvalidRecipe(_))
+        ));
+
+        let mut uncounted_attestation = recipe;
+        uncounted_attestation.hardware_attestation = HardwareAttestation {
+            experimental: false,
+            hardware_attested: true,
+            tested_units: 0,
+            notes: "invalid zero units".to_string(),
+        };
+        assert!(matches!(
+            uncounted_attestation.validate(),
             Err(RegistryError::InvalidRecipe(_))
         ));
     }

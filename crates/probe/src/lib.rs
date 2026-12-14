@@ -30,6 +30,11 @@ const EXTRA_READ_ONLY_PROPS: &[&str] = &[
     "sys.oem_unlock_allowed",
     "ro.build.fingerprint",
     "ro.boot.serialno",
+    "ro.carrier",
+    "ro.boot.carrier",
+    "ro.boot.project_name",
+    "ro.boot.cid",
+    "ro.boot.hwc",
 ];
 
 /// Physical or logical transport mode used during a device probe.
@@ -339,6 +344,15 @@ pub fn probe_fastboot_read_only(
 
     let max_download_size = query_fastboot_var(transport, target, "max-download-size", &mut vars)?;
     let sku = query_fastboot_var(transport, target, "hw-revision", &mut vars)?;
+    for &extra_var in &[
+        "cid",
+        "ro.carrier",
+        "carrier",
+        "project_name",
+        "unlock_ability",
+    ] {
+        let _ = query_fastboot_var(transport, target, extra_var, &mut vars)?;
+    }
     let _serial = query_fastboot_var(transport, target, "serialno", &mut vars)?;
 
     let raw_secrets = collect_raw_secrets(&vars);
@@ -362,6 +376,57 @@ pub fn probe_fastboot_read_only(
         vars,
         redacted,
     })
+}
+
+/// Queries Motorola `get_unlock_data` and parses `(bootloader) ` lines into trimmed hex chunks.
+pub fn extract_motorola_unlock_data(
+    transport: &dyn Transport,
+    target: Option<&str>,
+) -> Result<String, ProbeError> {
+    let spec = CommandSpec::fastboot_oem_get_unlock_data(target)?;
+    let output = transport.execute(&spec)?;
+    let combined = format!("{}\n{}", output.stdout, output.stderr);
+    if combined.contains('\u{FFFD}')
+        || combined
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\n' | '\r' | '\t'))
+    {
+        return Err(ProbeError::UnparsableOutput(
+            "Motorola unlock data output contains invalid UTF-8 or control characters".to_string(),
+        ));
+    }
+
+    let mut chunks = Vec::new();
+    for line in combined.lines() {
+        let trimmed = line.trim();
+        let Some(after) = trimmed.strip_prefix("(bootloader)") else {
+            continue;
+        };
+        let chunk = after.trim();
+        if chunk.is_empty()
+            || chunk.eq_ignore_ascii_case("unlock data:")
+            || chunk.eq_ignore_ascii_case("okay")
+            || chunk.starts_with("Finished.")
+        {
+            continue;
+        }
+        if !chunk.bytes().all(|b| b.is_ascii_hexdigit() || b == b'#')
+            || !chunk.bytes().any(|b| b.is_ascii_hexdigit())
+        {
+            return Err(ProbeError::UnparsableOutput(format!(
+                "invalid Motorola unlock data chunk: '{chunk}'"
+            )));
+        }
+        chunks.push(chunk);
+    }
+
+    if chunks.is_empty() {
+        return Err(ProbeError::UnparsableOutput(
+            "Motorola unlock data output contained no hex chunks".to_string(),
+        ));
+    }
+
+    Ok(chunks.concat())
 }
 
 fn query_fastboot_var(
@@ -736,5 +801,59 @@ mod tests {
             super::probe_fastboot_read_only(&missing_unlock, None),
             Err(ProbeError::MissingRequiredField("fastboot unlocked"))
         ));
+    }
+
+    struct MotoUnlockStub {
+        payload: String,
+    }
+
+    impl Transport for MotoUnlockStub {
+        fn execute(&self, spec: &CommandSpec) -> Result<CommandOutput, TransportError> {
+            assert_eq!(
+                spec.action_kind(),
+                transport::TransportAction::FastbootOemGetUnlockData
+            );
+            Ok(CommandOutput {
+                status_code: 0,
+                stdout: String::new(),
+                stderr: self.payload.clone(),
+            })
+        }
+    }
+
+    #[test]
+    fn extract_motorola_unlock_data_parses_hex_chunks_and_fails_closed() {
+        let valid = MotoUnlockStub {
+            payload: concat!(
+                "(bootloader) Unlock data:\n",
+                "(bootloader) 3A55000011112222#\n",
+                "(bootloader) 3333444455556666#\n",
+                "(bootloader) 777788889999AABB\n",
+                "OKAY\n",
+            )
+            .to_string(),
+        };
+        let parsed = super::extract_motorola_unlock_data(&valid, Some("MOTOUSB01"))
+            .expect("valid Motorola unlock data should parse");
+        assert_eq!(parsed, "3A55000011112222#3333444455556666#777788889999AABB");
+
+        for bad in [
+            "",
+            "(bootloader) Unlock data:\nOKAY\n",
+            "(bootloader) invalid-non-hex!\n",
+            "(bootloader) 3A55\u{FFFD}\n",
+            "(bootloader) 3A55\x07\n",
+        ] {
+            let stub = MotoUnlockStub {
+                payload: bad.to_string(),
+            };
+            assert!(
+                matches!(
+                    super::extract_motorola_unlock_data(&stub, None),
+                    Err(ProbeError::UnparsableOutput(_))
+                ),
+                "malformed Motorola unlock output must fail closed: {bad:?}"
+            );
+        }
     }
 }

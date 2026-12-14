@@ -268,7 +268,10 @@ fn is_valid_sha256(digest: &str) -> bool {
 mod tests {
     use super::{build_verified_plan, validate_plan_invariants, PlanAction, PlannerError};
     use probe::{DeviceProfile, TransportMode};
-    use registry::{DeviceRecipe, RecipeActionKind, Registry, RomEntry, UnlockPolicy};
+    use registry::{
+        BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, HardwareAttestation, RecipeActionKind,
+        Registry, RomEntry, UnlockPolicy, VariantConstraints,
+    };
     use std::collections::BTreeMap;
     use verdict::{assess, EvidenceItem, Verdict};
 
@@ -366,6 +369,10 @@ mod tests {
             ],
             unlock_policy: UnlockPolicy::Allowed,
             stock_restore: None,
+            family: DeviceFamily::Pixel,
+            unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+            variant_constraints: VariantConstraints::default(),
+            hardware_attestation: HardwareAttestation::default(),
         };
         let registry = Registry::from_verified_recipes(vec![recipe]);
         let profile = test_profile(Some(true));

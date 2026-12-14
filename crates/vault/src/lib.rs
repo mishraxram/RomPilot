@@ -518,7 +518,10 @@ mod tests {
         BackupSource, DownloadChunk, DownloadFetcher, DownloadSpec, RestoreTarget, Sha256,
         VaultError, BACKUP_LIMITATION_NOTICE, DEFAULT_ALLOWED_DOWNLOAD_HOSTS,
     };
-    use registry::{DeviceRecipe, RecipeActionKind, Registry, RomEntry, UnlockPolicy};
+    use registry::{
+        BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, HardwareAttestation, RecipeActionKind,
+        Registry, RomEntry, UnlockPolicy, VariantConstraints,
+    };
     use std::cell::RefCell;
     use std::collections::BTreeMap;
     use std::fs;
@@ -641,6 +644,10 @@ mod tests {
             actions: vec![RecipeActionKind::FlashPartition],
             unlock_policy: UnlockPolicy::Allowed,
             stock_restore: None,
+            family: DeviceFamily::Pixel,
+            unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+            variant_constraints: VariantConstraints::default(),
+            hardware_attestation: HardwareAttestation::default(),
         };
         let verified = Registry::from_verified_recipes(vec![recipe]);
         assert!(DownloadSpec::from_verified_rom(

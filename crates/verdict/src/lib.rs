@@ -1,7 +1,10 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use probe::DeviceProfile;
-use registry::{DeviceRecipe, Registry, RomEntry, SignatureStatus, UnlockPolicy};
+use registry::{
+    BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, Registry, RomEntry, SignatureStatus,
+    UnlockPolicy,
+};
 use serde::{Deserialize, Serialize};
 
 /// Single observable fact contributing to a compatibility [`Verdict`].
@@ -50,6 +53,10 @@ pub struct OracleAssessment {
     pub registry_verified: bool,
     pub registry_key_id: Option<String>,
     pub matched_recipe: Option<DeviceRecipe>,
+    pub device_family: DeviceFamily,
+    pub unlock_method: BootloaderUnlockMethod,
+    pub hardware_attested: bool,
+    pub experimental: bool,
 }
 
 impl Verdict {
@@ -173,6 +180,23 @@ pub fn assess(profile: &DeviceProfile, registry: &Registry) -> OracleAssessment 
         "Invariant S7/S10: RomPilot never automatically relocks bootloaders or bypasses carrier/OEM/FRP locks.".to_string(),
     ];
 
+    let (device_family, unlock_method, hardware_attested, experimental) =
+        if let Some(recipe) = &matched_recipe {
+            (
+                recipe.family,
+                recipe.unlock_method,
+                recipe.hardware_attestation.hardware_attested,
+                recipe.hardware_attestation.experimental,
+            )
+        } else {
+            (
+                DeviceFamily::default(),
+                BootloaderUnlockMethod::default(),
+                false,
+                true,
+            )
+        };
+
     OracleAssessment {
         verdict_kind: verdict.kind_label().to_string(),
         why_summary: verdict.reason().to_string(),
@@ -184,6 +208,10 @@ pub fn assess(profile: &DeviceProfile, registry: &Registry) -> OracleAssessment 
         registry_verified: registry.signature_status() == SignatureStatus::Verified,
         registry_key_id: registry.key_id().map(str::to_string),
         matched_recipe,
+        device_family,
+        unlock_method,
+        hardware_attested,
+        experimental,
     }
 }
 
@@ -247,6 +275,32 @@ pub fn evaluate(profile: &DeviceProfile, registry: &Registry) -> Verdict {
         value: recipe.codename.clone(),
     });
 
+    if recipe.family != DeviceFamily::Pixel {
+        let family_label = match recipe.family {
+            DeviceFamily::Pixel => "pixel",
+            DeviceFamily::Motorola => "motorola",
+            DeviceFamily::OnePlusGlobal => "one_plus_global",
+        };
+        let unlock_label = match recipe.unlock_method {
+            BootloaderUnlockMethod::FastbootFlashingUnlock => "fastboot_flashing_unlock",
+            BootloaderUnlockMethod::MotorolaOemUnlockKey => "motorola_oem_unlock_key",
+        };
+        evidence.push(EvidenceItem {
+            source: "registry".to_string(),
+            key: "device_family".to_string(),
+            value: family_label.to_string(),
+        });
+        evidence.push(EvidenceItem {
+            source: "registry".to_string(),
+            key: "unlock_method".to_string(),
+            value: unlock_label.to_string(),
+        });
+    }
+
+    if let Some(refusal) = check_variant_constraints(profile, recipe, &mut evidence) {
+        return refusal;
+    }
+
     if profile.bootloader_unlocked != Some(true) {
         if let UnlockPolicy::Blocked { reason } = &recipe.unlock_policy {
             evidence.push(EvidenceItem {
@@ -273,6 +327,23 @@ pub fn evaluate(profile: &DeviceProfile, registry: &Registry) -> Verdict {
             });
             return Verdict::UnlockBlocked {
                 reason: "Device reports ro.oem_unlock_supported=0 while bootloader is locked; bootloader unlocking is blocked by vendor or carrier policy.".to_string(),
+                evidence,
+            };
+        }
+
+        if profile
+            .properties
+            .get("fastboot.unlock_ability")
+            .map(|v| v.trim())
+            == Some("0")
+        {
+            evidence.push(EvidenceItem {
+                source: "fastboot".to_string(),
+                key: "unlock_ability".to_string(),
+                value: "0".to_string(),
+            });
+            return Verdict::UnlockBlocked {
+                reason: "Fastboot reports unlock_ability=0 while bootloader is locked; bootloader unlocking is blocked by vendor or carrier policy (S10).".to_string(),
                 evidence,
             };
         }
@@ -312,6 +383,107 @@ pub fn evaluate(profile: &DeviceProfile, registry: &Registry) -> Verdict {
     }
 
     Verdict::Supported { evidence }
+}
+
+fn check_variant_constraints(
+    profile: &DeviceProfile,
+    recipe: &DeviceRecipe,
+    evidence: &mut Vec<EvidenceItem>,
+) -> Option<Verdict> {
+    let constraints = &recipe.variant_constraints;
+
+    if !constraints.allowed_regions.is_empty() {
+        if let Some(hwc) = profile.properties.get("ro.boot.hwc") {
+            evidence.push(EvidenceItem {
+                source: "probe".to_string(),
+                key: "ro.boot.hwc".to_string(),
+                value: hwc.clone(),
+            });
+            let trimmed = hwc.trim();
+            if !constraints
+                .allowed_regions
+                .iter()
+                .any(|allowed| allowed.eq_ignore_ascii_case(trimmed))
+            {
+                return Some(Verdict::UnknownDevice {
+                    reason: format!(
+                        "Hardware region '{hwc}' is outside verified allowed_regions {:?}; failing closed (S2).",
+                        constraints.allowed_regions
+                    ),
+                    evidence: evidence.clone(),
+                });
+            }
+        }
+    }
+
+    for key in [
+        "ro.carrier",
+        "ro.boot.carrier",
+        "fastboot.carrier",
+        "fastboot.ro.carrier",
+        "fastboot.cid",
+        "ro.boot.cid",
+    ] {
+        if let Some(val) = profile.properties.get(key) {
+            let trimmed = val.trim();
+            if constraints
+                .blocked_carriers
+                .iter()
+                .any(|blocked| blocked.eq_ignore_ascii_case(trimmed))
+            {
+                let source = if key.starts_with("fastboot.") {
+                    "fastboot"
+                } else {
+                    "probe"
+                };
+                let ev_key = key.strip_prefix("fastboot.").unwrap_or(key);
+                evidence.push(EvidenceItem {
+                    source: source.to_string(),
+                    key: ev_key.to_string(),
+                    value: val.clone(),
+                });
+                return Some(Verdict::UnlockBlocked {
+                    reason: format!(
+                        "Carrier/CID '{val}' ({key}) is permanently blocked from bootloader unlocking on '{}' (S10).",
+                        recipe.codename
+                    ),
+                    evidence: evidence.clone(),
+                });
+            }
+        }
+    }
+
+    for key in ["ro.boot.project_name", "fastboot.project_name"] {
+        if let Some(val) = profile.properties.get(key) {
+            let trimmed = val.trim();
+            if constraints
+                .blocked_project_ids
+                .iter()
+                .any(|blocked| blocked.eq_ignore_ascii_case(trimmed))
+            {
+                let source = if key.starts_with("fastboot.") {
+                    "fastboot"
+                } else {
+                    "probe"
+                };
+                let ev_key = key.strip_prefix("fastboot.").unwrap_or(key);
+                evidence.push(EvidenceItem {
+                    source: source.to_string(),
+                    key: ev_key.to_string(),
+                    value: val.clone(),
+                });
+                return Some(Verdict::UnlockBlocked {
+                    reason: format!(
+                        "Project ID '{val}' ({key}) is a locked/unsupported regional variant on '{}' (S10).",
+                        recipe.codename
+                    ),
+                    evidence: evidence.clone(),
+                });
+            }
+        }
+    }
+
+    None
 }
 
 fn fastboot_identity_mismatch(profile: &DeviceProfile) -> Option<String> {
@@ -483,7 +655,10 @@ fn check_lock_and_battery(profile: &DeviceProfile, prerequisites: &mut Vec<Strin
 mod tests {
     use super::Verdict;
     use probe::{DeviceProfile, TransportMode};
-    use registry::{DeviceRecipe, RecipeActionKind, Registry, RomEntry, UnlockPolicy};
+    use registry::{
+        BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, HardwareAttestation, RecipeActionKind,
+        Registry, RomEntry, UnlockPolicy, VariantConstraints,
+    };
     use std::collections::BTreeMap;
 
     fn sim_profile() -> DeviceProfile {
@@ -533,6 +708,10 @@ mod tests {
             ],
             unlock_policy,
             stock_restore: None,
+            family: DeviceFamily::Pixel,
+            unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+            variant_constraints: VariantConstraints::default(),
+            hardware_attestation: HardwareAttestation::default(),
         }
     }
 
@@ -617,7 +796,64 @@ mod tests {
         assert_eq!(assessment.verdict_kind, "Supported");
         assert!(assessment.registry_verified);
         assert!(assessment.matched_recipe.is_some());
+        assert_eq!(assessment.device_family, DeviceFamily::Pixel);
+        assert_eq!(
+            assessment.unlock_method,
+            BootloaderUnlockMethod::FastbootFlashingUnlock
+        );
+        assert!(!assessment.hardware_attested);
+        assert!(assessment.experimental);
         assert!(!assessment.headline.is_empty());
         assert!(!assessment.safety_notes.is_empty());
+    }
+
+    #[test]
+    fn fleet_variant_constraints_and_unlock_ability_fail_closed() {
+        let mut moto = sim_recipe(Some(1), true, UnlockPolicy::Allowed);
+        moto.family = DeviceFamily::Motorola;
+        moto.unlock_method = BootloaderUnlockMethod::MotorolaOemUnlockKey;
+        moto.variant_constraints = VariantConstraints {
+            blocked_carriers: vec!["vzw".to_string(), "att".to_string()],
+            allowed_regions: vec!["NA".to_string(), "EU".to_string()],
+            blocked_project_ids: vec!["SIM_MOTO_TMO".to_string()],
+        };
+        let registry = Registry::from_verified_recipes(vec![moto]);
+
+        let mut vzw_profile = sim_profile();
+        vzw_profile
+            .properties
+            .insert("ro.carrier".to_string(), "VZW".to_string());
+        let vzw_verdict = super::evaluate(&vzw_profile, &registry);
+        assert_eq!(vzw_verdict.kind_label(), "UnlockBlocked");
+
+        let mut bad_region = sim_profile();
+        bad_region
+            .properties
+            .insert("ro.boot.hwc".to_string(), "CN".to_string());
+        let region_verdict = super::evaluate(&bad_region, &registry);
+        assert_eq!(region_verdict.kind_label(), "UnknownDevice");
+
+        let mut locked_ability = sim_profile();
+        locked_ability.bootloader_unlocked = Some(false);
+        locked_ability
+            .properties
+            .insert("fastboot.unlock_ability".to_string(), "0".to_string());
+        let ability_verdict = super::evaluate(&locked_ability, &registry);
+        assert_eq!(ability_verdict.kind_label(), "UnlockBlocked");
+
+        let mut ok_profile = sim_profile();
+        ok_profile
+            .properties
+            .insert("ro.carrier".to_string(), "retus".to_string());
+        ok_profile
+            .properties
+            .insert("ro.boot.hwc".to_string(), "NA".to_string());
+        let ok_assess = super::assess(&ok_profile, &registry);
+        assert_eq!(ok_assess.verdict_kind, "Supported");
+        assert_eq!(ok_assess.device_family, DeviceFamily::Motorola);
+        assert_eq!(
+            ok_assess.unlock_method,
+            BootloaderUnlockMethod::MotorolaOemUnlockKey
+        );
     }
 }

@@ -25,7 +25,7 @@
 </div>
 
 > [!IMPORTANT]
-> **RomPilot is in pre-alpha (`v0.1`–`v0.6` software/simulator ready on `pvt`). There is no installable release yet.** Read-only wireless ADB pairing, discovery, redacted Scout reporting, offline Ed25519 signed-registry verification, fail-closed verdicts, SHA-256 artifact/backup verification, simulator fault-injection rehearsal, USB Lifeline stock-recovery software, and First Flight guided unlock/ROM install software + simulator suites exist; physical multi-phone hardware validation, production signed recipes, and physical reference hardware attestations (`5/5` stock restores, `20/20` installs) remain ahead.
+> **RomPilot is in pre-alpha (`v0.1`–`v0.7` software/simulator ready on `pvt`). There is no installable release yet.** Read-only wireless ADB pairing, discovery, redacted Scout reporting, offline Ed25519 signed-registry verification, fail-closed verdicts, SHA-256 artifact/backup verification, simulator fault-injection rehearsal, USB Lifeline stock-recovery software, First Flight guided unlock/install software, and **v0.7 Fleet** multi-family (`Pixel`, `Motorola`, `OnePlusGlobal`) capability/variant software + simulator suites exist; physical multi-phone hardware validation, production signed recipes, and physical family attestations (`0` physical units attested per family) remain ahead.
 
 ## What is RomPilot?
 
@@ -116,7 +116,7 @@ The full set (S1 to S12) is in [`roadmap.md`](roadmap.md#2-safety-invariants-nev
 
 ## Roadmap
 
-**Current focus:** `v0.6 First Flight` (guided unlock, LineageOS sideload/boot-partition installer, automatic Lifeline rollback, 20/20 simulator suite, and [`docs/guides/v0.6-first-flight.md`](docs/guides/v0.6-first-flight.md) ready on `pvt`; physical reference hardware gates pending). **First useful release:** `v0.1` and `v0.2`, a scanner and verdict tool that cannot brick anything.
+**Current focus:** `v0.7 Fleet` (multi-family `Pixel`, `Motorola`, and `OnePlusGlobal` capabilities, carrier/region variant exclusions, Motorola `oem get_unlock_data` / `oem unlock` flow, per-family Lifeline & First Flight simulator gates, desktop UI, and [`docs/guides/v0.7-fleet.md`](docs/guides/v0.7-fleet.md) ready on `pvt`; physical hardware attestations pending). **First useful release:** `v0.1` and `v0.2`, a scanner and verdict tool that cannot brick anything.
 
 | Version | Name | Delivers | State |
 |---|---|---|---|
@@ -127,13 +127,13 @@ The full set (S1 to S12) is in [`roadmap.md`](roadmap.md#2-safety-invariants-nev
 | v0.4 | Rehearsal | Flash planner tested with fault injection | Simulator matrix (20/20), persistent journal, and UI ready (`dev`) |
 | v0.5 | Lifeline | Restore to stock on one reference phone | Software, 5/5 simulator suite, USB probe, & recovery guide ready (`dev`); 0/5 physical restores pending |
 | v0.6 | First Flight | First real custom ROM install | Software, 20/20 simulator suite, auto-rollback, & guide ready (`pvt`); 0/20 physical installs pending |
+| v0.7 | Fleet | Multi-family recipes (Motorola, global OnePlus) | Software, 3-family simulator gates, & guide ready (`pvt`); per-family physical attestations pending |
 
 <details>
-<summary><b>Beyond First Flight</b></summary>
+<summary><b>Beyond Fleet</b></summary>
 
 | Version | Name | Delivers |
 |---|---|---|
-| v0.7 | Fleet | More device families |
 | v0.8 | Armor | Threat model, signed installers, external review |
 | v0.9 | Public beta | Hindi and English UI, incident playbook |
 | v1.0 | General availability | Stable registry format and signed updates |
@@ -149,6 +149,7 @@ apps/desktop/        Tauri shell + React UI
 crates/transport/    typed adb and fastboot calls, the only place processes start
 crates/probe/        builds the device profile
 crates/registry/     signed device and ROM recipes
+crates/vault/        verified artifact downloads, SHA-256 checks, and local backups
 crates/verdict/      (profile, registry) -> verdict
 crates/planner/      verdict + your choice -> flash plan
 crates/executor/     journaled state machine
@@ -156,7 +157,7 @@ crates/sim/          fake phone with fault injection
 registry/            recipe data and schema
 ```
 
-This is the current `v0.0` workspace layout (`v0.1`–`v0.6` add real device behaviour crate by crate).
+This is the current workspace layout (`v0.1`–`v0.7` add real device behaviour crate by crate).
 
 ## Getting involved
 

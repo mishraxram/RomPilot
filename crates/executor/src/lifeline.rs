@@ -750,8 +750,8 @@ mod tests {
     use super::{execute_lifeline_restore, LifelineOutcome, LifelineRestoreConfig};
     use crate::{ExecutionJournal, ExecutorError, StepPhase};
     use registry::{
-        DeviceRecipe, RecipeActionKind, Registry, StockPartitionImage, StockRestoreSpec,
-        UnlockPolicy,
+        BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, HardwareAttestation, RecipeActionKind,
+        Registry, StockPartitionImage, StockRestoreSpec, UnlockPolicy, VariantConstraints,
     };
     use std::cell::RefCell;
     use std::fs;
@@ -916,6 +916,10 @@ mod tests {
                     },
                 ],
             }),
+            family: DeviceFamily::Pixel,
+            unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+            variant_constraints: VariantConstraints::default(),
+            hardware_attestation: HardwareAttestation::default(),
         };
 
         Registry::from_verified_recipes(vec![recipe])
