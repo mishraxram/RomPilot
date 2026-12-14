@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from urllib.parse import quote
 
 START_MARKER = "<!-- rompilot-release-notes:start -->"
 END_MARKER = "<!-- rompilot-release-notes:end -->"
@@ -467,14 +468,68 @@ def format_fallback_changelog(
     return "\n".join(lines).strip()
 
 
-def format_checksums_section(checksums_text: str | None) -> str:
-    """Format SHA256SUMS entries as a Markdown table, or note absence honestly."""
-    heading = "### Checksums (`SHA256SUMS`)"
+def classify_artifact(filename: str) -> tuple[int, str, str]:
+    """Return (sort_rank, platform, human_type) for a release artifact filename."""
+    lower = filename.lower()
+    if lower.endswith("-setup.exe") or (lower.endswith(".exe") and "setup" in lower):
+        return (0, "Windows", "NSIS Installer (`.exe`)")
+    if lower.endswith(".exe"):
+        return (0, "Windows", "Windows Binary (`.exe`)")
+    if lower.endswith(".msi"):
+        return (1, "Windows", "MSI Installer (`.msi`)")
+    if lower.endswith(".dmg"):
+        if "universal" in lower:
+            return (2, "macOS", "Universal Disk Image (`.dmg`)")
+        if "aarch64" in lower or "arm64" in lower:
+            return (2, "macOS", "Apple Silicon Disk Image (`.dmg`)")
+        if "x64" in lower or "x86_64" in lower:
+            return (2, "macOS", "Intel Disk Image (`.dmg`)")
+        return (2, "macOS", "Disk Image (`.dmg`)")
+    if lower.endswith(".appimage"):
+        return (3, "Linux", "AppImage (`x86_64`)")
+    if lower.endswith(".deb"):
+        return (4, "Linux", "Debian Package (`.deb`)")
+    if lower.endswith(".rpm"):
+        return (5, "Linux", "RPM Package (`.rpm`)")
+    if lower == "sha256sums.sig":
+        return (6, "Security", "Detached Signature (`.sig`)")
+    if lower.endswith(".pem"):
+        return (7, "Security", "Release Public Key (`.pem`)")
+    return (8, "Other", "Release Asset")
+
+
+def escape_markdown_table_cell(value: str) -> str:
+    """Escape characters that could break Markdown table links or cells."""
+    return value.replace("|", "\\|").replace("[", "\\[").replace("]", "\\]")
+
+
+def format_artifact_link(filename: str, gh_repo: str, target_tag: str) -> str:
+    """Return direct release download link when repo + tag are resolved, else code label."""
+    safe_label = escape_markdown_table_cell(filename)
+    if gh_repo and target_tag and target_tag != "HEAD":
+        tag_enc = quote(target_tag, safe="")
+        file_enc = quote(filename, safe="")
+        url = f"https://github.com/{gh_repo}/releases/download/{tag_enc}/{file_enc}"
+        return f"[`{safe_label}`]({url})"
+    return f"`{safe_label}`"
+
+
+def format_checksums_section(
+    checksums_text: str | None,
+    gh_repo: str = "",
+    target_tag: str = "",
+    has_sig: bool = False,
+    macos_signed: str = "",
+    windows_signed: str = "",
+) -> str:
+    """Format installer downloads + SHA256SUMS verification table cleanly."""
+    heading = "### Downloads & Integrity (`SHA256SUMS`)"
     if not checksums_text or not checksums_text.strip():
         return f"{heading}\n\n_No `SHA256SUMS` asset was available for this release target._"
 
-    rows: list[tuple[str, str]] = []
+    rows: list[tuple[int, str, str, str, str]] = []
     unparsed: list[str] = []
+    seen_names: set[str] = set()
     for raw_line in checksums_text.splitlines():
         line = raw_line.strip()
         if not line:
@@ -483,21 +538,77 @@ def format_checksums_section(checksums_text: str | None) -> str:
         if match:
             filename = match.group("filename").strip()
             digest = match.group("digest").lower()
-            rows.append((filename, digest))
+            rank, platform, kind = classify_artifact(filename)
+            if filename == "SHA256SUMS.sig":
+                has_sig = True
+            rows.append((rank, filename, platform, kind, digest))
+            seen_names.add(filename)
         else:
             unparsed.append(line)
 
     if rows:
+        rows.sort(key=lambda item: (item[0], item[1].lower()))
         table_lines = [
             heading,
             "",
-            "| Artifact | SHA-256 |",
-            "| --- | --- |",
+            "| Platform | Package Type | Artifact | SHA-256 |",
+            "| --- | --- | --- | --- |",
         ]
-        for filename, digest in rows:
-            safe_name = filename.replace("|", "\\|")
-            table_lines.append(f"| `{safe_name}` | `{digest}` |")
-        table_lines.extend(["", "Verify artifacts with `sha256sum -c SHA256SUMS`."])
+        for _rank, filename, platform, kind, digest in rows:
+            artifact_cell = format_artifact_link(filename, gh_repo, target_tag)
+            table_lines.append(
+                f"| **{platform}** | {kind} | {artifact_cell} | `{digest}` |"
+            )
+
+        owner = gh_repo.split("/", 1)[0] if "/" in gh_repo else "virtual-atharvv"
+        sample_asset = next(
+            (r[1] for r in rows if r[2] in {"Linux", "Windows", "macOS"}),
+            "RomPilot-*",
+        )
+        signing_bits: list[str] = []
+        if macos_signed == "true":
+            signing_bits.append("macOS: Developer ID signed & notarised")
+        elif macos_signed == "false":
+            signing_bits.append("macOS: unsigned build")
+        if windows_signed == "true":
+            signing_bits.append("Windows: Authenticode SHA-256 signed")
+        elif windows_signed == "false":
+            signing_bits.append("Windows: unsigned build")
+        if has_sig:
+            signing_bits.append("Checksums: `SHA256SUMS.sig` attached")
+        if signing_bits:
+            table_lines.extend(["", f"**Signing status:** {' · '.join(signing_bits)}."])
+
+        verify_cmds = [
+            "# 1. Verify file digests match SHA256SUMS",
+            "sha256sum -c SHA256SUMS --ignore-missing",
+            "",
+            "# 2. Verify GitHub Actions SLSA build provenance",
+            f"gh attestation verify {sample_asset} --owner {owner}",
+        ]
+        if has_sig or "ROMPILOT-RELEASE-PUBKEY.pem" in seen_names:
+            verify_cmds.extend(
+                [
+                    "",
+                    "# 3. Verify detached Ed25519 signature over SHA256SUMS",
+                    "openssl pkeyutl -verify -pubin -inkey ROMPILOT-RELEASE-PUBKEY.pem \\",
+                    "  -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig",
+                ]
+            )
+
+        table_lines.extend(
+            [
+                "",
+                "<details>",
+                "<summary><b>Verify downloads (SHA-256, Build Provenance &amp; Signatures)</b></summary>",
+                "",
+                "```bash",
+                *verify_cmds,
+                "```",
+                "",
+                "</details>",
+            ]
+        )
         if unparsed:
             table_lines.extend(["", "```text", *unparsed, "```"])
         return "\n".join(table_lines)
@@ -566,6 +677,56 @@ def read_repo_context(repo_root: Path) -> dict[str, object]:
     }
 
 
+def format_release_header(
+    ctx: dict[str, object],
+    target_tag: str,
+    git_target_ref: str,
+    target_sha: str | None,
+    previous_tag: str | None,
+    release_name: str,
+    is_prerelease: bool,
+) -> str:
+    """Render a clean release summary header at the top of release notes."""
+    app_name = str(ctx["app_name"])
+    app_version = str(ctx["app_version"])
+    short_sha = target_sha[:7] if target_sha else "unknown"
+    range_label = (
+        f"`{previous_tag}..{target_tag}`"
+        if previous_tag and previous_tag != target_tag
+        else f"`{target_tag}`"
+    )
+
+    if target_tag == "nightly":
+        title_line = f"## {app_name} Nightly (`{short_sha}`)"
+        callout = (
+            "> [!WARNING]\n"
+            "> **Automated Nightly Pre-release (`nightly`):** Unstable build from `main` for simulator & QA testing only. "
+            "Not attested on physical hardware; verify SHA-256 checksums before running."
+        )
+    elif is_prerelease:
+        display_title = release_name if release_name else f"{app_name} {target_tag}"
+        title_line = f"## {display_title}"
+        callout = (
+            "> [!NOTE]\n"
+            f"> **Pre-release (`{target_tag}`):** Pre-alpha tagged build from `main` (`{short_sha}`). "
+            "Physical hardware testing & external security review remain pending."
+        )
+    else:
+        display_title = release_name if release_name else f"{app_name} {target_tag}"
+        title_line = f"## {display_title}"
+        callout = (
+            "> [!NOTE]\n"
+            f"> **Release `{target_tag}`:** Built from `main` (`{short_sha}`). "
+            "Verify installer digests & build provenance before flashing any device."
+        )
+
+    meta_line = (
+        f"**Tag:** `{target_tag}` · **Range:** {range_label} · "
+        f"**Commit:** `{git_target_ref}` (`{short_sha}`) · **Desktop Manifest:** `v{app_version}`"
+    )
+    return "\n\n".join([title_line, callout, meta_line])
+
+
 def format_safety_attestation_section(
     ctx: dict[str, object],
     target_tag: str,
@@ -576,50 +737,51 @@ def format_safety_attestation_section(
     is_prerelease: bool,
 ) -> str:
     """Format an honest Pre-Alpha / Safety attestation notice from real repo metadata."""
-    app_name = str(ctx["app_name"])
-    app_version = str(ctx["app_version"])
     recipe_count = int(ctx["recipe_count"])
     attested_recipes = int(ctx["attested_recipes"])
     tested_units = int(ctx["tested_units"])
     schema_families = list(ctx["schema_families"])  # type: ignore[arg-type]
-
-    short_sha = target_sha[:7] if target_sha else "unknown"
     families_text = ", ".join(f"`{fam}`" for fam in schema_families) if schema_families else "none declared"
+    _ = (target_tag, git_target_ref, target_sha, previous_tag, release_name, is_prerelease)
 
-    lines = ["### Pre-Alpha & Safety Attestation Notice", ""]
-    if target_tag == "nightly" or is_prerelease:
-        lines.append(
-            "> **Pre-release warning:** Unstable build (`nightly` / pre-release). For testing only; verify all digests and do not use on a daily-driver device."
-        )
-        lines.append("")
-
-    range_label = (
-        f"`{previous_tag}..{target_tag}`"
-        if previous_tag and previous_tag != target_tag
-        else f"`{target_tag}`"
-    )
-    title_note = f" (`{release_name}`)" if release_name and release_name != target_tag else ""
-
-    lines.extend(
-        [
-            f"- **Status:** Pre-Alpha ({app_name} desktop manifest `apps/desktop/src-tauri/tauri.conf.json` version `{app_version}`)",
-            f"- **Target & range:** {range_label}{title_note} resolved at `{git_target_ref}` (`{short_sha}`)",
-            f"- **Registry (`registry/`):** `{recipe_count}` curated device recipe file(s) present (`{attested_recipes}` hardware-attested, `{tested_units}` tested unit(s) recorded; schema families: {families_text}).",
-            "- **Fail-closed safety (S1–S12):** Unsigned or missing device recipes fail closed (`UnknownDevice`). Simulator and golden tests do **not** replace physical hardware validation. Never flash without SHA-256 verification (S3), a verified stock restore image on disk (S4), and explicit consent (S12); never relock the bootloader automatically (S7).",
-        ]
-    )
+    lines = [
+        "### Safety & Hardware Attestation Status",
+        "",
+        f"- **Curated Registry (`registry/`):** `{recipe_count}` curated device recipe file(s) (`{attested_recipes}` hardware-attested, `{tested_units}` tested unit(s); schema families: {families_text}).",
+        "- **Fail-Closed Execution (S1–S12):** Unsigned or unmatched recipes refuse (`UnknownDevice`). Never flash without SHA-256 verification (S3), a verified stock image on disk (S4), and explicit consent (S12); never auto-relock the bootloader (S7).",
+    ]
     return "\n".join(lines)
 
 
+GENERATED_NOTES_COMMENT_RE = re.compile(
+    r"(?:^|\n)<!--\s*Release notes generated using configuration in \.github/release\.yml[^\n]*-->\s*",
+    re.MULTILINE,
+)
+
+
+def strip_autogenerated_notes_tail(text: str) -> str:
+    """Remove redundant GitHub auto-generated release notes comments/blocks."""
+    cleaned = GENERATED_NOTES_COMMENT_RE.sub("\n", text).strip()
+    auto_match = re.search(
+        r"(?:^|\n)(## What's Changed\b[\s\S]*)$", cleaned
+    )
+    if auto_match and (
+        "**Full Changelog**:" in auto_match.group(1)
+        or "### ⚠️ Safety-critical changes" in auto_match.group(1)
+    ):
+        cleaned = cleaned[: auto_match.start(1)].rstrip()
+    return cleaned.strip()
+
+
 def merge_release_body(existing_body: str, generated_block: str) -> str:
-    """Idempotently replace marked notes while preserving manual release preface."""
+    """Idempotently replace marked notes while preventing duplicate changelogs."""
     body = existing_body.replace("\r\n", "\n")
     start_idx = body.find(START_MARKER)
     end_idx = body.find(END_MARKER)
 
     if start_idx != -1 and end_idx != -1 and start_idx < end_idx:
-        prefix = body[:start_idx].rstrip()
-        suffix = body[end_idx + len(END_MARKER) :].strip()
+        prefix = strip_autogenerated_notes_tail(body[:start_idx])
+        suffix = strip_autogenerated_notes_tail(body[end_idx + len(END_MARKER) :])
         parts = []
         if prefix:
             parts.append(prefix)
@@ -628,17 +790,9 @@ def merge_release_body(existing_body: str, generated_block: str) -> str:
             parts.append(suffix)
         return "\n\n".join(parts) + "\n"
 
-    stripped = body.strip()
+    stripped = strip_autogenerated_notes_tail(body)
     if not stripped:
         return generated_block + "\n"
-
-    auto_match = re.search(r"(?:^|\n)(## What's Changed\b[\s\S]*)$", stripped)
-    if auto_match and "**Full Changelog**:" in auto_match.group(1):
-        prefix = stripped[: auto_match.start(1)].rstrip()
-        if prefix:
-            return f"{prefix}\n\n{generated_block}\n"
-        return generated_block + "\n"
-
     return f"{stripped}\n\n{generated_block}\n"
 
 
@@ -750,6 +904,7 @@ def main(argv: list[str] | None = None) -> int:
             previous_tag=previous_tag,
         )
 
+    changelog_body = GENERATED_NOTES_COMMENT_RE.sub("", changelog_body).strip()
     checksums_text = (
         download_release_checksums(repo_root, gh_repo, target_tag, release_info)
         if can_use_gh
@@ -760,8 +915,28 @@ def main(argv: list[str] | None = None) -> int:
         if local_sums.is_file():
             checksums_text = local_sums.read_text(encoding="utf-8", errors="replace")
 
-    checksums_section = format_checksums_section(checksums_text)
+    macos_signed = os.environ.get("MACOS_SIGNED", "").strip().lower()
+    windows_signed = os.environ.get("WINDOWS_SIGNED", "").strip().lower()
+    has_sig = os.environ.get("HAS_CHECKSUM_SIG", "").strip().lower() == "true"
+
     repo_ctx = read_repo_context(repo_root)
+    header_section = format_release_header(
+        ctx=repo_ctx,
+        target_tag=target_tag,
+        git_target_ref=git_target_ref,
+        target_sha=target_sha,
+        previous_tag=previous_tag,
+        release_name=release_name,
+        is_prerelease=is_prerelease,
+    )
+    checksums_section = format_checksums_section(
+        checksums_text,
+        gh_repo=gh_repo,
+        target_tag=target_tag,
+        has_sig=has_sig,
+        macos_signed=macos_signed,
+        windows_signed=windows_signed,
+    )
     safety_section = format_safety_attestation_section(
         ctx=repo_ctx,
         target_tag=target_tag,
@@ -773,7 +948,12 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     inner_markdown = "\n\n".join(
-        [changelog_body.strip(), checksums_section.strip(), safety_section.strip()]
+        [
+            header_section.strip(),
+            checksums_section.strip(),
+            safety_section.strip(),
+            changelog_body.strip(),
+        ]
     )
     marked_block = f"{START_MARKER}\n{inner_markdown}\n{END_MARKER}"
 
@@ -785,10 +965,18 @@ def main(argv: list[str] | None = None) -> int:
     output_path.parent.mkdir(parents=True, exist_ok=True)
     output_path.write_text(marked_block + "\n", encoding="utf-8")
 
+    existing_body = str((release_info or {}).get("body") or "")
+    has_clean_markers = False
+    if START_MARKER in existing_body and END_MARKER in existing_body:
+        end_pos = existing_body.find(END_MARKER) + len(END_MARKER)
+        trailing = existing_body[end_pos:].strip()
+        if not trailing or strip_autogenerated_notes_tail(trailing) == trailing:
+            has_clean_markers = True
+
     should_apply = (
         not args.dry_run
         and not args.no_apply
-        and (event_name == "release" or input_apply)
+        and (input_apply or (event_name == "release" and not has_clean_markers))
     )
     applied = False
     if should_apply:
@@ -798,7 +986,6 @@ def main(argv: list[str] | None = None) -> int:
                 file=sys.stderr,
             )
             return 1
-        existing_body = str((release_info or {}).get("body") or "")
         merged_body = merge_release_body(existing_body, marked_block)
         with tempfile.NamedTemporaryFile(
             mode="w",

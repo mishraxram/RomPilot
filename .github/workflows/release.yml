@@ -27,8 +27,14 @@ jobs:
           TAG_NAME: ${{ github.ref_name }}
           TARGET_SHA: ${{ github.sha }}
         run: |
+          if ! [[ "$TAG_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Tag $TAG_NAME must follow vX.Y.Z or vX.Y.Z-<prerelease>"
+            exit 1
+          fi
+          TAG_NO_V="${TAG_NAME#v}"
+          TAG_BASE="${TAG_NO_V%%-*}"
           VERSION=$(jq -r .version apps/desktop/src-tauri/tauri.conf.json)
-          [ "v$VERSION" = "$TAG_NAME" ] || { echo "::error::Tag $TAG_NAME != app version v$VERSION"; exit 1; }
+          [ "$TAG_BASE" = "$VERSION" ] || { echo "::error::Tag base version v$TAG_BASE ($TAG_NAME) != app version v$VERSION in apps/desktop/src-tauri/tauri.conf.json"; exit 1; }
           git merge-base --is-ancestor "$TARGET_SHA" origin/main || { echo "::error::Tagged commit is not on main"; exit 1; }
 
   build:
@@ -145,6 +151,7 @@ jobs:
           APPLE_PASSWORD: ${{ secrets.APPLE_PASSWORD }}
           APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
+          mkdir -p "$GITHUB_WORKSPACE/signing-meta"
           npm run tauri build -- $TAURI_ARGS
           if [ -n "$APPLE_CERTIFICATE" ]; then
             app_path=$(find ../../target -type d -name "*.app" -path "*/release/bundle/macos/*" | head -n 1)
@@ -155,6 +162,9 @@ jobs:
             if [ -n "$dmg_path" ]; then
               xcrun stapler validate "$dmg_path"
             fi
+            echo "MACOS_SIGNED=true" > "$GITHUB_WORKSPACE/signing-meta/macos.env"
+          else
+            echo "MACOS_SIGNED=false" > "$GITHUB_WORKSPACE/signing-meta/macos.env"
           fi
 
       - name: Sign and verify Windows installers (when Authenticode secret is configured)
@@ -164,8 +174,12 @@ jobs:
           WINDOWS_CERTIFICATE_BASE64: ${{ secrets.WINDOWS_CERTIFICATE_BASE64 }}
           WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
         run: |
+          $metaDir = Join-Path $env:GITHUB_WORKSPACE "signing-meta"
+          New-Item -ItemType Directory -Force -Path $metaDir | Out-Null
+          $metaFile = Join-Path $metaDir "windows.env"
           if ([string]::IsNullOrEmpty($env:WINDOWS_CERTIFICATE_BASE64)) {
             Write-Host "Windows Authenticode certificate not configured; skipping signing."
+            Set-Content -Path $metaFile -Value "WINDOWS_SIGNED=false" -Encoding ascii
             exit 0
           }
           $pfxPath = Join-Path $env:RUNNER_TEMP "rompilot-signing.pfx"
@@ -183,9 +197,16 @@ jobs:
               & $signtool verify /pa /all $file.FullName
               if ($LASTEXITCODE -ne 0) { throw "signtool verify failed for $($file.Name)" }
             }
+            Set-Content -Path $metaFile -Value "WINDOWS_SIGNED=true" -Encoding ascii
           } finally {
             if (Test-Path $pfxPath) { Remove-Item -Force $pfxPath }
           }
+
+      - name: Record Linux build metadata
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p "$GITHUB_WORKSPACE/signing-meta"
+          echo "LINUX_PROVENANCE=true" > "$GITHUB_WORKSPACE/signing-meta/linux.env"
 
       - uses: actions/upload-artifact@v7
         with:
@@ -199,6 +220,12 @@ jobs:
             target/**/release/bundle/dmg/*.dmg
           if-no-files-found: error
 
+      - uses: actions/upload-artifact@v7
+        with:
+          name: signing-meta-${{ runner.os }}
+          path: signing-meta/*.env
+          if-no-files-found: error
+
   publish:
     needs: build
     runs-on: ubuntu-latest
@@ -208,10 +235,17 @@ jobs:
       attestations: write
     steps:
       - uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
       - uses: actions/download-artifact@v8
         with:
           pattern: release-*
           path: downloaded
+          merge-multiple: true
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: signing-meta-*
+          path: signing-meta
           merge-multiple: true
       - name: Flatten, check collisions, and checksum
         env:
@@ -243,8 +277,63 @@ jobs:
       - uses: actions/attest-build-provenance@v4
         with:
           subject-path: dist/*
-      - name: Create draft release
+      - name: Publish tagged release
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
           TAG_NAME: ${{ github.ref_name }}
-        run: gh release create "$TAG_NAME" dist/* --draft --verify-tag --generate-notes --title "RomPilot $TAG_NAME"
+          TARGET_SHA: ${{ github.sha }}
+        run: |
+          MACOS_SIGNED="false"
+          WINDOWS_SIGNED="false"
+          HAS_CHECKSUM_SIG="false"
+          grep -q '^MACOS_SIGNED=true$' signing-meta/*.env 2>/dev/null && MACOS_SIGNED="true" || true
+          grep -q '^WINDOWS_SIGNED=true$' signing-meta/*.env 2>/dev/null && WINDOWS_SIGNED="true" || true
+          [ -f dist/SHA256SUMS.sig ] && HAS_CHECKSUM_SIG="true"
+
+          if [[ "$TAG_NAME" == *-* ]]; then
+            IS_PRERELEASE="true"
+            LATEST_FLAG="false"
+            RELEASE_TITLE="RomPilot $TAG_NAME (Pre-release)"
+          else
+            IS_PRERELEASE="false"
+            LATEST_FLAG="true"
+            RELEASE_TITLE="RomPilot $TAG_NAME"
+          fi
+
+          notes_file="${RUNNER_TEMP:-/tmp}/tag-release-notes.md"
+          if ! RELEASE_TAG="$TAG_NAME" RELEASE_NAME="$RELEASE_TITLE" \
+            RELEASE_TARGET="$TARGET_SHA" RELEASE_PRERELEASE="$IS_PRERELEASE" \
+            MACOS_SIGNED="$MACOS_SIGNED" WINDOWS_SIGNED="$WINDOWS_SIGNED" \
+            HAS_CHECKSUM_SIG="$HAS_CHECKSUM_SIG" \
+            python3 .github/workflows/generate_release_notes.py \
+              --checksums-file dist/SHA256SUMS \
+              --output "$notes_file" \
+              --no-apply; then
+            printf 'RomPilot `%s` (`%s`). Verify `SHA256SUMS` before running.\n' "$TAG_NAME" "${TARGET_SHA::7}" > "$notes_file"
+          fi
+
+          if gh release view "$TAG_NAME" --repo "$GH_REPO" >/dev/null 2>&1; then
+            gh release upload "$TAG_NAME" dist/* --repo "$GH_REPO" --clobber
+            gh release edit "$TAG_NAME" --repo "$GH_REPO" \
+              --draft=false \
+              --prerelease="$IS_PRERELEASE" \
+              --latest="$LATEST_FLAG" \
+              --title "$RELEASE_TITLE" \
+              --notes-file "$notes_file"
+          else
+            gh release create "$TAG_NAME" dist/* \
+              --repo "$GH_REPO" \
+              --verify-tag \
+              --prerelease="$IS_PRERELEASE" \
+              --latest="$LATEST_FLAG" \
+              --title "$RELEASE_TITLE" \
+              --notes-file "$notes_file"
+          fi
+      - name: Send release summary to Telegram
+        continue-on-error: true
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TOPIC_ID: ${{ secrets.TELEGRAM_TOPIC_ID }}
+        run: python3 .github/workflows/notify_telegram.py --document-dir dist
