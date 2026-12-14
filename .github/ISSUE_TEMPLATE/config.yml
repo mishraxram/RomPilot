@@ -1,2 +1,5 @@
 blank_issues_enabled: false
-# Add a contact link to your SECURITY.md once the repository URL exists.
+contact_links:
+  - name: Report a security vulnerability
+    url: https://github.com/virtual-atharvv/RomPilot/security/advisories/new
+    about: Report vulnerabilities privately through GitHub Security Advisories (see SECURITY.md). Do not open a public issue or include IMEI or serial numbers.

@@ -1,0 +1,11 @@
+# Architecture Decision Records (ADRs)
+
+This directory records key architectural and licensing decisions for RomPilot. Statuses align with [`mind.md`](../../mind.md#decisions).
+
+| ID | Title | Status | ADR |
+|---|---|---|---|
+| D-001 | Wi-Fi for discovery only; USB for flashing | Accepted (technical constraint) | [0001-wifi-discovery-usb-flashing.md](./0001-wifi-discovery-usb-flashing.md) |
+| D-002 | Fail-closed verdicts with inspectable evidence | Proposed | [0002-fail-closed-verdicts-with-evidence.md](./0002-fail-closed-verdicts-with-evidence.md) |
+| D-003 | Rust workspace core and Tauri 2 desktop shell | Proposed | [0003-rust-core-and-tauri-2.md](./0003-rust-core-and-tauri-2.md) |
+| D-004 | LineageOS first | Proposed | [0004-lineageos-first.md](./0004-lineageos-first.md) |
+| D-005 | Adopt GPL-3.0 license | Accepted | [0005-license-gpl-3-0.md](./0005-license-gpl-3-0.md) |
