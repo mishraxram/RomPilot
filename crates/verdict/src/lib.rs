@@ -1,7 +1,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use probe::DeviceProfile;
-use registry::{Registry, RomEntry, SignatureStatus};
+use registry::{DeviceRecipe, Registry, RomEntry, SignatureStatus, UnlockPolicy};
 use serde::{Deserialize, Serialize};
 
 /// Single observable fact contributing to a compatibility [`Verdict`].
@@ -35,6 +35,21 @@ pub enum Verdict {
         reason: String,
         evidence: Vec<EvidenceItem>,
     },
+}
+
+/// Structured "Why" explanation for UI presentation alongside matched recipe metadata.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OracleAssessment {
+    pub verdict: Verdict,
+    pub verdict_kind: String,
+    pub headline: String,
+    pub why_summary: String,
+    pub prerequisites: Vec<String>,
+    pub next_steps: Vec<String>,
+    pub safety_notes: Vec<String>,
+    pub registry_verified: bool,
+    pub registry_key_id: Option<String>,
+    pub matched_recipe: Option<DeviceRecipe>,
 }
 
 impl Verdict {
@@ -81,9 +96,108 @@ impl Verdict {
     }
 }
 
+/// Evaluates whether `profile` is supported by `registry` and returns a complete [`OracleAssessment`].
+pub fn assess(profile: &DeviceProfile, registry: &Registry) -> OracleAssessment {
+    let verdict = evaluate(profile, registry);
+    let matched_recipe = if registry.signature_status() == SignatureStatus::Verified
+        && fastboot_identity_mismatch(profile).is_none()
+    {
+        registry
+            .find_matching(&profile.codename, &profile.model, profile.sku.as_deref())
+            .cloned()
+    } else {
+        None
+    };
+
+    let (headline, prerequisites, next_steps) = match &verdict {
+        Verdict::Supported { .. } => (
+            format!(
+                "Supported: {} ({}) is eligible for verified ROM installation",
+                profile.model, profile.codename
+            ),
+            Vec::new(),
+            vec![
+                "Choose a signed ROM entry from the verified recipe below.".to_string(),
+                "Future v0.3 Vault / v0.5 Lifeline steps will download and verify a stock restore image before flashing over USB.".to_string(),
+            ],
+        ),
+        Verdict::NeedsPrerequisite { prerequisites, .. } => (
+            format!(
+                "Action needed before flashing {} ({})",
+                profile.model, profile.codename
+            ),
+            prerequisites.clone(),
+            vec![
+                "Resolve each prerequisite listed above, then re-scan the device.".to_string(),
+                "Do not attempt flashing until battery >= 60%, anti-rollback floor, and bootloader unlock prerequisites are satisfied.".to_string(),
+            ],
+        ),
+        Verdict::UnlockBlocked { .. } => (
+            format!(
+                "Bootloader unlock blocked on {} ({})",
+                profile.model, profile.codename
+            ),
+            Vec::new(),
+            vec![
+                "Stop: RomPilot does not bypass carrier locks, OEM unlock restrictions, or FRP (invariant S10).".to_string(),
+                "Only proceed if the vendor officially unlocks this exact variant.".to_string(),
+            ],
+        ),
+        Verdict::NoVerifiedRom { .. } => (
+            format!(
+                "No verified ROM build listed for {} ({})",
+                profile.model, profile.codename
+            ),
+            Vec::new(),
+            vec![
+                "Device identity matched a signed recipe, but zero verified ROM entries exist yet.".to_string(),
+                "Wait for a signed registry update with a SHA-256 verified build (invariant S3).".to_string(),
+            ],
+        ),
+        Verdict::UnknownDevice { .. } => (
+            format!(
+                "Refused (Unknown / Unverified): {} ({})",
+                profile.model, profile.codename
+            ),
+            Vec::new(),
+            vec![
+                "Fail-closed refusal: RomPilot never flashes a device without a signature-verified exact codename, model, and SKU match (invariants S1, S2).".to_string(),
+                "Load a valid signed registry bundle or check whether this device variant is supported.".to_string(),
+            ],
+        ),
+    };
+
+    let safety_notes = vec![
+        "Invariants S1/S2: Exact codename, model, and SKU must match a verified recipe in both Android and fastboot.".to_string(),
+        "Invariant S3/S11: Only SHA-256 verified ROMs and typed recipe actions are permitted; no shell commands from registry data.".to_string(),
+        "Invariant S7/S10: RomPilot never automatically relocks bootloaders or bypasses carrier/OEM/FRP locks.".to_string(),
+    ];
+
+    OracleAssessment {
+        verdict_kind: verdict.kind_label().to_string(),
+        why_summary: verdict.reason().to_string(),
+        verdict,
+        headline,
+        prerequisites,
+        next_steps,
+        safety_notes,
+        registry_verified: registry.signature_status() == SignatureStatus::Verified,
+        registry_key_id: registry.key_id().map(str::to_string),
+        matched_recipe,
+    }
+}
+
 /// Evaluates whether `profile` is supported by `registry`, failing closed on any gap.
 pub fn evaluate(profile: &DeviceProfile, registry: &Registry) -> Verdict {
     let mut evidence = collect_baseline_evidence(profile, registry);
+
+    if let Some(key_id) = registry.key_id() {
+        evidence.push(EvidenceItem {
+            source: "registry".to_string(),
+            key: "key_id".to_string(),
+            value: key_id.to_string(),
+        });
+    }
 
     if registry.signature_status() != SignatureStatus::Verified {
         return Verdict::UnknownDevice {
@@ -99,12 +213,32 @@ pub fn evaluate(profile: &DeviceProfile, registry: &Registry) -> Verdict {
         };
     }
 
-    let sku = profile.sku.as_deref();
-    let Some(recipe) = registry.find_matching(&profile.codename, &profile.model, sku) else {
+    if let Some(fb_prod) = profile.properties.get("fastboot.product") {
+        evidence.push(EvidenceItem {
+            source: "fastboot".to_string(),
+            key: "product".to_string(),
+            value: fb_prod.clone(),
+        });
+    }
+    if let Some(fb_var) = profile.properties.get("fastboot.variant") {
+        evidence.push(EvidenceItem {
+            source: "fastboot".to_string(),
+            key: "variant".to_string(),
+            value: fb_var.clone(),
+        });
+    }
+
+    if let Some(mismatch_reason) = fastboot_identity_mismatch(profile) {
         return Verdict::UnknownDevice {
-            reason: "No verified recipe matches the reported device identity.".to_string(),
+            reason: mismatch_reason,
             evidence,
         };
+    }
+
+    let sku = profile.sku.as_deref();
+    let Some(recipe) = registry.find_matching(&profile.codename, &profile.model, sku) else {
+        let reason = describe_identity_refusal(profile, registry, &mut evidence);
+        return Verdict::UnknownDevice { reason, evidence };
     };
 
     evidence.push(EvidenceItem {
@@ -112,6 +246,37 @@ pub fn evaluate(profile: &DeviceProfile, registry: &Registry) -> Verdict {
         key: "matched_recipe".to_string(),
         value: recipe.codename.clone(),
     });
+
+    if profile.bootloader_unlocked != Some(true) {
+        if let UnlockPolicy::Blocked { reason } = &recipe.unlock_policy {
+            evidence.push(EvidenceItem {
+                source: "registry".to_string(),
+                key: "unlock_policy".to_string(),
+                value: "blocked".to_string(),
+            });
+            return Verdict::UnlockBlocked {
+                reason: reason.clone(),
+                evidence,
+            };
+        }
+
+        if profile
+            .properties
+            .get("ro.oem_unlock_supported")
+            .map(String::as_str)
+            == Some("0")
+        {
+            evidence.push(EvidenceItem {
+                source: "probe".to_string(),
+                key: "ro.oem_unlock_supported".to_string(),
+                value: "0".to_string(),
+            });
+            return Verdict::UnlockBlocked {
+                reason: "Device reports ro.oem_unlock_supported=0 while bootloader is locked; bootloader unlocking is blocked by vendor or carrier policy.".to_string(),
+                evidence,
+            };
+        }
+    }
 
     if recipe.roms.is_empty() {
         return Verdict::NoVerifiedRom {
@@ -124,6 +289,17 @@ pub fn evaluate(profile: &DeviceProfile, registry: &Registry) -> Verdict {
     }
 
     let mut prerequisites = Vec::new();
+    if profile.bootloader_unlocked != Some(true) {
+        if let UnlockPolicy::RequiresVendorApproval { reason } = &recipe.unlock_policy {
+            evidence.push(EvidenceItem {
+                source: "registry".to_string(),
+                key: "unlock_policy".to_string(),
+                value: "requires_vendor_approval".to_string(),
+            });
+            prerequisites.push(reason.clone());
+        }
+    }
+
     check_anti_rollback(&recipe.roms, profile, &mut prerequisites, &mut evidence);
     check_lock_and_battery(profile, &mut prerequisites);
 
@@ -136,6 +312,65 @@ pub fn evaluate(profile: &DeviceProfile, registry: &Registry) -> Verdict {
     }
 
     Verdict::Supported { evidence }
+}
+
+fn fastboot_identity_mismatch(profile: &DeviceProfile) -> Option<String> {
+    if let Some(fb_prod) = profile.properties.get("fastboot.product") {
+        if fb_prod != &profile.codename {
+            return Some(format!(
+                "Fastboot product '{fb_prod}' disagrees with Android codename '{}'; failing closed (S2).",
+                profile.codename
+            ));
+        }
+    }
+    if let (Some(fb_var), Some(sku)) = (
+        profile.properties.get("fastboot.variant"),
+        profile.sku.as_deref(),
+    ) {
+        if fb_var != sku {
+            return Some(format!(
+                "Fastboot variant '{fb_var}' disagrees with Android SKU '{sku}'; failing closed (S2)."
+            ));
+        }
+    }
+    None
+}
+
+fn describe_identity_refusal(
+    profile: &DeviceProfile,
+    registry: &Registry,
+    evidence: &mut Vec<EvidenceItem>,
+) -> String {
+    if let Some(candidate) = registry
+        .recipes()
+        .iter()
+        .find(|r| r.codename == profile.codename)
+    {
+        if !candidate.models.iter().any(|m| m == &profile.model) {
+            evidence.push(EvidenceItem {
+                source: "registry".to_string(),
+                key: "refusal_reason".to_string(),
+                value: "model_mismatch".to_string(),
+            });
+            return format!(
+                "Recipe for '{}' exists, but reported model '{}' is not in the verified model allowlist; failing closed (S2).",
+                profile.codename, profile.model
+            );
+        }
+
+        evidence.push(EvidenceItem {
+            source: "registry".to_string(),
+            key: "refusal_reason".to_string(),
+            value: "sku_mismatch".to_string(),
+        });
+        let sku_label = profile.sku.as_deref().unwrap_or("<missing>");
+        return format!(
+            "Recipe for '{}' exists, but reported SKU '{}' does not match the verified SKU allowlist; failing closed (S2).",
+            profile.codename, sku_label
+        );
+    }
+
+    "No verified recipe matches the reported device identity.".to_string()
 }
 
 fn collect_baseline_evidence(profile: &DeviceProfile, registry: &Registry) -> Vec<EvidenceItem> {
@@ -248,7 +483,7 @@ fn check_lock_and_battery(profile: &DeviceProfile, prerequisites: &mut Vec<Strin
 mod tests {
     use super::Verdict;
     use probe::{DeviceProfile, TransportMode};
-    use registry::{DeviceRecipe, RecipeActionKind, Registry, RomEntry};
+    use registry::{DeviceRecipe, RecipeActionKind, Registry, RomEntry, UnlockPolicy};
     use std::collections::BTreeMap;
 
     fn sim_profile() -> DeviceProfile {
@@ -267,7 +502,11 @@ mod tests {
         }
     }
 
-    fn sim_recipe(min_arb: Option<u64>, with_rom: bool) -> DeviceRecipe {
+    fn sim_recipe(
+        min_arb: Option<u64>,
+        with_rom: bool,
+        unlock_policy: UnlockPolicy,
+    ) -> DeviceRecipe {
         let roms = if with_rom {
             vec![RomEntry {
                 project: "SimOS".to_string(),
@@ -289,6 +528,7 @@ mod tests {
                 RecipeActionKind::FlashPartition,
                 RecipeActionKind::VerifyBoot,
             ],
+            unlock_policy,
         }
     }
 
@@ -301,14 +541,16 @@ mod tests {
 
     #[test]
     fn matching_recipe_without_roms_returns_no_verified_rom() {
-        let registry = Registry::from_verified_recipes(vec![sim_recipe(None, false)]);
+        let registry =
+            Registry::from_verified_recipes(vec![sim_recipe(None, false, UnlockPolicy::Allowed)]);
         let verdict = super::evaluate(&sim_profile(), &registry);
         assert_eq!(verdict.kind_label(), "NoVerifiedRom");
     }
 
     #[test]
     fn anti_rollback_and_locked_bootloader_require_prerequisites() {
-        let registry = Registry::from_verified_recipes(vec![sim_recipe(Some(5), true)]);
+        let registry =
+            Registry::from_verified_recipes(vec![sim_recipe(Some(5), true, UnlockPolicy::Allowed)]);
         let mut profile = sim_profile();
         profile.bootloader_unlocked = Some(false);
         let verdict = super::evaluate(&profile, &registry);
@@ -321,10 +563,57 @@ mod tests {
     }
 
     #[test]
-    fn satisfied_verified_device_returns_supported() {
-        let registry = Registry::from_verified_recipes(vec![sim_recipe(Some(2), true)]);
-        let verdict = super::evaluate(&sim_profile(), &registry);
-        assert_eq!(verdict.kind_label(), "Supported");
-        assert!(!verdict.reason().is_empty());
+    fn blocked_unlock_policy_and_oem_unsupported_return_unlock_blocked() {
+        let blocked_registry = Registry::from_verified_recipes(vec![sim_recipe(
+            Some(1),
+            true,
+            UnlockPolicy::Blocked {
+                reason: "Carrier/vendor permanently blocks bootloader unlocking.".to_string(),
+            },
+        )]);
+        let mut locked = sim_profile();
+        locked.bootloader_unlocked = Some(false);
+        let verdict = super::evaluate(&locked, &blocked_registry);
+        assert_eq!(verdict.kind_label(), "UnlockBlocked");
+
+        let allowed_registry =
+            Registry::from_verified_recipes(vec![sim_recipe(Some(1), true, UnlockPolicy::Allowed)]);
+        locked
+            .properties
+            .insert("ro.oem_unlock_supported".to_string(), "0".to_string());
+        let oem_blocked = super::evaluate(&locked, &allowed_registry);
+        assert_eq!(oem_blocked.kind_label(), "UnlockBlocked");
+    }
+
+    #[test]
+    fn fastboot_mismatch_and_sku_mismatch_fail_closed() {
+        let registry =
+            Registry::from_verified_recipes(vec![sim_recipe(Some(1), true, UnlockPolicy::Allowed)]);
+
+        let mut bad_sku = sim_profile();
+        bad_sku.sku = Some("WRONG-SKU".to_string());
+        let sku_verdict = super::evaluate(&bad_sku, &registry);
+        assert_eq!(sku_verdict.kind_label(), "UnknownDevice");
+        assert!(sku_verdict.reason().contains("SKU"));
+
+        let mut bad_fastboot = sim_profile();
+        bad_fastboot
+            .properties
+            .insert("fastboot.product".to_string(), "other-board".to_string());
+        let fb_verdict = super::evaluate(&bad_fastboot, &registry);
+        assert_eq!(fb_verdict.kind_label(), "UnknownDevice");
+        assert!(fb_verdict.reason().contains("Fastboot product"));
+    }
+
+    #[test]
+    fn satisfied_verified_device_returns_supported_and_assessment() {
+        let registry =
+            Registry::from_verified_recipes(vec![sim_recipe(Some(2), true, UnlockPolicy::Allowed)]);
+        let assessment = super::assess(&sim_profile(), &registry);
+        assert_eq!(assessment.verdict_kind, "Supported");
+        assert!(assessment.registry_verified);
+        assert!(assessment.matched_recipe.is_some());
+        assert!(!assessment.headline.is_empty());
+        assert!(!assessment.safety_notes.is_empty());
     }
 }

@@ -10,4 +10,5 @@ probe.workspace = true
 registry.workspace = true
 serde.workspace = true
 transport.workspace = true
+vault.workspace = true
 verdict.workspace = true

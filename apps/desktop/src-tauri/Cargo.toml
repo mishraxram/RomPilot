@@ -21,4 +21,5 @@ transport.workspace = true
 probe.workspace = true
 registry.workspace = true
 sim.workspace = true
+vault.workspace = true
 verdict.workspace = true

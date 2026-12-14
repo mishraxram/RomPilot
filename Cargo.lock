@@ -2244,6 +2244,7 @@ name = "registry"
 version = "0.0.1"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -2293,6 +2294,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "transport",
+ "vault",
  "verdict",
 ]
 
@@ -2549,6 +2551,7 @@ dependencies = [
  "registry",
  "serde",
  "transport",
+ "vault",
  "verdict",
 ]
 
@@ -3335,6 +3338,17 @@ dependencies = [
  "js-sys",
  "serde_core",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "vault"
+version = "0.0.1"
+dependencies = [
+ "registry",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "transport",
 ]
 
 [[package]]

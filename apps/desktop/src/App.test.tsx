@@ -1,10 +1,14 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App, {
+  type ArtifactVerifyDto,
+  type OracleEvaluationDto,
   type PairingOutcome,
   type PairingQrResponse,
   type ScoutDiscoveryResponse,
   type ScoutScanResultDto,
+  type SimOracleOutcome,
+  type SimVaultOutcome,
 } from './App';
 
 const mockInvoke = vi.fn();
@@ -41,6 +45,11 @@ describe('App (v0.1 Scout)', () => {
 
     expect(screen.getByRole('heading', { name: 'RomPilot' })).toBeInTheDocument();
     expect(screen.getByText('v0.1 Scout — Read-Only Discovery')).toBeInTheDocument();
+    expect(screen.getByText('v0.2 Oracle — Signed Registry & Why')).toBeInTheDocument();
+    expect(screen.getByText('v0.3 Vault — Verified Artifacts & Backup')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Android app data, system settings, accounts, and keystore secrets are NOT backed up/i),
+    ).toBeInTheDocument();
     expect(
       screen.getByText(/Wi-Fi for read-only discovery only; USB for flashing/i),
     ).toBeInTheDocument();
@@ -303,5 +312,223 @@ describe('App (v0.1 Scout)', () => {
     ).toBeInTheDocument();
     expect(screen.getByRole('button', { name: 'Scan Selected Device' })).toBeDisabled();
     expect(screen.queryByText('Selected')).not.toBeInTheDocument();
+  });
+
+  it('renders v0.2 Oracle Why screen for simulator scenarios and Tauri signed-bundle verification', async () => {
+    render(<App />);
+
+    // Browser preview scenario: UnlockBlocked
+    fireEvent.change(screen.getByLabelText('Scenario Fixture'), {
+      target: { value: 'unlock_blocked' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Run Oracle Scenario' }));
+    expect(await screen.findByText('Verdict: UnlockBlocked')).toBeInTheDocument();
+    expect(
+      screen.getByText(/Bootloader unlock blocked on RomPilot Carrier Locked/i),
+    ).toBeInTheDocument();
+
+    // Browser preview scenario: Wrong SKU refusal
+    fireEvent.change(screen.getByLabelText('Scenario Fixture'), {
+      target: { value: 'wrong_sku' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Run Oracle Scenario' }));
+    expect(await screen.findByText('Verdict: UnknownDevice')).toBeInTheDocument();
+    expect(screen.getByText(/SIM-CARRIER-WRONG/i)).toBeInTheDocument();
+
+    // Tauri IPC signed-bundle scenario & signature failure check
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+
+    const tauriOutcome: SimOracleOutcome = {
+      scenario: 'supported',
+      profile: {
+        codename: 'sim-device',
+        model: 'RomPilot Sim Phone',
+        sku: 'SIM-01',
+        android_version: '16',
+        security_patch: '2026-10-05',
+        bootloader_unlocked: true,
+        battery_percent: 85,
+        ab_slots: true,
+        anti_rollback_index: 2,
+        transport_mode: 'WirelessAdb',
+        properties: { 'ro.serialno': '[REDACTED]' },
+      },
+      bundle_json: '{"schema_version":"rompilot.registry.v1"}',
+      verifying_key_hex: 'a'.repeat(64),
+      assessment: {
+        verdict_kind: 'Supported',
+        headline: 'Supported: RomPilot Sim Phone (sim-device) is eligible for verified ROM installation',
+        why_summary: 'Device matches a verified recipe and satisfies all checked prerequisites.',
+        prerequisites: [],
+        next_steps: ['Choose a signed ROM entry from the verified recipe below.'],
+        safety_notes: ['Invariants S1/S2 enforced.'],
+        registry_verified: true,
+        registry_key_id: 'sim-ephemeral-ed25519-01',
+        matched_recipe: {
+          codename: 'sim-device',
+          models: ['RomPilot Sim Phone'],
+          skus: ['SIM-01'],
+          roms: [
+            {
+              project: 'SimOS',
+              version: '24.0',
+              sha256: 'b'.repeat(64),
+              min_anti_rollback: 1,
+            },
+          ],
+          actions: ['UnlockGuidance', 'FlashPartition', 'VerifyBoot'],
+          unlock_policy: { kind: 'allowed' },
+        },
+        verdict: { Supported: { evidence: [] } },
+      },
+    };
+
+    const scanDto: ScoutScanResultDto = {
+      report: {
+        schema_version: 'rompilot.scout.v1',
+        generated_by: 'RomPilot v0.1 Scout',
+        hardware_verified: false,
+        read_only_verified: true,
+        commands_executed: 18,
+        pairing_method: null,
+        target_display: '[REDACTED]',
+        profile: tauriOutcome.profile,
+        warnings: [],
+        redacted: true,
+        verdict_kind: 'UnknownDevice',
+        verdict_reason: 'Device registry signature is unverified; failing closed.',
+        evidence: [],
+      },
+      json_export: '{}\n',
+      markdown_export: '# Report\n',
+    };
+
+    const rejectedDto: OracleEvaluationDto = {
+      assessment: {
+        verdict_kind: 'UnknownDevice',
+        headline: 'Refused (Unknown / Unverified): RomPilot Sim Phone (sim-device)',
+        why_summary: 'Device registry signature is unverified; failing closed.',
+        prerequisites: [],
+        next_steps: ['Load a valid signed registry bundle.'],
+        safety_notes: ['Invariants S1/S2 enforced.'],
+        registry_verified: false,
+        registry_key_id: null,
+        matched_recipe: null,
+        verdict: { UnknownDevice: { evidence: [] } },
+      },
+      signature_error: 'registry signature is unverified',
+      loaded_recipes_count: 0,
+    };
+
+    mockInvoke
+      .mockResolvedValueOnce(tauriOutcome)
+      .mockResolvedValueOnce(scanDto)
+      .mockResolvedValueOnce(rejectedDto);
+
+    fireEvent.change(screen.getByLabelText('Scenario Fixture'), {
+      target: { value: 'supported' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Run Oracle Scenario' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_sim_oracle_scenario', {
+        scenario: 'supported',
+      });
+    });
+    expect(await screen.findByText('Verdict: Supported')).toBeInTheDocument();
+    expect(screen.getByText('Matched Verified Recipe')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run Simulator Scout Scan' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_scout_scan', {
+        target: null,
+        pairingMethod: null,
+        useSimulator: true,
+      });
+    });
+
+    fireEvent.click(screen.getByRole('button', { name: 'Evaluate Scanned Device' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'evaluate_oracle_verdict',
+        expect.objectContaining({
+          profile: tauriOutcome.profile,
+        }),
+      );
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Signature check failed closed (no downgrade to unsigned): registry signature is unverified',
+    );
+  });
+
+  it('runs v0.3 Vault checks and fail-closed SHA-256 verification while stating app data is not backed up', async () => {
+    render(<App />);
+
+    fireEvent.change(screen.getByLabelText('Vault Check Scenario'), {
+      target: { value: 'backup_and_restore_verified' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Run Vault Check' }));
+    expect(await screen.findByText('Vault Scenario: backup_and_restore_verified')).toBeInTheDocument();
+    expect(screen.getByText('App Data Backed Up: No (Media Only)')).toBeInTheDocument();
+
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+
+    const tauriVaultOutcome: SimVaultOutcome = {
+      scenario: 'corrupted_file_rejected',
+      passed: true,
+      summary: 'Corrupted artifact rejected by SHA-256 check before promotion.',
+      detail: 'Err(HashMismatch)',
+      limitation_notice:
+        'Media and shared files only. Android app data is NOT backed up.',
+      backup_files_count: 0,
+      includes_app_data: false,
+    };
+    const rejectedArtifact: ArtifactVerifyDto = {
+      verified: false,
+      actual_sha256: null,
+      bytes: null,
+      message: 'Artifact rejected (fail-closed): SHA-256 mismatch',
+      backup_limitation_notice:
+        'Media and shared files only. Android app data is NOT backed up.',
+    };
+
+    mockInvoke
+      .mockResolvedValueOnce(tauriVaultOutcome)
+      .mockResolvedValueOnce(rejectedArtifact);
+
+    fireEvent.change(screen.getByLabelText('Vault Check Scenario'), {
+      target: { value: 'corrupted_file_rejected' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Run Vault Check' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_sim_vault_check', {
+        scenario: 'corrupted_file_rejected',
+      });
+    });
+    expect(
+      await screen.findByText('Corrupted artifact rejected by SHA-256 check before promotion.'),
+    ).toBeInTheDocument();
+
+    fireEvent.change(screen.getByLabelText('Local Artifact Path'), {
+      target: { value: '/tmp/bad.zip' },
+    });
+    fireEvent.change(screen.getByLabelText('Expected Signed SHA-256 (64-char hex)'), {
+      target: { value: '0'.repeat(64) },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify Artifact SHA-256' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('verify_local_artifact_sha256', {
+        filePath: '/tmp/bad.zip',
+        expectedSha256: '0'.repeat(64),
+      });
+    });
+    expect(await screen.findByRole('alert')).toHaveTextContent(
+      'Artifact rejected (fail-closed): SHA-256 mismatch',
+    );
   });
 });

@@ -106,6 +106,89 @@ export interface ScoutScanResultDto {
   markdown_export: string;
 }
 
+export type UnlockPolicy =
+  | { kind: 'allowed' }
+  | { kind: 'requires_vendor_approval'; reason: string }
+  | { kind: 'blocked'; reason: string };
+
+export interface RomEntry {
+  project: string;
+  version: string;
+  sha256: string;
+  min_anti_rollback: number | null;
+}
+
+export interface DeviceRecipe {
+  codename: string;
+  models: string[];
+  skus: string[];
+  roms: RomEntry[];
+  actions: string[];
+  unlock_policy: UnlockPolicy;
+}
+
+export interface OracleAssessment {
+  verdict_kind: string;
+  headline: string;
+  why_summary: string;
+  prerequisites: string[];
+  next_steps: string[];
+  safety_notes: string[];
+  registry_verified: boolean;
+  registry_key_id: string | null;
+  matched_recipe: DeviceRecipe | null;
+  verdict: Record<string, unknown>;
+}
+
+export interface OracleEvaluationDto {
+  assessment: OracleAssessment;
+  signature_error: string | null;
+  loaded_recipes_count: number;
+}
+
+export type SimOracleScenario =
+  | 'supported'
+  | 'needs_prerequisite'
+  | 'unlock_blocked'
+  | 'no_verified_rom'
+  | 'wrong_sku'
+  | 'wrong_codename'
+  | 'unverified_registry';
+
+export interface SimOracleOutcome {
+  scenario: SimOracleScenario;
+  profile: DeviceProfile;
+  bundle_json: string;
+  verifying_key_hex: string;
+  assessment: OracleAssessment;
+}
+
+export type SimVaultScenario =
+  | 'resumable_download'
+  | 'corrupted_file_rejected'
+  | 'truncated_file_rejected'
+  | 'unsafe_archive_rejected'
+  | 'backup_and_restore_verified'
+  | 'stock_restore_gate';
+
+export interface SimVaultOutcome {
+  scenario: SimVaultScenario;
+  passed: boolean;
+  summary: string;
+  detail: string;
+  limitation_notice: string;
+  backup_files_count: number;
+  includes_app_data: boolean;
+}
+
+export interface ArtifactVerifyDto {
+  verified: boolean;
+  actual_sha256: string | null;
+  bytes: number | null;
+  message: string;
+  backup_limitation_notice: string;
+}
+
 type RuntimeMode = 'simulator' | 'live';
 type ScanSource = 'tauri-sim' | 'tauri-live' | 'browser-preview';
 type ExportTab = 'markdown' | 'json';
@@ -131,6 +214,12 @@ interface PairingViewState {
 interface ScoutScanViewState {
   source: ScanSource;
   data: ScoutScanResultDto;
+}
+
+interface OracleViewState {
+  source: ScanSource;
+  scenarioLabel: string | null;
+  dto: OracleEvaluationDto;
 }
 
 const SIM_DEFAULT_PAIR_ENDPOINT = '192.168.50.10:37123';
@@ -247,6 +336,242 @@ function formatMdnsType(serviceType: MdnsServiceType): string {
   return serviceType.Other;
 }
 
+const VAULT_BACKUP_LIMITATION_NOTICE =
+  'Media and shared files only (/sdcard/DCIM, Pictures, Documents, Download). Android app data, system settings, accounts, and keystore secrets are NOT backed up. Bootloader unlocking erases all data on the phone.';
+
+function buildOfflinePreviewVault(scenario: SimVaultScenario): SimVaultOutcome {
+  const summaries: Record<SimVaultScenario, { summary: string; detail: string; count: number }> = {
+    resumable_download: {
+      summary: 'Resumed interrupted download from 16 bytes and verified SHA-256 (43 bytes).',
+      detail: 'Offline Simulator Preview: chunked .part resume + SHA-256 match.',
+      count: 0,
+    },
+    corrupted_file_rejected: {
+      summary: 'Corrupted artifact rejected by SHA-256 check before promotion.',
+      detail: 'Offline Simulator Preview: corrupted .part discarded.',
+      count: 0,
+    },
+    truncated_file_rejected: {
+      summary: 'Truncated artifact (12 vs 43 bytes) rejected cleanly.',
+      detail: 'Offline Simulator Preview: length mismatch refused.',
+      count: 0,
+    },
+    unsafe_archive_rejected: {
+      summary: "Archive validator rejected '..', absolute paths, and symlinks.",
+      detail: 'Blocked ../escape.img, /etc/passwd, and symlink entry.',
+      count: 0,
+    },
+    backup_and_restore_verified: {
+      summary: 'Backed up and verified restore of 2 media/shared files (app data NOT included).',
+      detail: 'Manifest schema: rompilot.vault.backup.v1 · Redacted labels: media_item_0001, media_item_0002',
+      count: 2,
+    },
+    stock_restore_gate: {
+      summary: 'S4 stock restore gate blocks missing image and passes once SHA-256 matches on disk.',
+      detail: 'Offline Simulator Preview: stock restore verified.',
+      count: 0,
+    },
+  };
+  const info = summaries[scenario];
+  return {
+    scenario,
+    passed: true,
+    summary: info.summary,
+    detail: info.detail,
+    limitation_notice: VAULT_BACKUP_LIMITATION_NOTICE,
+    backup_files_count: info.count,
+    includes_app_data: false,
+  };
+}
+
+function buildOfflinePreviewOracle(scenario: SimOracleScenario): SimOracleOutcome {
+  const baseProfile: DeviceProfile = {
+    codename: 'sim-device',
+    model: 'RomPilot Sim Phone',
+    sku: 'SIM-01',
+    android_version: '16',
+    security_patch: '2026-10-05',
+    bootloader_unlocked: true,
+    battery_percent: 85,
+    ab_slots: true,
+    anti_rollback_index: 2,
+    transport_mode: 'WirelessAdb',
+    properties: { 'ro.serialno': '[REDACTED]' },
+  };
+  const simRecipe: DeviceRecipe = {
+    codename: 'sim-device',
+    models: ['RomPilot Sim Phone'],
+    skus: ['SIM-01'],
+    roms: [
+      {
+        project: 'SimOS (Synthetic)',
+        version: '24.0-sim',
+        sha256: 'a'.repeat(64),
+        min_anti_rollback: 1,
+      },
+    ],
+    actions: ['UnlockGuidance', 'FlashPartition', 'VerifyBoot'],
+    unlock_policy: { kind: 'allowed' },
+  };
+  const safety_notes = [
+    'Invariants S1/S2: Exact codename, model, and SKU must match a verified recipe in both Android and fastboot.',
+    'Invariant S3/S11: Only SHA-256 verified ROMs and typed recipe actions are permitted; no shell commands from registry data.',
+    'Invariant S7/S10: RomPilot never automatically relocks bootloaders or bypasses carrier/OEM/FRP locks.',
+  ];
+
+  const byScenario: Record<SimOracleScenario, OracleAssessment> = {
+    supported: {
+      verdict_kind: 'Supported',
+      headline: 'Supported: RomPilot Sim Phone (sim-device) is eligible for verified ROM installation',
+      why_summary: 'Device matches a verified recipe and satisfies all checked prerequisites.',
+      prerequisites: [],
+      next_steps: [
+        'Choose a signed ROM entry from the verified recipe below.',
+        'Future v0.3 Vault / v0.5 Lifeline steps will download and verify a stock restore image before flashing over USB.',
+      ],
+      safety_notes,
+      registry_verified: true,
+      registry_key_id: 'sim-preview-key',
+      matched_recipe: simRecipe,
+      verdict: { Supported: { evidence: [] } },
+    },
+    needs_prerequisite: {
+      verdict_kind: 'NeedsPrerequisite',
+      headline: 'Action needed before flashing RomPilot Sim Phone (sim-device)',
+      why_summary:
+        'Device anti-rollback index (0) is below required (1). Unlock bootloader with user confirmation. Battery at 45%; at least 60% required.',
+      prerequisites: [
+        'Device anti-rollback index (0) is below required (1).',
+        'Unlock bootloader with user confirmation.',
+        'Battery at 45%; at least 60% required.',
+      ],
+      next_steps: ['Resolve each prerequisite listed above, then re-scan the device.'],
+      safety_notes,
+      registry_verified: true,
+      registry_key_id: 'sim-preview-key',
+      matched_recipe: simRecipe,
+      verdict: { NeedsPrerequisite: { evidence: [] } },
+    },
+    unlock_blocked: {
+      verdict_kind: 'UnlockBlocked',
+      headline: 'Bootloader unlock blocked on RomPilot Carrier Locked (sim-blocked)',
+      why_summary:
+        'Carrier/vendor policy permanently disables bootloader unlocking on SIM-LOCKED.',
+      prerequisites: [],
+      next_steps: [
+        'Stop: RomPilot does not bypass carrier locks, OEM unlock restrictions, or FRP (invariant S10).',
+      ],
+      safety_notes,
+      registry_verified: true,
+      registry_key_id: 'sim-preview-key',
+      matched_recipe: {
+        ...simRecipe,
+        codename: 'sim-blocked',
+        models: ['RomPilot Carrier Locked'],
+        skus: ['SIM-LOCKED'],
+        unlock_policy: {
+          kind: 'blocked',
+          reason: 'Carrier/vendor policy permanently disables bootloader unlocking on SIM-LOCKED.',
+        },
+      },
+      verdict: { UnlockBlocked: { evidence: [] } },
+    },
+    no_verified_rom: {
+      verdict_kind: 'NoVerifiedRom',
+      headline: 'No verified ROM build listed for RomPilot NoRom Phone (sim-norom)',
+      why_summary: 'Verified recipe for sim-norom contains no verified ROM entries.',
+      prerequisites: [],
+      next_steps: ['Wait for a signed registry update with a SHA-256 verified build (invariant S3).'],
+      safety_notes,
+      registry_verified: true,
+      registry_key_id: 'sim-preview-key',
+      matched_recipe: {
+        ...simRecipe,
+        codename: 'sim-norom',
+        models: ['RomPilot NoRom Phone'],
+        skus: ['SIM-NOROM'],
+        roms: [],
+      },
+      verdict: { NoVerifiedRom: { evidence: [] } },
+    },
+    wrong_sku: {
+      verdict_kind: 'UnknownDevice',
+      headline: 'Refused (Unknown / Unverified): RomPilot Sim Phone (sim-device)',
+      why_summary:
+        "Recipe for 'sim-device' exists, but reported SKU 'SIM-CARRIER-WRONG' does not match the verified SKU allowlist; failing closed (S2).",
+      prerequisites: [],
+      next_steps: [
+        'Fail-closed refusal: RomPilot never flashes a device without a signature-verified exact codename, model, and SKU match (invariants S1, S2).',
+      ],
+      safety_notes,
+      registry_verified: true,
+      registry_key_id: 'sim-preview-key',
+      matched_recipe: null,
+      verdict: { UnknownDevice: { evidence: [] } },
+    },
+    wrong_codename: {
+      verdict_kind: 'UnknownDevice',
+      headline: 'Refused (Unknown / Unverified): RomPilot Sim Phone (sim-unknown-99)',
+      why_summary: 'No verified recipe matches the reported device identity.',
+      prerequisites: [],
+      next_steps: [
+        'Fail-closed refusal: RomPilot never flashes a device without a signature-verified exact codename, model, and SKU match (invariants S1, S2).',
+      ],
+      safety_notes,
+      registry_verified: true,
+      registry_key_id: 'sim-preview-key',
+      matched_recipe: null,
+      verdict: { UnknownDevice: { evidence: [] } },
+    },
+    unverified_registry: {
+      verdict_kind: 'UnknownDevice',
+      headline: 'Refused (Unknown / Unverified): RomPilot Sim Phone (sim-device)',
+      why_summary: 'Device registry signature is unverified; failing closed.',
+      prerequisites: [],
+      next_steps: ['Load a valid signed registry bundle or check whether this device variant is supported.'],
+      safety_notes,
+      registry_verified: false,
+      registry_key_id: null,
+      matched_recipe: null,
+      verdict: { UnknownDevice: { evidence: [] } },
+    },
+  };
+
+  return {
+    scenario,
+    profile: baseProfile,
+    bundle_json:
+      '{"schema_version":"rompilot.registry.v1","note":"Run in Tauri desktop shell for live Ed25519 signature verification."}',
+    verifying_key_hex: '',
+    assessment: byScenario[scenario],
+  };
+}
+
+function verdictBannerClass(verdictKind: string): string {
+  switch (verdictKind) {
+    case 'Supported':
+      return 'verdict-banner verdict-banner--supported';
+    case 'NeedsPrerequisite':
+      return 'verdict-banner verdict-banner--prerequisite';
+    case 'UnlockBlocked':
+      return 'verdict-banner verdict-banner--blocked';
+    case 'NoVerifiedRom':
+      return 'verdict-banner verdict-banner--norom';
+    default:
+      return 'verdict-banner verdict-banner--unknown';
+  }
+}
+
+function formatUnlockPolicy(policy: UnlockPolicy): string {
+  if (policy.kind === 'allowed') {
+    return 'Allowed (user confirmation required on device)';
+  }
+  if (policy.kind === 'requires_vendor_approval') {
+    return `Requires Vendor Approval: ${policy.reason}`;
+  }
+  return `Blocked: ${policy.reason}`;
+}
+
 function formatBoolOption(value: boolean | null, trueLabel = 'Yes', falseLabel = 'No'): string {
   if (value === null) {
     return 'Unavailable';
@@ -292,6 +617,21 @@ export default function App() {
   const [activeExportTab, setActiveExportTab] = useState<ExportTab>('markdown');
   const [exportStatus, setExportStatus] = useState<string | null>(null);
 
+  const [bundleJsonInput, setBundleJsonInput] = useState('');
+  const [verifyingKeyInput, setVerifyingKeyInput] = useState('');
+  const [selectedScenario, setSelectedScenario] = useState<SimOracleScenario>('supported');
+  const [oracleView, setOracleView] = useState<OracleViewState | null>(null);
+  const [oracleError, setOracleError] = useState<string | null>(null);
+  const [isOracleBusy, setIsOracleBusy] = useState(false);
+
+  const [artifactPathInput, setArtifactPathInput] = useState('');
+  const [artifactShaInput, setArtifactShaInput] = useState('');
+  const [artifactVerifyResult, setArtifactVerifyResult] = useState<ArtifactVerifyDto | null>(null);
+  const [vaultScenario, setVaultScenario] = useState<SimVaultScenario>('resumable_download');
+  const [vaultOutcome, setVaultOutcome] = useState<SimVaultOutcome | null>(null);
+  const [vaultError, setVaultError] = useState<string | null>(null);
+  const [isVaultBusy, setIsVaultBusy] = useState(false);
+
   function toErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
@@ -311,6 +651,11 @@ export default function App() {
     setScanResult(null);
     setScanError(null);
     setExportStatus(null);
+    setOracleView(null);
+    setOracleError(null);
+    setArtifactVerifyResult(null);
+    setVaultOutcome(null);
+    setVaultError(null);
   }
 
   async function handleGenerateQr() {
@@ -521,9 +866,19 @@ export default function App() {
     setExportStatus(null);
 
     if (!hasTauriRuntime()) {
+      const previewScan = buildOfflinePreviewScan(scanTarget, scanMethod);
       setScanResult({
         source: 'browser-preview',
-        data: buildOfflinePreviewScan(scanTarget, scanMethod),
+        data: previewScan,
+      });
+      setOracleView({
+        source: 'browser-preview',
+        scenarioLabel: null,
+        dto: {
+          assessment: buildOfflinePreviewOracle('unverified_registry').assessment,
+          signature_error: null,
+          loaded_recipes_count: 0,
+        },
       });
       setIsScanning(false);
       return;
@@ -539,11 +894,158 @@ export default function App() {
         source: runSim ? 'tauri-sim' : 'tauri-live',
         data: result,
       });
+      setIsScanning(false);
     } catch (error: unknown) {
       setScanResult(null);
       setScanError(`Scout scan failed: ${toErrorMessage(error)}`);
-    } finally {
       setIsScanning(false);
+    }
+  }
+
+  async function handleEvaluateSignedRegistry() {
+    if (!scanResult) {
+      setOracleError('Run a Scout device scan first, or run a Simulator Oracle scenario.');
+      return;
+    }
+    setIsOracleBusy(true);
+    setOracleError(null);
+
+    if (!hasTauriRuntime()) {
+      const hasBundle = bundleJsonInput.trim().length > 0 || verifyingKeyInput.trim().length > 0;
+      const preview = buildOfflinePreviewOracle('unverified_registry');
+      setOracleView({
+        source: 'browser-preview',
+        scenarioLabel: null,
+        dto: {
+          assessment: preview.assessment,
+          signature_error: hasBundle
+            ? 'Ed25519 signature verification requires the Tauri desktop runtime.'
+            : null,
+          loaded_recipes_count: 0,
+        },
+      });
+      setIsOracleBusy(false);
+      return;
+    }
+
+    try {
+      const dto = await invoke<OracleEvaluationDto>('evaluate_oracle_verdict', {
+        profile: scanResult.data.report.profile,
+        bundleJson: bundleJsonInput.trim() || null,
+        verifyingKeyHex: verifyingKeyInput.trim() || null,
+      });
+      setOracleView({
+        source: scanResult.source,
+        scenarioLabel: null,
+        dto,
+      });
+    } catch (error: unknown) {
+      setOracleError(`Oracle evaluation failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsOracleBusy(false);
+    }
+  }
+
+  async function handleRunSimOracleScenario(scenarioOverride?: SimOracleScenario) {
+    const scenario = scenarioOverride ?? selectedScenario;
+    setSelectedScenario(scenario);
+    setIsOracleBusy(true);
+    setOracleError(null);
+
+    if (!hasTauriRuntime()) {
+      const preview = buildOfflinePreviewOracle(scenario);
+      setOracleView({
+        source: 'browser-preview',
+        scenarioLabel: scenario,
+        dto: {
+          assessment: preview.assessment,
+          signature_error: null,
+          loaded_recipes_count: scenario === 'unverified_registry' ? 0 : 3,
+        },
+      });
+      setIsOracleBusy(false);
+      return;
+    }
+
+    try {
+      const outcome = await invoke<SimOracleOutcome>('run_sim_oracle_scenario', {
+        scenario,
+      });
+      setBundleJsonInput(outcome.bundle_json);
+      setVerifyingKeyInput(outcome.verifying_key_hex);
+      setOracleView({
+        source: 'tauri-sim',
+        scenarioLabel: scenario,
+        dto: {
+          assessment: outcome.assessment,
+          signature_error: null,
+          loaded_recipes_count: scenario === 'unverified_registry' ? 0 : 3,
+        },
+      });
+    } catch (error: unknown) {
+      setOracleError(`Simulator Oracle failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsOracleBusy(false);
+    }
+  }
+
+  async function handleRunSimVaultCheck() {
+    setIsVaultBusy(true);
+    setVaultError(null);
+
+    if (!hasTauriRuntime()) {
+      setVaultOutcome(buildOfflinePreviewVault(vaultScenario));
+      setIsVaultBusy(false);
+      return;
+    }
+
+    try {
+      const result = await invoke<SimVaultOutcome>('run_sim_vault_check', {
+        scenario: vaultScenario,
+      });
+      setVaultOutcome(result);
+    } catch (error: unknown) {
+      setVaultOutcome(null);
+      setVaultError(`Simulator Vault check failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsVaultBusy(false);
+    }
+  }
+
+  async function handleVerifyLocalArtifact(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmedPath = artifactPathInput.trim();
+    const trimmedSha = artifactShaInput.trim();
+    if (!trimmedPath || !trimmedSha) {
+      setVaultError('Provide both a local file path and expected 64-character SHA-256 hex digest.');
+      return;
+    }
+    setIsVaultBusy(true);
+    setVaultError(null);
+
+    if (!hasTauriRuntime()) {
+      setArtifactVerifyResult({
+        verified: false,
+        actual_sha256: null,
+        bytes: null,
+        message: 'Local file SHA-256 verification requires the Tauri desktop runtime.',
+        backup_limitation_notice: VAULT_BACKUP_LIMITATION_NOTICE,
+      });
+      setIsVaultBusy(false);
+      return;
+    }
+
+    try {
+      const dto = await invoke<ArtifactVerifyDto>('verify_local_artifact_sha256', {
+        filePath: trimmedPath,
+        expectedSha256: trimmedSha,
+      });
+      setArtifactVerifyResult(dto);
+    } catch (error: unknown) {
+      setArtifactVerifyResult(null);
+      setVaultError(`Artifact verification failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsVaultBusy(false);
     }
   }
 
@@ -619,7 +1121,11 @@ export default function App() {
             Read-only wireless Android compatibility scout and evidence reporter
           </p>
         </div>
-        <span className="badge">v0.1 Scout — Read-Only Discovery</span>
+        <div className="header-badges">
+          <span className="badge">v0.1 Scout — Read-Only Discovery</span>
+          <span className="badge">v0.2 Oracle — Signed Registry &amp; Why</span>
+          <span className="badge">v0.3 Vault — Verified Artifacts &amp; Backup</span>
+        </div>
       </header>
 
       <section className="card" aria-labelledby="scout-limits-heading">
@@ -1115,6 +1621,337 @@ export default function App() {
                 </pre>
               </div>
             </>
+          )}
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="oracle-heading">
+        <h2 id="oracle-heading">v0.2 Oracle — Signed Registry &amp; &ldquo;Why&rdquo; Verdict</h2>
+        <p className="panel-hint">
+          Verifies an offline Ed25519-signed registry bundle before parsing any recipe (invariants
+          S1, S2, S3, S11). Unverified or mismatched devices fail closed with an explanation.
+        </p>
+
+        <div className="oracle-grid">
+          <div className="pairing-panel">
+            <h3>Signed Registry Bundle</h3>
+            <label className="field-label" htmlFor="oracle-verifying-key">
+              Trusted Ed25519 Verifying Key (64-char hex)
+              <input
+                id="oracle-verifying-key"
+                type="text"
+                className="text-input"
+                value={verifyingKeyInput}
+                onChange={(e) => setVerifyingKeyInput(e.target.value)}
+                placeholder="64-character hex public verifying key"
+              />
+            </label>
+            <label className="field-label" htmlFor="oracle-bundle-json" style={{ marginTop: '0.65rem' }}>
+              Signed Registry Bundle JSON
+              <textarea
+                id="oracle-bundle-json"
+                className="textarea-input"
+                value={bundleJsonInput}
+                onChange={(e) => setBundleJsonInput(e.target.value)}
+                placeholder='{"schema_version":"rompilot.registry.v1",...}'
+              />
+            </label>
+            <div className="actions-row" style={{ marginTop: '0.65rem' }}>
+              <button
+                type="button"
+                className="primary-button"
+                onClick={handleEvaluateSignedRegistry}
+                disabled={isOracleBusy || !scanResult}
+              >
+                {isOracleBusy ? 'Verifying…' : 'Evaluate Scanned Device'}
+              </button>
+            </div>
+          </div>
+
+          {useSimulator && (
+            <div className="pairing-panel">
+              <h3>Simulator Oracle Scenarios (crates/sim)</h3>
+              <p className="panel-hint">
+                Generates an ephemeral Ed25519-signed synthetic registry to inspect every verdict
+                kind and refusal fixture.
+              </p>
+              <label className="field-label" htmlFor="oracle-scenario-select">
+                Scenario Fixture
+                <select
+                  id="oracle-scenario-select"
+                  className="text-input"
+                  value={selectedScenario}
+                  onChange={(e) => setSelectedScenario(e.target.value as SimOracleScenario)}
+                >
+                  <option value="supported">Supported (verified + unlocked)</option>
+                  <option value="needs_prerequisite">NeedsPrerequisite (locked / battery / ARB)</option>
+                  <option value="unlock_blocked">UnlockBlocked (carrier/OEM blocked)</option>
+                  <option value="no_verified_rom">NoVerifiedRom (empty ROM list)</option>
+                  <option value="wrong_sku">Refused: Wrong SKU (S2)</option>
+                  <option value="wrong_codename">Refused: Wrong Codename (S1/S2)</option>
+                  <option value="unverified_registry">Refused: Unverified Empty Registry</option>
+                </select>
+              </label>
+              <div className="actions-row" style={{ marginTop: '0.75rem' }}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => handleRunSimOracleScenario()}
+                  disabled={isOracleBusy}
+                >
+                  Run Oracle Scenario
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div aria-live="polite">
+          {oracleError && (
+            <p className="notice notice-error" role="alert">
+              {oracleError}
+            </p>
+          )}
+
+          {oracleView && (
+            <>
+              {oracleView.dto.signature_error && (
+                <p className="notice notice-error" role="alert">
+                  Signature check failed closed (no downgrade to unsigned):{' '}
+                  {oracleView.dto.signature_error}
+                </p>
+              )}
+
+              <div className={verdictBannerClass(oracleView.dto.assessment.verdict_kind)}>
+                <div className="pills-row" style={{ marginTop: 0 }}>
+                  <span className="pill">
+                    Verdict: {oracleView.dto.assessment.verdict_kind}
+                  </span>
+                  <span className="pill">
+                    Registry Signature:{' '}
+                    {oracleView.dto.assessment.registry_verified
+                      ? `Verified${oracleView.dto.assessment.registry_key_id ? ` (${oracleView.dto.assessment.registry_key_id})` : ''}`
+                      : 'Unverified (Fail-Closed)'}
+                  </span>
+                  {oracleView.scenarioLabel && (
+                    <span className="pill">Sim Scenario: {oracleView.scenarioLabel}</span>
+                  )}
+                </div>
+                <h3 className="verdict-headline">{oracleView.dto.assessment.headline}</h3>
+                <p className="verdict-why">
+                  <strong>Why:</strong> {oracleView.dto.assessment.why_summary}
+                </p>
+              </div>
+
+              {oracleView.dto.assessment.prerequisites.length > 0 && (
+                <div className="subblock">
+                  <h3>Prerequisites Required ({oracleView.dto.assessment.prerequisites.length})</h3>
+                  <ul className="evidence-list">
+                    {oracleView.dto.assessment.prerequisites.map((item, idx) => (
+                      <li key={`${idx}-${item}`}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {oracleView.dto.assessment.matched_recipe && (
+                <div className="subblock">
+                  <h3>Matched Verified Recipe</h3>
+                  <dl className="scan-grid">
+                    <div className="scan-field">
+                      <dt>Codename</dt>
+                      <dd>{oracleView.dto.assessment.matched_recipe.codename}</dd>
+                    </div>
+                    <div className="scan-field">
+                      <dt>Models</dt>
+                      <dd>{oracleView.dto.assessment.matched_recipe.models.join(', ')}</dd>
+                    </div>
+                    <div className="scan-field">
+                      <dt>SKUs</dt>
+                      <dd>
+                        {oracleView.dto.assessment.matched_recipe.skus.length > 0
+                          ? oracleView.dto.assessment.matched_recipe.skus.join(', ')
+                          : 'Any'}
+                      </dd>
+                    </div>
+                    <div className="scan-field">
+                      <dt>Unlock Policy</dt>
+                      <dd>
+                        {formatUnlockPolicy(oracleView.dto.assessment.matched_recipe.unlock_policy)}
+                      </dd>
+                    </div>
+                    <div className="scan-field">
+                      <dt>Typed Actions (S11)</dt>
+                      <dd>{oracleView.dto.assessment.matched_recipe.actions.join(', ')}</dd>
+                    </div>
+                  </dl>
+
+                  {oracleView.dto.assessment.matched_recipe.roms.length > 0 && (
+                    <div className="subblock">
+                      <h4>
+                        Verified ROM Builds ({oracleView.dto.assessment.matched_recipe.roms.length})
+                      </h4>
+                      <ul className="evidence-list">
+                        {oracleView.dto.assessment.matched_recipe.roms.map((rom) => (
+                          <li key={`${rom.project}-${rom.version}-${rom.sha256}`}>
+                            <strong>
+                              {rom.project} {rom.version}
+                            </strong>{' '}
+                            · SHA-256: <code className="hash-code">{rom.sha256}</code>
+                            {rom.min_anti_rollback !== null &&
+                              ` · min anti-rollback: ${rom.min_anti_rollback}`}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="oracle-grid" style={{ marginTop: '1rem' }}>
+                <div className="pairing-panel">
+                  <h3>Next Steps</h3>
+                  <ul className="evidence-list">
+                    {oracleView.dto.assessment.next_steps.map((step, idx) => (
+                      <li key={`${idx}-${step}`}>{step}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="pairing-panel">
+                  <h3>Safety Guarantees</h3>
+                  <ul className="evidence-list">
+                    {oracleView.dto.assessment.safety_notes.map((note, idx) => (
+                      <li key={`${idx}-${note}`}>{note}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="vault-heading">
+        <h2 id="vault-heading">v0.3 Vault — Verified Artifacts &amp; Media Backup</h2>
+        <p className="notice notice-preview">{VAULT_BACKUP_LIMITATION_NOTICE}</p>
+
+        <div className="oracle-grid">
+          <div className="pairing-panel">
+            <h3>Verify Local ROM / Stock Restore SHA-256</h3>
+            <p className="panel-hint">
+              Streams and hashes the exact open file handle (S3/S4) so corrupted or truncated images
+              are rejected before any flash step.
+            </p>
+            <form className="pairing-form" onSubmit={handleVerifyLocalArtifact}>
+              <label className="field-label" htmlFor="vault-file-path">
+                Local Artifact Path
+                <input
+                  id="vault-file-path"
+                  type="text"
+                  className="text-input"
+                  value={artifactPathInput}
+                  onChange={(e) => setArtifactPathInput(e.target.value)}
+                  placeholder="/path/to/rom-or-stock-image.zip"
+                />
+              </label>
+              <label className="field-label" htmlFor="vault-expected-sha">
+                Expected Signed SHA-256 (64-char hex)
+                <input
+                  id="vault-expected-sha"
+                  type="text"
+                  className="text-input"
+                  value={artifactShaInput}
+                  onChange={(e) => setArtifactShaInput(e.target.value)}
+                  placeholder="64 lowercase hex characters"
+                />
+              </label>
+              <div className="actions-row">
+                <button type="submit" className="primary-button" disabled={isVaultBusy}>
+                  Verify Artifact SHA-256
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {useSimulator && (
+            <div className="pairing-panel">
+              <h3>Simulator Vault Checks (crates/vault)</h3>
+              <p className="panel-hint">
+                Exercises resumable downloads, corrupted/truncated file rejection, archive path
+                safety, stock restore gating (S4), and verified media backup/restore.
+              </p>
+              <label className="field-label" htmlFor="vault-scenario-select">
+                Vault Check Scenario
+                <select
+                  id="vault-scenario-select"
+                  className="text-input"
+                  value={vaultScenario}
+                  onChange={(e) => setVaultScenario(e.target.value as SimVaultScenario)}
+                >
+                  <option value="resumable_download">Resumable Download &amp; SHA-256 Check</option>
+                  <option value="corrupted_file_rejected">Reject Corrupted File (S3)</option>
+                  <option value="truncated_file_rejected">Reject Truncated File</option>
+                  <option value="unsafe_archive_rejected">
+                    Reject Archive Traversal &amp; Symlinks
+                  </option>
+                  <option value="backup_and_restore_verified">
+                    Media Backup &amp; Restore Integrity
+                  </option>
+                  <option value="stock_restore_gate">Stock Restore Gate on Disk (S4)</option>
+                </select>
+              </label>
+              <div className="actions-row" style={{ marginTop: '0.75rem' }}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={handleRunSimVaultCheck}
+                  disabled={isVaultBusy}
+                >
+                  Run Vault Check
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div aria-live="polite">
+          {vaultError && (
+            <p className="notice notice-error" role="alert">
+              {vaultError}
+            </p>
+          )}
+
+          {artifactVerifyResult && (
+            <p
+              className={
+                artifactVerifyResult.verified ? 'notice notice-live' : 'notice notice-error'
+              }
+              role={artifactVerifyResult.verified ? undefined : 'alert'}
+            >
+              {artifactVerifyResult.message}
+            </p>
+          )}
+
+          {vaultOutcome && (
+            <div
+              className={
+                vaultOutcome.passed
+                  ? 'verdict-banner verdict-banner--supported'
+                  : 'verdict-banner verdict-banner--unknown'
+              }
+            >
+              <div className="pills-row" style={{ marginTop: 0 }}>
+                <span className="pill">Vault Scenario: {vaultOutcome.scenario}</span>
+                <span className="pill">
+                  Check Passed: {vaultOutcome.passed ? 'Yes' : 'No'}
+                </span>
+                <span className="pill">
+                  App Data Backed Up: {vaultOutcome.includes_app_data ? 'Yes' : 'No (Media Only)'}
+                </span>
+              </div>
+              <h3 className="verdict-headline">{vaultOutcome.summary}</h3>
+              <p className="verdict-why">{vaultOutcome.detail}</p>
+            </div>
           )}
         </div>
       </section>
