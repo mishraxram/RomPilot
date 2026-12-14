@@ -1,7 +1,7 @@
 use probe::{DeviceProfile, TransportMode};
 use registry::{
-    DeviceRecipe, EphemeralSigningKey, RecipeActionKind, Registry, RomEntry, SignedRegistryBundle,
-    UnlockPolicy,
+    BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, EphemeralSigningKey, HardwareAttestation,
+    RecipeActionKind, Registry, RomEntry, SignedRegistryBundle, UnlockPolicy, VariantConstraints,
 };
 use std::collections::BTreeMap;
 use std::fs;
@@ -56,6 +56,9 @@ fn golden_recipe(with_rom: bool, unlock_policy: UnlockPolicy) -> DeviceRecipe {
             version: "24.0-golden".to_string(),
             sha256: "c".repeat(64),
             min_anti_rollback: Some(2),
+            archive_filename: None,
+            archive_bytes: None,
+            boot_partitions: Vec::new(),
         }]
     } else {
         Vec::new()
@@ -73,6 +76,10 @@ fn golden_recipe(with_rom: bool, unlock_policy: UnlockPolicy) -> DeviceRecipe {
         ],
         unlock_policy,
         stock_restore: None,
+        family: DeviceFamily::Pixel,
+        unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+        variant_constraints: VariantConstraints::default(),
+        hardware_attestation: HardwareAttestation::default(),
     }
 }
 
@@ -187,4 +194,129 @@ fn wrong_codename_and_sku_fixtures_are_refused() {
     let fb_verdict = verdict::evaluate(&fastboot_mismatch, &registry);
     assert_eq!(fb_verdict.kind_label(), "UnknownDevice");
     assert_matches_golden("fastboot_mismatch_refused.json", &fb_verdict);
+}
+
+fn motorola_golden_recipe() -> DeviceRecipe {
+    DeviceRecipe {
+        codename: "sim-moto-fleet".to_string(),
+        models: vec!["RomPilot Sim Moto".to_string()],
+        skus: vec!["SIM-MOTO-RETUS".to_string()],
+        roms: vec![RomEntry {
+            project: "SimOS-Fleet".to_string(),
+            version: "24.0-sim".to_string(),
+            sha256: "d".repeat(64),
+            min_anti_rollback: Some(1),
+            archive_filename: None,
+            archive_bytes: None,
+            boot_partitions: Vec::new(),
+        }],
+        actions: vec![
+            RecipeActionKind::UnlockGuidance,
+            RecipeActionKind::FlashPartition,
+            RecipeActionKind::RebootBootloader,
+            RecipeActionKind::VerifyBoot,
+        ],
+        unlock_policy: UnlockPolicy::Allowed,
+        stock_restore: None,
+        family: DeviceFamily::Motorola,
+        unlock_method: BootloaderUnlockMethod::MotorolaOemUnlockKey,
+        variant_constraints: VariantConstraints {
+            blocked_carriers: vec!["vzw".to_string(), "att".to_string()],
+            allowed_regions: vec!["NA".to_string(), "EU".to_string()],
+            blocked_project_ids: Vec::new(),
+        },
+        hardware_attestation: HardwareAttestation::default(),
+    }
+}
+
+fn oneplus_global_golden_recipe() -> DeviceRecipe {
+    DeviceRecipe {
+        codename: "sim-op-global".to_string(),
+        models: vec!["RomPilot Sim OnePlus Global".to_string()],
+        skus: vec!["SIM-OP-GLOBAL".to_string()],
+        roms: vec![RomEntry {
+            project: "SimOS-Fleet".to_string(),
+            version: "24.0-sim".to_string(),
+            sha256: "e".repeat(64),
+            min_anti_rollback: Some(1),
+            archive_filename: None,
+            archive_bytes: None,
+            boot_partitions: Vec::new(),
+        }],
+        actions: vec![
+            RecipeActionKind::UnlockGuidance,
+            RecipeActionKind::FlashPartition,
+            RecipeActionKind::RebootBootloader,
+            RecipeActionKind::VerifyBoot,
+        ],
+        unlock_policy: UnlockPolicy::Allowed,
+        stock_restore: None,
+        family: DeviceFamily::OnePlusGlobal,
+        unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+        variant_constraints: VariantConstraints {
+            blocked_carriers: vec!["tmo".to_string()],
+            allowed_regions: vec!["GLOBAL".to_string(), "IN".to_string(), "EU".to_string()],
+            blocked_project_ids: vec!["SIM_OP_TMO".to_string(), "SIM_OP_CN".to_string()],
+        },
+        hardware_attestation: HardwareAttestation::default(),
+    }
+}
+
+#[test]
+fn motorola_and_oneplus_fleet_verdicts_match_golden_files() {
+    let registry = signed_golden_registry(vec![
+        motorola_golden_recipe(),
+        oneplus_global_golden_recipe(),
+    ]);
+
+    let mut moto_ok = synthetic_profile();
+    moto_ok.codename = "sim-moto-fleet".to_string();
+    moto_ok.model = "RomPilot Sim Moto".to_string();
+    moto_ok.sku = Some("SIM-MOTO-RETUS".to_string());
+    moto_ok.bootloader_unlocked = Some(true);
+    moto_ok.anti_rollback_index = Some(2);
+    moto_ok
+        .properties
+        .insert("ro.carrier".to_string(), "retus".to_string());
+    moto_ok
+        .properties
+        .insert("ro.boot.hwc".to_string(), "NA".to_string());
+    let moto_ok_verdict = verdict::evaluate(&moto_ok, &registry);
+    assert_eq!(moto_ok_verdict.kind_label(), "Supported");
+    assert_matches_golden("motorola_supported.json", &moto_ok_verdict);
+
+    let mut moto_vzw = moto_ok.clone();
+    moto_vzw.bootloader_unlocked = Some(false);
+    moto_vzw
+        .properties
+        .insert("ro.carrier".to_string(), "vzw".to_string());
+    let moto_blocked = verdict::evaluate(&moto_vzw, &registry);
+    assert_eq!(moto_blocked.kind_label(), "UnlockBlocked");
+    assert_matches_golden("motorola_carrier_blocked.json", &moto_blocked);
+
+    let mut op_ok = synthetic_profile();
+    op_ok.codename = "sim-op-global".to_string();
+    op_ok.model = "RomPilot Sim OnePlus Global".to_string();
+    op_ok.sku = Some("SIM-OP-GLOBAL".to_string());
+    op_ok.bootloader_unlocked = Some(true);
+    op_ok.anti_rollback_index = Some(2);
+    op_ok.properties.insert(
+        "ro.boot.project_name".to_string(),
+        "SIM_OP_GLOBAL".to_string(),
+    );
+    op_ok
+        .properties
+        .insert("ro.boot.hwc".to_string(), "GLOBAL".to_string());
+    let op_ok_verdict = verdict::evaluate(&op_ok, &registry);
+    assert_eq!(op_ok_verdict.kind_label(), "Supported");
+    assert_matches_golden("oneplus_global_supported.json", &op_ok_verdict);
+
+    let mut op_tmo = op_ok;
+    op_tmo.bootloader_unlocked = Some(false);
+    op_tmo
+        .properties
+        .insert("ro.boot.project_name".to_string(), "SIM_OP_TMO".to_string());
+    let op_blocked = verdict::evaluate(&op_tmo, &registry);
+    assert_eq!(op_blocked.kind_label(), "UnlockBlocked");
+    assert_matches_golden("oneplus_tmobile_blocked.json", &op_blocked);
 }

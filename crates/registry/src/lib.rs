@@ -26,6 +26,64 @@ pub enum RecipeActionKind {
     VerifyBoot,
 }
 
+/// Hardware device family determining carrier/region checks and unlock flow.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DeviceFamily {
+    #[default]
+    Pixel,
+    Motorola,
+    OnePlusGlobal,
+}
+
+/// Bootloader unlock protocol required by a [`DeviceRecipe`] family.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BootloaderUnlockMethod {
+    #[default]
+    FastbootFlashingUnlock,
+    MotorolaOemUnlockKey,
+}
+
+/// Carrier, regional, and project-ID restrictions enforced before unlocking or flashing (S2, S10).
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub struct VariantConstraints {
+    #[serde(default)]
+    pub blocked_carriers: Vec<String>,
+    #[serde(default)]
+    pub allowed_regions: Vec<String>,
+    #[serde(default)]
+    pub blocked_project_ids: Vec<String>,
+}
+
+fn default_experimental() -> bool {
+    true
+}
+
+/// Physical hardware attestation metadata for a device recipe (`roadmap.md` §3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HardwareAttestation {
+    #[serde(default = "default_experimental")]
+    pub experimental: bool,
+    #[serde(default)]
+    pub hardware_attested: bool,
+    #[serde(default)]
+    pub tested_units: u32,
+    #[serde(default)]
+    pub notes: String,
+}
+
+impl Default for HardwareAttestation {
+    fn default() -> Self {
+        Self {
+            experimental: true,
+            hardware_attested: false,
+            tested_units: 0,
+            notes: String::new(),
+        }
+    }
+}
+
 /// Vendor or carrier bootloader unlock policy recorded for a device recipe.
 #[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
@@ -47,6 +105,12 @@ pub struct RomEntry {
     pub version: String,
     pub sha256: String,
     pub min_anti_rollback: Option<u64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_filename: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub archive_bytes: Option<u64>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub boot_partitions: Vec<StockPartitionImage>,
 }
 
 /// Signed stock partition image descriptor used by v0.5 Lifeline restore plans (S3, S4, S8).
@@ -84,6 +148,14 @@ pub struct DeviceRecipe {
     pub unlock_policy: UnlockPolicy,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub stock_restore: Option<StockRestoreSpec>,
+    #[serde(default)]
+    pub family: DeviceFamily,
+    #[serde(default)]
+    pub unlock_method: BootloaderUnlockMethod,
+    #[serde(default)]
+    pub variant_constraints: VariantConstraints,
+    #[serde(default)]
+    pub hardware_attestation: HardwareAttestation,
 }
 
 /// Offline-signed registry bundle verified before parsing untrusted recipe JSON.
@@ -137,6 +209,23 @@ impl DeviceRecipe {
                     rom.project
                 )));
             }
+            if let Some(filename) = &rom.archive_filename {
+                if !is_safe_image_filename(filename) {
+                    return Err(RegistryError::InvalidRecipe(format!(
+                        "ROM entry '{}' has unsafe archive_filename '{filename}'",
+                        rom.project
+                    )));
+                }
+            }
+            if rom.archive_bytes == Some(0) {
+                return Err(RegistryError::InvalidRecipe(format!(
+                    "ROM entry '{}' archive_bytes must be non-zero",
+                    rom.project
+                )));
+            }
+            if !rom.boot_partitions.is_empty() {
+                validate_partition_list("rom.boot_partitions", &rom.boot_partitions)?;
+            }
         }
         match &self.unlock_policy {
             UnlockPolicy::Allowed => {}
@@ -150,6 +239,33 @@ impl DeviceRecipe {
         }
         if let Some(stock) = &self.stock_restore {
             stock.validate()?;
+        }
+        if self
+            .variant_constraints
+            .blocked_carriers
+            .iter()
+            .any(|c| c.trim().is_empty())
+            || self
+                .variant_constraints
+                .allowed_regions
+                .iter()
+                .any(|r| r.trim().is_empty())
+            || self
+                .variant_constraints
+                .blocked_project_ids
+                .iter()
+                .any(|p| p.trim().is_empty())
+        {
+            return Err(RegistryError::InvalidRecipe(
+                "variant_constraints must not contain empty entries".to_string(),
+            ));
+        }
+        if self.hardware_attestation.hardware_attested
+            && self.hardware_attestation.tested_units == 0
+        {
+            return Err(RegistryError::InvalidRecipe(
+                "hardware_attested recipe must record tested_units >= 1".to_string(),
+            ));
         }
         Ok(())
     }
@@ -186,41 +302,48 @@ impl StockRestoreSpec {
             ));
         }
 
-        let mut seen_parts = BTreeSet::new();
-        for part in &self.partitions {
-            if !is_valid_partition_ident(&part.partition) {
-                return Err(RegistryError::InvalidRecipe(format!(
-                    "invalid stock_restore partition '{}'",
-                    part.partition
-                )));
-            }
-            if !seen_parts.insert(part.partition.as_str()) {
-                return Err(RegistryError::InvalidRecipe(format!(
-                    "duplicate stock_restore partition '{}'",
-                    part.partition
-                )));
-            }
-            if !is_safe_image_filename(&part.image_filename) {
-                return Err(RegistryError::InvalidRecipe(format!(
-                    "invalid stock_restore image_filename '{}'",
-                    part.image_filename
-                )));
-            }
-            if !is_valid_sha256_hex(&part.sha256) {
-                return Err(RegistryError::InvalidRecipe(format!(
-                    "stock_restore partition '{}' has invalid sha256",
-                    part.partition
-                )));
-            }
-            if part.bytes == 0 {
-                return Err(RegistryError::InvalidRecipe(format!(
-                    "stock_restore partition '{}' bytes must be non-zero",
-                    part.partition
-                )));
-            }
-        }
-        Ok(())
+        validate_partition_list("stock_restore", &self.partitions)
     }
+}
+
+fn validate_partition_list(
+    context: &str,
+    partitions: &[StockPartitionImage],
+) -> Result<(), RegistryError> {
+    let mut seen_parts = BTreeSet::new();
+    for part in partitions {
+        if !is_valid_partition_ident(&part.partition) {
+            return Err(RegistryError::InvalidRecipe(format!(
+                "invalid {context} partition '{}'",
+                part.partition
+            )));
+        }
+        if !seen_parts.insert(part.partition.as_str()) {
+            return Err(RegistryError::InvalidRecipe(format!(
+                "duplicate {context} partition '{}'",
+                part.partition
+            )));
+        }
+        if !is_safe_image_filename(&part.image_filename) {
+            return Err(RegistryError::InvalidRecipe(format!(
+                "invalid {context} image_filename '{}'",
+                part.image_filename
+            )));
+        }
+        if !is_valid_sha256_hex(&part.sha256) {
+            return Err(RegistryError::InvalidRecipe(format!(
+                "{context} partition '{}' has invalid sha256",
+                part.partition
+            )));
+        }
+        if part.bytes == 0 {
+            return Err(RegistryError::InvalidRecipe(format!(
+                "{context} partition '{}' bytes must be non-zero",
+                part.partition
+            )));
+        }
+    }
+    Ok(())
 }
 
 impl SignedRegistryBundle {
@@ -466,8 +589,10 @@ fn is_safe_image_filename(name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::{
-        DeviceRecipe, EphemeralSigningKey, RecipeActionKind, Registry, RegistryError, RomEntry,
-        SignatureStatus, SignedRegistryBundle, StockPartitionImage, StockRestoreSpec, UnlockPolicy,
+        BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, EphemeralSigningKey,
+        HardwareAttestation, RecipeActionKind, Registry, RegistryError, RomEntry, SignatureStatus,
+        SignedRegistryBundle, StockPartitionImage, StockRestoreSpec, UnlockPolicy,
+        VariantConstraints,
     };
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -493,6 +618,9 @@ mod tests {
                 version: "1.0".to_string(),
                 sha256: "a".repeat(64),
                 min_anti_rollback: Some(1),
+                archive_filename: None,
+                archive_bytes: None,
+                boot_partitions: Vec::new(),
             }],
             actions: vec![
                 RecipeActionKind::UnlockGuidance,
@@ -501,6 +629,10 @@ mod tests {
             ],
             unlock_policy: UnlockPolicy::Allowed,
             stock_restore: None,
+            family: DeviceFamily::Pixel,
+            unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
+            variant_constraints: VariantConstraints::default(),
+            hardware_attestation: HardwareAttestation::default(),
         }
     }
 
@@ -660,6 +792,42 @@ mod tests {
         }
         assert!(matches!(
             bad_file.validate(),
+            Err(RegistryError::InvalidRecipe(_))
+        ));
+    }
+
+    #[test]
+    fn fleet_variant_constraints_and_hardware_attestation_validate_cleanly() {
+        let mut recipe = synthetic_recipe();
+        recipe.family = DeviceFamily::OnePlusGlobal;
+        recipe.unlock_method = BootloaderUnlockMethod::FastbootFlashingUnlock;
+        recipe.variant_constraints = VariantConstraints {
+            blocked_carriers: vec!["tmo".to_string()],
+            allowed_regions: vec!["GLOBAL".to_string()],
+            blocked_project_ids: vec!["SIM_OP_TMO".to_string()],
+        };
+        assert!(recipe.validate().is_ok());
+
+        let json = serde_json::to_string(&recipe).expect("recipe serializes");
+        assert!(json.contains("\"one_plus_global\""));
+        assert!(json.contains("\"fastboot_flashing_unlock\""));
+
+        let mut empty_carrier = recipe.clone();
+        empty_carrier.variant_constraints.blocked_carriers = vec!["   ".to_string()];
+        assert!(matches!(
+            empty_carrier.validate(),
+            Err(RegistryError::InvalidRecipe(_))
+        ));
+
+        let mut uncounted_attestation = recipe;
+        uncounted_attestation.hardware_attestation = HardwareAttestation {
+            experimental: false,
+            hardware_attested: true,
+            tested_units: 0,
+            notes: "invalid zero units".to_string(),
+        };
+        assert!(matches!(
+            uncounted_attestation.validate(),
             Err(RegistryError::InvalidRecipe(_))
         ));
     }

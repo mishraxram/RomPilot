@@ -1,6 +1,6 @@
 use crate::{ProbeError, TransportMode};
 use serde::{Deserialize, Serialize};
-use transport::{CommandSpec, Transport};
+use transport::{CommandSpec, Transport, ADB_SIDELOAD_STATE_LABEL};
 
 /// Parsed `WIFI:T:ADB;S:<service_name>;P:<passcode>;;` wireless pairing payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -106,6 +106,7 @@ pub enum DeviceConnectionState {
     Offline,
     Unauthorized,
     Recovery,
+    Sideload,
     Bootloader,
     Unknown(String),
 }
@@ -200,6 +201,7 @@ pub fn parse_adb_devices(stdout: &str) -> Result<Vec<DiscoveredDevice>, ProbeErr
             "offline" => DeviceConnectionState::Offline,
             "unauthorized" => DeviceConnectionState::Unauthorized,
             "recovery" => DeviceConnectionState::Recovery,
+            s if s == ADB_SIDELOAD_STATE_LABEL => DeviceConnectionState::Sideload,
             "bootloader" => DeviceConnectionState::Bootloader,
             other => DeviceConnectionState::Unknown(other.to_string()),
         };

@@ -10,6 +10,9 @@ use thiserror::Error;
 const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 const LIFELINE_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+
+/// State token reported by `adb devices -l` when the device is in recovery sideload mode.
+pub const ADB_SIDELOAD_STATE_LABEL: &str = "sideload";
 const SHELL_METACHARS: &[char] = &[';', '&', '|', '$', '`', '(', ')', '<', '>', '\\', '\'', '"'];
 const CRITICAL_PARTITIONS_S8: &[&str] = &[
     "bootloader",
@@ -48,11 +51,17 @@ pub enum TransportAction {
     AdbPull,
     AdbPush,
     AdbRebootBootloader,
+    AdbSideload,
+    AdbReboot,
     FastbootDevices,
     FastbootGetvar,
+    FastbootFlashingUnlock,
+    FastbootOemGetUnlockData,
+    FastbootOemUnlock,
     FastbootFlashPartition,
     FastbootSetActive,
     FastbootRebootBootloader,
+    FastbootRebootRecovery,
     FastbootReboot,
     Other,
 }
@@ -291,6 +300,117 @@ impl CommandSpec {
         })
     }
 
+    /// Builds a `fastboot [-s <target>] flashing unlock` specification (S7: never relocks).
+    pub fn fastboot_flashing_unlock(target: Option<&str>) -> Result<Self, TransportError> {
+        let mut args = Vec::with_capacity(4);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("flashing".to_string());
+        args.push("unlock".to_string());
+        Ok(Self {
+            program: TransportProgram::Fastboot,
+            args,
+            read_only: false,
+        })
+    }
+
+    /// Builds a read-only `fastboot [-s <target>] oem get_unlock_data` specification (Motorola).
+    ///
+    /// Intentionally NOT allowlisted in [`Self::validate_scout_safe`].
+    pub fn fastboot_oem_get_unlock_data(target: Option<&str>) -> Result<Self, TransportError> {
+        let mut args = Vec::with_capacity(4);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("oem".to_string());
+        args.push("get_unlock_data".to_string());
+        Ok(Self {
+            program: TransportProgram::Fastboot,
+            args,
+            read_only: true,
+        })
+    }
+
+    /// Builds a `fastboot [-s <target>] oem unlock <unlock_key>` specification (Motorola; S7 never relocks).
+    ///
+    /// Intentionally NOT allowlisted in [`Self::validate_scout_safe`].
+    pub fn fastboot_oem_unlock(
+        target: Option<&str>,
+        unlock_key: &str,
+    ) -> Result<Self, TransportError> {
+        validate_motorola_unlock_key(unlock_key)?;
+        let mut args = Vec::with_capacity(5);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("oem".to_string());
+        args.push("unlock".to_string());
+        args.push(unlock_key.to_string());
+        Ok(Self {
+            program: TransportProgram::Fastboot,
+            args,
+            read_only: false,
+        })
+    }
+
+    /// Builds a `fastboot [-s <target>] reboot recovery` specification.
+    pub fn fastboot_reboot_recovery(target: Option<&str>) -> Result<Self, TransportError> {
+        let mut args = Vec::with_capacity(4);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("reboot".to_string());
+        args.push("recovery".to_string());
+        Ok(Self {
+            program: TransportProgram::Fastboot,
+            args,
+            read_only: false,
+        })
+    }
+
+    /// Builds an `adb [-s <target>] sideload <rom_zip_path>` specification for verified custom ROMs.
+    pub fn adb_sideload(target: Option<&str>, rom_zip_path: &str) -> Result<Self, TransportError> {
+        validate_local_path_arg(rom_zip_path)?;
+        let mut args = Vec::with_capacity(4);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("sideload".to_string());
+        args.push(rom_zip_path.to_string());
+        Ok(Self {
+            program: TransportProgram::Adb,
+            args,
+            read_only: false,
+        })
+    }
+
+    /// Builds an `adb [-s <target>] reboot` specification to boot into the newly installed system.
+    pub fn adb_reboot(target: Option<&str>) -> Result<Self, TransportError> {
+        let mut args = Vec::with_capacity(3);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("reboot".to_string());
+        Ok(Self {
+            program: TransportProgram::Adb,
+            args,
+            read_only: false,
+        })
+    }
+
     /// Builds a `fastboot [-s <target>] set_active <slot>` specification for `"a"` or `"b"`.
     pub fn fastboot_set_active(target: Option<&str>, slot: &str) -> Result<Self, TransportError> {
         if slot != "a" && slot != "b" {
@@ -375,11 +495,28 @@ impl CommandSpec {
             | (TransportProgram::Adb, ["-s", _, "reboot", "bootloader"]) => {
                 TransportAction::AdbRebootBootloader
             }
+            (TransportProgram::Adb, ["sideload", _])
+            | (TransportProgram::Adb, ["-s", _, "sideload", _]) => TransportAction::AdbSideload,
+            (TransportProgram::Adb, ["reboot"]) | (TransportProgram::Adb, ["-s", _, "reboot"]) => {
+                TransportAction::AdbReboot
+            }
             (TransportProgram::Fastboot, ["devices"])
             | (TransportProgram::Fastboot, ["devices", "-l"]) => TransportAction::FastbootDevices,
             (TransportProgram::Fastboot, ["getvar", _])
             | (TransportProgram::Fastboot, ["-s", _, "getvar", _]) => {
                 TransportAction::FastbootGetvar
+            }
+            (TransportProgram::Fastboot, ["flashing", "unlock"])
+            | (TransportProgram::Fastboot, ["-s", _, "flashing", "unlock"]) => {
+                TransportAction::FastbootFlashingUnlock
+            }
+            (TransportProgram::Fastboot, ["oem", "get_unlock_data"])
+            | (TransportProgram::Fastboot, ["-s", _, "oem", "get_unlock_data"]) => {
+                TransportAction::FastbootOemGetUnlockData
+            }
+            (TransportProgram::Fastboot, ["oem", "unlock", _])
+            | (TransportProgram::Fastboot, ["-s", _, "oem", "unlock", _]) => {
+                TransportAction::FastbootOemUnlock
             }
             (TransportProgram::Fastboot, ["flash", _, _])
             | (TransportProgram::Fastboot, ["-s", _, "flash", _, _]) => {
@@ -392,6 +529,10 @@ impl CommandSpec {
             (TransportProgram::Fastboot, ["reboot-bootloader"])
             | (TransportProgram::Fastboot, ["-s", _, "reboot-bootloader"]) => {
                 TransportAction::FastbootRebootBootloader
+            }
+            (TransportProgram::Fastboot, ["reboot", "recovery"])
+            | (TransportProgram::Fastboot, ["-s", _, "reboot", "recovery"]) => {
+                TransportAction::FastbootRebootRecovery
             }
             (TransportProgram::Fastboot, ["reboot"])
             | (TransportProgram::Fastboot, ["-s", _, "reboot"]) => TransportAction::FastbootReboot,
@@ -826,6 +967,21 @@ fn validate_pairing_code(code: &str) -> Result<(), TransportError> {
     Ok(())
 }
 
+fn validate_motorola_unlock_key(unlock_key: &str) -> Result<(), TransportError> {
+    reject_common_bad_chars(unlock_key, "motorola unlock key")?;
+    if !(16..=32).contains(&unlock_key.len())
+        || !unlock_key
+            .bytes()
+            .all(|b| matches!(b, b'A'..=b'Z' | b'0'..=b'9'))
+    {
+        return Err(TransportError::InvalidArgument(
+            "motorola unlock key must be 16..=32 ASCII uppercase alphanumeric [A-Z0-9] characters"
+                .to_string(),
+        ));
+    }
+    Ok(())
+}
+
 fn validate_android_media_path(path: &str) -> Result<(), TransportError> {
     reject_common_bad_chars(path, "android media path")?;
     if !path.starts_with("/sdcard/") || path.contains("..") || path.contains('\\') {
@@ -977,6 +1133,10 @@ mod tests {
         let scout = ProcessTransport::scout_readonly();
         for write_spec in [
             CommandSpec::adb_reboot_bootloader(None).expect("reboot spec"),
+            CommandSpec::adb_reboot(None).expect("adb reboot"),
+            CommandSpec::adb_sideload(Some("USB123"), "/tmp/lineage.zip").expect("sideload spec"),
+            CommandSpec::fastboot_flashing_unlock(Some("USB123")).expect("unlock spec"),
+            CommandSpec::fastboot_reboot_recovery(Some("USB123")).expect("fb reboot recovery"),
             CommandSpec::fastboot_reboot_bootloader(None).expect("fb reboot-bl"),
             CommandSpec::fastboot_reboot(None).expect("fb reboot"),
             set_a,
@@ -1183,6 +1343,60 @@ mod tests {
                 CommandSpec::fastboot_getvar(bad),
                 Err(TransportError::InvalidArgument(_))
             ));
+        }
+    }
+
+    #[test]
+    fn motorola_oem_unlock_specs_validate_keys_and_block_scout_mode() {
+        let get_data = CommandSpec::fastboot_oem_get_unlock_data(Some("MOTOUSB01"))
+            .expect("valid target get_unlock_data succeeds");
+        assert!(get_data.read_only);
+        assert_eq!(
+            get_data.action_kind(),
+            TransportAction::FastbootOemGetUnlockData
+        );
+        assert!(matches!(
+            get_data.validate_scout_safe(),
+            Err(TransportError::WriteCommandBlocked(_))
+        ));
+
+        let oem_unlock =
+            CommandSpec::fastboot_oem_unlock(Some("MOTOUSB01"), "MOTO99SIMKEY12345678")
+                .expect("valid 20-char uppercase alphanumeric unlock key succeeds");
+        assert!(!oem_unlock.read_only);
+        assert_eq!(oem_unlock.action_kind(), TransportAction::FastbootOemUnlock);
+        assert!(matches!(
+            oem_unlock.validate_scout_safe(),
+            Err(TransportError::WriteCommandBlocked(_))
+        ));
+
+        let scout = ProcessTransport::scout_readonly();
+        assert!(matches!(
+            scout.execute(&get_data),
+            Err(TransportError::WriteCommandBlocked(_))
+        ));
+        assert!(matches!(
+            scout.execute(&oem_unlock),
+            Err(TransportError::WriteCommandBlocked(_))
+        ));
+
+        let too_long = "A".repeat(33);
+        for bad_key in [
+            "",
+            "SHORTKEY123",
+            "-MOTO99SIMKEY123456",
+            "lowercasekey12345",
+            "MOTO 99SIMKEY1234",
+            "MOTO;99SIMKEY1234",
+            &too_long,
+        ] {
+            assert!(
+                matches!(
+                    CommandSpec::fastboot_oem_unlock(None, bad_key),
+                    Err(TransportError::InvalidArgument(_))
+                ),
+                "malformed unlock key '{bad_key}' must be rejected"
+            );
         }
     }
 }
