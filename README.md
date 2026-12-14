@@ -25,7 +25,7 @@
 </div>
 
 > [!IMPORTANT]
-> **RomPilot is in pre-alpha (`v0.0 Bedrock`). There is no installable release yet.** This repository holds the design, the safety rules, the workspace scaffold, a simulator skeleton and automation. Nothing here can scan or flash a real phone today.
+> **RomPilot is in pre-alpha (`v0.1 Scout` in progress). There is no installable release yet.** Read-only wireless ADB pairing, discovery, redacted Scout reporting, and simulator checks exist on `dev`; physical multi-phone hardware validation and flashing milestones remain ahead.
 
 ## What is RomPilot?
 
@@ -116,12 +116,12 @@ The full set (S1 to S12) is in [`roadmap.md`](roadmap.md#2-safety-invariants-nev
 
 ## Roadmap
 
-**Current focus:** `v0.0 Bedrock`. **First useful release:** `v0.1` and `v0.2`, a scanner and verdict tool that cannot brick anything.
+**Current focus:** `v0.1 Scout`. **First useful release:** `v0.1` and `v0.2`, a scanner and verdict tool that cannot brick anything.
 
 | Version | Name | Delivers | State |
 |---|---|---|---|
-| v0.0 | Bedrock | Workspace, CI, simulator | Scaffold complete |
-| v0.1 | Scout | Wireless pairing and read-only scan | Planned |
+| v0.0 | Bedrock | Workspace, CI, simulator | Done (`PR #1`) |
+| v0.1 | Scout | Wireless pairing and read-only scan | In progress (software + simulator ready; hardware pending) |
 | v0.2 | Oracle | Signed registry and verdict engine | Planned |
 | v0.3 | Vault | Verified downloads and file backup | Planned |
 | v0.4 | Rehearsal | Flash planner tested with fault injection | Planned |

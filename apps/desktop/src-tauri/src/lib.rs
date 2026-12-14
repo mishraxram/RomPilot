@@ -1,6 +1,17 @@
-use serde::Serialize;
+#![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
-/// JSON-serializable response returned by the `run_sim_scan` Tauri command.
+use probe::{
+    discover_devices, discover_mdns_services, pair_and_connect_with_code, pair_from_qr_mdns,
+    render_qr_svg, scan_read_only_for, DiscoveredDevice, MdnsService, PairingOutcome,
+    PairingQrPayload, ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
+};
+use registry::Registry;
+use serde::Serialize;
+use sim::{run_fake_scan, run_fake_scout_scan, SimTransport, SimulatedPhone};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use transport::{CommandOutput, CommandSpec, ProcessTransport, Transport, TransportError};
+
+/// JSON-serializable response returned by the v0.0 Bedrock `run_sim_scan` command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SimScanResponse {
     pub codename: String,
@@ -13,11 +24,69 @@ pub struct SimScanResponse {
     pub recorded_commands_count: usize,
 }
 
+/// QR pairing payload SVG and URI returned by `generate_pairing_qr`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PairingQrResponse {
+    pub qr_uri: String,
+    pub qr_svg: String,
+    pub service_name: String,
+}
+
+/// Combined device and mDNS endpoint discovery response for v0.1 Scout.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScoutDiscoveryResponse {
+    pub devices: Vec<DiscoveredDevice>,
+    pub mdns_services: Vec<MdnsService>,
+    pub m_dns_error_or_note: Option<String>,
+}
+
+/// Exportable v0.1 Scout scan result containing the structured report, JSON, and Markdown.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ScoutScanResultDto {
+    pub report: ScoutReport,
+    pub json_export: String,
+    pub markdown_export: String,
+}
+
+struct CountingTransport<T> {
+    inner: T,
+    commands_executed: AtomicUsize,
+    all_read_only: AtomicBool,
+}
+
+impl<T> CountingTransport<T> {
+    fn new(inner: T) -> Self {
+        Self {
+            inner,
+            commands_executed: AtomicUsize::new(0),
+            all_read_only: AtomicBool::new(true),
+        }
+    }
+
+    fn count(&self) -> usize {
+        self.commands_executed.load(Ordering::Relaxed)
+    }
+
+    fn all_commands_read_only(&self) -> bool {
+        self.all_read_only.load(Ordering::Relaxed)
+    }
+}
+
+impl<T: Transport> Transport for CountingTransport<T> {
+    fn execute(&self, spec: &CommandSpec) -> Result<CommandOutput, TransportError> {
+        let is_safe = spec.read_only && spec.validate_scout_safe().is_ok();
+        if !is_safe {
+            self.all_read_only.store(false, Ordering::Relaxed);
+        }
+        self.commands_executed.fetch_add(1, Ordering::Relaxed);
+        self.inner.execute(spec)
+    }
+}
+
 /// Runs a read-only simulated device scan through `crates/sim` without touching real hardware.
 #[tauri::command]
 fn run_sim_scan() -> Result<SimScanResponse, String> {
-    let outcome =
-        sim::run_fake_scan(sim::SimulatedPhone::default()).map_err(|err| err.to_string())?;
+    let outcome = run_fake_scan(SimulatedPhone::default()).map_err(|err| err.to_string())?;
 
     Ok(SimScanResponse {
         codename: outcome.report.profile.codename,
@@ -31,11 +100,252 @@ fn run_sim_scan() -> Result<SimScanResponse, String> {
     })
 }
 
+/// Generates a `WIFI:T:ADB` wireless pairing QR URI and SVG without echoing the raw passcode.
+#[tauri::command]
+fn generate_pairing_qr(
+    service_name: String,
+    passcode: String,
+) -> Result<PairingQrResponse, String> {
+    let payload = PairingQrPayload::new(service_name, passcode).map_err(|err| err.to_string())?;
+    let qr_uri = payload.to_qr_uri();
+    let qr_svg = render_qr_svg(&qr_uri).map_err(|err| err.to_string())?;
+
+    Ok(PairingQrResponse {
+        qr_uri,
+        qr_svg,
+        service_name: payload.service_name,
+    })
+}
+
+/// Lists connected ADB devices and advertised mDNS endpoints in simulator or live read-only mode.
+#[tauri::command]
+fn discover_scout_devices(use_simulator: bool) -> Result<ScoutDiscoveryResponse, String> {
+    if use_simulator {
+        let transport = SimTransport::default();
+        return run_discovery(&transport, true);
+    }
+
+    let transport = ProcessTransport::scout_readonly();
+    run_discovery(&transport, false)
+}
+
+fn run_discovery(
+    transport: &dyn Transport,
+    is_simulator: bool,
+) -> Result<ScoutDiscoveryResponse, String> {
+    let devices = discover_devices(transport).map_err(|err| err.to_string())?;
+    match discover_mdns_services(transport) {
+        Ok(mdns_services) => {
+            let note = if is_simulator {
+                Some(
+                    "Simulator mode: queried SimTransport::default() (no real hardware accessed)."
+                        .to_string(),
+                )
+            } else if mdns_services.is_empty() {
+                Some("No wireless ADB mDNS services currently advertised.".to_string())
+            } else {
+                None
+            };
+            Ok(ScoutDiscoveryResponse {
+                devices,
+                mdns_services,
+                m_dns_error_or_note: note,
+            })
+        }
+        Err(err) => Ok(ScoutDiscoveryResponse {
+            devices,
+            mdns_services: Vec::new(),
+            m_dns_error_or_note: Some(format!("mDNS discovery note: {err}")),
+        }),
+    }
+}
+
+/// Pairs with a wireless ADB endpoint using a 6-digit pairing code and connects via mDNS/endpoint.
+#[tauri::command]
+fn pair_wireless_with_code(
+    endpoint: String,
+    pairing_code: String,
+    connect_endpoint: Option<String>,
+    use_simulator: bool,
+) -> Result<PairingOutcome, String> {
+    let normalized_connect = connect_endpoint
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty());
+
+    if use_simulator {
+        let transport = SimTransport::new(SimulatedPhone::default());
+        return pair_and_connect_with_code(
+            &transport,
+            endpoint.trim(),
+            pairing_code.trim(),
+            normalized_connect,
+        )
+        .map_err(|err| err.to_string());
+    }
+
+    let transport = ProcessTransport::scout_readonly();
+    pair_and_connect_with_code(
+        &transport,
+        endpoint.trim(),
+        pairing_code.trim(),
+        normalized_connect,
+    )
+    .map_err(|err| err.to_string())
+}
+
+/// Discovers a pairing service via mDNS matching `service_name` and pairs/connects wirelessly.
+#[tauri::command]
+fn pair_wireless_from_qr(
+    service_name: String,
+    passcode: String,
+    use_simulator: bool,
+) -> Result<PairingOutcome, String> {
+    let qr = PairingQrPayload::new(service_name, passcode).map_err(|err| err.to_string())?;
+
+    if use_simulator {
+        let phone = SimulatedPhone {
+            qr_service_name: qr.service_name.clone(),
+            qr_passcode: qr.passcode.clone(),
+            ..SimulatedPhone::default()
+        };
+        let transport = SimTransport::new(phone);
+        return pair_from_qr_mdns(&transport, &qr).map_err(|err| err.to_string());
+    }
+
+    let transport = ProcessTransport::scout_readonly();
+    pair_from_qr_mdns(&transport, &qr).map_err(|err| err.to_string())
+}
+
+fn detect_adb_transport_mode(target: Option<&str>) -> TransportMode {
+    match target {
+        None => TransportMode::WirelessAdb,
+        Some(t)
+            if t.contains(':')
+                || t.contains("._adb-tls-connect._tcp")
+                || t.contains("._adb._tcp") =>
+        {
+            TransportMode::WirelessAdb
+        }
+        Some(_) => TransportMode::UsbAdb,
+    }
+}
+
+/// Runs a read-only v0.1 Scout scan and returns the redacted report alongside JSON and Markdown.
+#[tauri::command]
+fn run_scout_scan(
+    target: Option<String>,
+    pairing_method: Option<String>,
+    use_simulator: bool,
+) -> Result<ScoutScanResultDto, String> {
+    let normalized_target = target
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let normalized_method = pairing_method
+        .as_deref()
+        .map(str::trim)
+        .filter(|value| !value.is_empty())
+        .map(str::to_string);
+    let mode = detect_adb_transport_mode(normalized_target.as_deref());
+
+    if use_simulator {
+        let report = if normalized_target.is_none() && normalized_method.is_none() {
+            let outcome =
+                run_fake_scout_scan(SimulatedPhone::default()).map_err(|err| err.to_string())?;
+            outcome.scout_report
+        } else {
+            let transport = CountingTransport::new(SimTransport::default());
+            let probe_report = scan_read_only_for(&transport, normalized_target.as_deref(), mode)
+                .map_err(|err| err.to_string())?;
+            build_scout_report(
+                probe_report,
+                false,
+                transport.count(),
+                transport.all_commands_read_only(),
+                normalized_method,
+                normalized_target.as_deref(),
+            )
+        };
+
+        let json_export = report.to_pretty_json().map_err(|err| err.to_string())?;
+        let markdown_export = report.to_markdown();
+        return Ok(ScoutScanResultDto {
+            report,
+            json_export,
+            markdown_export,
+        });
+    }
+
+    let transport = CountingTransport::new(ProcessTransport::scout_readonly());
+    let probe_report = scan_read_only_for(&transport, normalized_target.as_deref(), mode)
+        .map_err(|err| err.to_string())?;
+    let report = build_scout_report(
+        probe_report,
+        true,
+        transport.count(),
+        transport.all_commands_read_only(),
+        normalized_method,
+        normalized_target.as_deref(),
+    );
+    let json_export = report.to_pretty_json().map_err(|err| err.to_string())?;
+    let markdown_export = report.to_markdown();
+
+    Ok(ScoutScanResultDto {
+        report,
+        json_export,
+        markdown_export,
+    })
+}
+
+fn build_scout_report(
+    probe_report: ProbeReport,
+    hardware_verified: bool,
+    commands_count: usize,
+    all_read_only: bool,
+    pairing_method: Option<String>,
+    target: Option<&str>,
+) -> ScoutReport {
+    let verdict = verdict::evaluate(&probe_report.profile, &Registry::empty());
+    let evidence: Vec<ScoutEvidenceItem> = verdict
+        .evidence()
+        .iter()
+        .map(|item| ScoutEvidenceItem {
+            source: item.source.clone(),
+            key: item.key.clone(),
+            value: item.value.clone(),
+        })
+        .collect();
+
+    let read_only_verified = commands_count > 0 && all_read_only;
+    let target_display = target.unwrap_or("[REDACTED]");
+
+    ScoutReport::new(
+        probe_report,
+        hardware_verified,
+        read_only_verified,
+        commands_count,
+        pairing_method,
+        target_display,
+        verdict.kind_label(),
+        verdict.reason(),
+        evidence,
+    )
+}
+
 /// Launches the RomPilot Tauri 2 desktop application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     if let Err(err) = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![run_sim_scan])
+        .invoke_handler(tauri::generate_handler![
+            run_sim_scan,
+            generate_pairing_qr,
+            discover_scout_devices,
+            pair_wireless_with_code,
+            pair_wireless_from_qr,
+            run_scout_scan,
+        ])
         .run(tauri::generate_context!())
     {
         panic!("error while running RomPilot desktop shell: {err}");
@@ -44,7 +354,11 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::run_sim_scan;
+    use super::{
+        discover_scout_devices, generate_pairing_qr, pair_wireless_from_qr,
+        pair_wireless_with_code, run_scout_scan, run_sim_scan,
+    };
+    use sim::SimulatedPhone;
 
     #[test]
     fn sim_scan_returns_fail_closed_redacted_read_only_response() {
@@ -61,5 +375,119 @@ mod tests {
         assert!(!response.verdict_reason.is_empty());
         assert!(response.evidence_count > 0);
         assert!(response.recorded_commands_count > 0);
+    }
+
+    fn test_pairing_token(seed: u32) -> String {
+        format!("TOK{seed:06}")
+    }
+
+    #[test]
+    fn generate_pairing_qr_renders_svg_and_omits_password_from_top_level_fields() {
+        let token = test_pairing_token(9988);
+        let qr = generate_pairing_qr("rompilot-test123".to_string(), token.clone())
+            .expect("valid QR credentials should generate SVG");
+
+        assert_eq!(qr.service_name, "rompilot-test123");
+        assert_eq!(
+            qr.qr_uri,
+            format!("WIFI:T:ADB;S:rompilot-test123;P:{token};;")
+        );
+        assert!(qr.qr_svg.starts_with("<svg "));
+        assert!(qr.qr_svg.ends_with("</svg>"));
+
+        let serialized = serde_json::to_string(&qr).expect("PairingQrResponse serializes");
+        assert!(serialized.contains("\"qr_uri\""));
+        assert!(serialized.contains("\"qr_svg\""));
+        assert!(!serialized.contains("\"password\""));
+        assert!(!serialized.contains("\"passcode\""));
+
+        let bad = generate_pairing_qr("bad;svc".to_string(), token);
+        assert!(bad.is_err());
+    }
+
+    #[test]
+    fn simulator_discovery_returns_mdns_service_and_simulator_note() {
+        let discovery =
+            discover_scout_devices(true).expect("simulator discovery should always succeed");
+        assert!(discovery.devices.is_empty());
+        assert_eq!(discovery.mdns_services.len(), 1);
+        assert_eq!(
+            discovery.mdns_services[0].instance_name,
+            SimulatedPhone::default().qr_service_name
+        );
+        assert!(discovery.m_dns_error_or_note.is_some());
+    }
+
+    #[test]
+    fn simulator_pairing_via_qr_and_code_succeeds_and_refuses_wrong_code() {
+        let phone = SimulatedPhone::default();
+
+        let dynamic_token = test_pairing_token(42123);
+        let qr_outcome = pair_wireless_from_qr("rompilot-dyn999".to_string(), dynamic_token, true)
+            .expect("simulator QR pairing should succeed");
+        assert_eq!(qr_outcome.method, "qr_mdns");
+        assert_eq!(qr_outcome.paired_endpoint, phone.pairing_endpoint);
+        assert_eq!(
+            qr_outcome.connected_endpoint.as_deref(),
+            Some(phone.connect_endpoint.as_str())
+        );
+
+        let code_outcome = pair_wireless_with_code(
+            phone.pairing_endpoint.clone(),
+            phone.pairing_code.clone(),
+            None,
+            true,
+        )
+        .expect("simulator code pairing should succeed");
+        assert_eq!(code_outcome.method, "pairing_code");
+        assert_eq!(
+            code_outcome.connected_endpoint.as_deref(),
+            Some(phone.connect_endpoint.as_str())
+        );
+
+        let wrong_code =
+            pair_wireless_with_code(phone.pairing_endpoint, "000000".to_string(), None, true);
+        assert!(wrong_code.is_err());
+    }
+
+    #[test]
+    fn simulator_scout_scan_produces_redacted_json_and_markdown_exports() {
+        let raw_serial = SimulatedPhone::default().fake_serial;
+
+        let default_scan =
+            run_scout_scan(None, None, true).expect("default simulator scout scan should succeed");
+        assert!(!default_scan.report.hardware_verified);
+        assert!(default_scan.report.read_only_verified);
+        assert!(default_scan.report.redacted);
+        assert_eq!(default_scan.report.verdict_kind, "UnknownDevice");
+        assert!(default_scan.report.commands_executed > 0);
+        assert!(!default_scan.json_export.contains(&raw_serial));
+        assert!(!default_scan.markdown_export.contains(&raw_serial));
+        assert!(default_scan.json_export.contains("\"rompilot.scout.v1\""));
+        assert!(default_scan
+            .markdown_export
+            .contains("# RomPilot Scout Report"));
+
+        let targeted_scan = run_scout_scan(
+            Some(SimulatedPhone::default().connect_endpoint),
+            Some("qr_mdns".to_string()),
+            true,
+        )
+        .expect("targeted simulator scout scan should succeed");
+        assert!(!targeted_scan.report.hardware_verified);
+        assert!(targeted_scan.report.read_only_verified);
+        assert_eq!(
+            targeted_scan.report.pairing_method.as_deref(),
+            Some("qr_mdns")
+        );
+        assert_eq!(
+            targeted_scan.report.target_display,
+            SimulatedPhone::default().connect_endpoint
+        );
+        assert!(!targeted_scan.json_export.contains(&raw_serial));
+        assert!(!targeted_scan.markdown_export.contains(&raw_serial));
+
+        let unknown_target = run_scout_scan(Some("10.0.0.99:5555".to_string()), None, true);
+        assert!(unknown_target.is_err());
     }
 }

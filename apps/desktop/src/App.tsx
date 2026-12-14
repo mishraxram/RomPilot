@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { type FormEvent, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 
 export interface SimScanResponse {
@@ -12,102 +12,935 @@ export interface SimScanResponse {
   recorded_commands_count: number;
 }
 
-type ScanSource = 'tauri' | 'browser-preview';
-
-interface ScanViewState {
-  source: ScanSource;
-  data: SimScanResponse;
+export interface PairingQrResponse {
+  qr_uri: string;
+  qr_svg: string;
+  service_name: string;
 }
 
-const OFFLINE_PREVIEW_RESPONSE: SimScanResponse = {
-  codename: 'unknown-sim',
-  model: 'Simulated Device (Offline Browser Preview)',
-  verdict_kind: 'UnknownDevice',
-  verdict_reason:
-    'Tauri desktop runtime is not active in a standalone browser; previewing deterministic fail-closed UnknownDevice output without accessing any real hardware.',
-  evidence_count: 1,
-  redacted: true,
-  all_commands_read_only: true,
-  recorded_commands_count: 0,
-};
+export type DeviceConnectionState =
+  | 'Device'
+  | 'Offline'
+  | 'Unauthorized'
+  | 'Recovery'
+  | 'Bootloader'
+  | { Unknown: string };
+
+export type TransportMode = 'WirelessAdb' | 'UsbAdb' | 'Fastboot' | 'Unknown';
+
+export interface DiscoveredDevice {
+  target: string;
+  display_target: string;
+  state: DeviceConnectionState;
+  product: string | null;
+  model: string | null;
+  device: string | null;
+  transport_mode: TransportMode;
+  is_wireless: boolean;
+}
+
+export type MdnsServiceType =
+  | 'TlsPairing'
+  | 'TlsConnect'
+  | 'Tcp'
+  | { Other: string };
+
+export interface MdnsService {
+  instance_name: string;
+  service_type: MdnsServiceType;
+  endpoint: string;
+}
+
+export interface ScoutDiscoveryResponse {
+  devices: DiscoveredDevice[];
+  mdns_services: MdnsService[];
+  m_dns_error_or_note: string | null;
+}
+
+export interface PairingOutcome {
+  method: string;
+  paired_endpoint: string;
+  connected_endpoint: string | null;
+  device_redacted: string;
+}
+
+export interface DeviceProfile {
+  codename: string;
+  model: string;
+  sku: string | null;
+  android_version: string | null;
+  security_patch: string | null;
+  bootloader_unlocked: boolean | null;
+  battery_percent: number | null;
+  ab_slots: boolean | null;
+  anti_rollback_index: number | null;
+  transport_mode: TransportMode;
+  properties: Record<string, string>;
+}
+
+export interface ScoutEvidenceItem {
+  source: string;
+  key: string;
+  value: string;
+}
+
+export interface ScoutReport {
+  schema_version: string;
+  generated_by: string;
+  hardware_verified: boolean;
+  read_only_verified: boolean;
+  commands_executed: number;
+  pairing_method: string | null;
+  target_display: string;
+  profile: DeviceProfile;
+  warnings: string[];
+  redacted: boolean;
+  verdict_kind: string;
+  verdict_reason: string;
+  evidence: ScoutEvidenceItem[];
+}
+
+export interface ScoutScanResultDto {
+  report: ScoutReport;
+  json_export: string;
+  markdown_export: string;
+}
+
+type RuntimeMode = 'simulator' | 'live';
+type ScanSource = 'tauri-sim' | 'tauri-live' | 'browser-preview';
+type ExportTab = 'markdown' | 'json';
+
+interface QrSessionState {
+  source: ScanSource;
+  service_name: string;
+  passcode: string;
+  qr_uri: string;
+  qr_svg: string;
+}
+
+interface DiscoveryViewState {
+  source: ScanSource;
+  data: ScoutDiscoveryResponse;
+}
+
+interface PairingViewState {
+  source: ScanSource;
+  data: PairingOutcome;
+}
+
+interface ScoutScanViewState {
+  source: ScanSource;
+  data: ScoutScanResultDto;
+}
+
+const SIM_DEFAULT_PAIR_ENDPOINT = '192.168.50.10:37123';
+const SIM_DEFAULT_PAIR_CODE = '654321';
+const SIM_DEFAULT_CONNECT_ENDPOINT = '192.168.50.10:41234';
+const PASSWORD_ALPHABET = 'ABCDEFGHJKLMNPQRSTUVWXYZ23456789';
+
+const PREVIEW_QR_SVG =
+  '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 29 29" width="256" height="256" shape-rendering="crispEdges"><rect width="29" height="29" fill="#ffffff"/><path d="M4 4h7v1H4zM18 4h7v1h-7zM4 5h1v5H4zM10 5h1v5h-1zM18 5h1v5h-1zM24 5h1v5h-1zM6 6h3v3H6zM20 6h3v3h-3zM4 10h7v1H4zM18 10h7v1h-7zM13 12h3v3h-3zM4 18h7v1H4zM4 19h1v5H4zM10 19h1v5h-1zM6 20h3v3H6zM15 20h4v4h-4zM4 24h7v1H4z" fill="#000000"/></svg>';
 
 function hasTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-export default function App() {
-  const [isScanning, setIsScanning] = useState(false);
-  const [scanResult, setScanResult] = useState<ScanViewState | null>(null);
-  const [scanError, setScanError] = useState<string | null>(null);
+function generateCryptoSession(): { serviceName: string; passcode: string } {
+  const hexBytes = new Uint8Array(6);
+  const passBytes = new Uint8Array(12);
+  window.crypto.getRandomValues(hexBytes);
+  window.crypto.getRandomValues(passBytes);
 
-  async function handleRunSimScan() {
+  const hex = Array.from(hexBytes, (b) => b.toString(16).padStart(2, '0')).join('');
+  const passcode = Array.from(
+    passBytes,
+    (b) => PASSWORD_ALPHABET[b % PASSWORD_ALPHABET.length],
+  ).join('');
+
+  return {
+    serviceName: `rompilot-${hex}`,
+    passcode,
+  };
+}
+
+function buildOfflinePreviewScan(
+  target: string | null,
+  pairingMethod: string | null,
+): ScoutScanResultDto {
+  const targetDisplay = target ?? '[REDACTED]';
+  const report: ScoutReport = {
+    schema_version: 'rompilot.scout.v1',
+    generated_by: 'RomPilot v0.1 Scout',
+    hardware_verified: false,
+    read_only_verified: true,
+    commands_executed: 0,
+    pairing_method: pairingMethod,
+    target_display: targetDisplay,
+    profile: {
+      codename: 'sim-device',
+      model: 'RomPilot Sim Phone (Offline Browser Preview)',
+      sku: 'SIM-01',
+      android_version: '16',
+      security_patch: '2026-10-05',
+      bootloader_unlocked: false,
+      battery_percent: 85,
+      ab_slots: true,
+      anti_rollback_index: null,
+      transport_mode: 'WirelessAdb',
+      properties: {
+        'ro.product.device': 'sim-device',
+        'ro.product.model': 'RomPilot Sim Phone (Offline Browser Preview)',
+        'ro.serialno': '[REDACTED]',
+      },
+    },
+    warnings: [
+      'Anti-rollback index requires fastboot verification',
+      'Offline browser preview: Tauri runtime unavailable; no real phone or Rust transport ran.',
+    ],
+    redacted: true,
+    verdict_kind: 'UnknownDevice',
+    verdict_reason: 'Device registry signature is unverified; failing closed.',
+    evidence: [
+      { source: 'registry', key: 'signature_status', value: 'Unverified' },
+      { source: 'probe', key: 'codename', value: 'sim-device' },
+      {
+        source: 'probe',
+        key: 'model',
+        value: 'RomPilot Sim Phone (Offline Browser Preview)',
+      },
+    ],
+  };
+
+  const json_export = `${JSON.stringify(report, null, 2)}\n`;
+  const markdown_export = [
+    '# RomPilot Scout Report',
+    '',
+    `- **Schema:** \`${report.schema_version}\``,
+    `- **Generator:** ${report.generated_by}`,
+    `- **Target:** \`${report.target_display}\``,
+    `- **Pairing Method:** ${report.pairing_method ?? 'none'}`,
+    `- **Hardware Verified:** ${String(report.hardware_verified)}`,
+    `- **Read-Only Verified:** ${String(report.read_only_verified)}`,
+    `- **Commands Executed:** ${String(report.commands_executed)}`,
+    `- **Sensitive Fields Redacted:** ${String(report.redacted)}`,
+    '',
+    '## Verdict',
+    '',
+    `- **Kind:** \`${report.verdict_kind}\``,
+    `- **Reason:** ${report.verdict_reason}`,
+  ].join('\n');
+
+  return { report, json_export, markdown_export };
+}
+
+function formatConnectionState(state: DeviceConnectionState): string {
+  if (typeof state === 'string') {
+    return state.toLowerCase();
+  }
+  return `unknown (${state.Unknown})`;
+}
+
+function formatMdnsType(serviceType: MdnsServiceType): string {
+  if (typeof serviceType === 'string') {
+    return serviceType;
+  }
+  return serviceType.Other;
+}
+
+function formatBoolOption(value: boolean | null, trueLabel = 'Yes', falseLabel = 'No'): string {
+  if (value === null) {
+    return 'Unavailable';
+  }
+  return value ? trueLabel : falseLabel;
+}
+
+function triggerFileDownload(filename: string, contents: string, mimeType: string): void {
+  const blob = new Blob([contents], { type: mimeType });
+  const objectUrl = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = objectUrl;
+  link.download = filename;
+  link.style.display = 'none';
+  document.body.appendChild(link);
+  link.click();
+  document.body.removeChild(link);
+  URL.revokeObjectURL(objectUrl);
+}
+
+export default function App() {
+  const [runtimeMode, setRuntimeMode] = useState<RuntimeMode>('simulator');
+  const useSimulator = runtimeMode === 'simulator';
+
+  const [qrSession, setQrSession] = useState<QrSessionState | null>(null);
+  const [pairingEndpoint, setPairingEndpoint] = useState('');
+  const [pairingCode, setPairingCode] = useState('');
+  const [connectEndpoint, setConnectEndpoint] = useState('');
+  const [pairingResult, setPairingResult] = useState<PairingViewState | null>(null);
+  const [pairingError, setPairingError] = useState<string | null>(null);
+  const [isPairingBusy, setIsPairingBusy] = useState(false);
+
+  const [discovery, setDiscovery] = useState<DiscoveryViewState | null>(null);
+  const [discoveryError, setDiscoveryError] = useState<string | null>(null);
+  const [isDiscovering, setIsDiscovering] = useState(false);
+
+  const [selectedTarget, setSelectedTarget] = useState<string>('');
+  const [lastPairingMethod, setLastPairingMethod] = useState<string | null>(null);
+
+  const [scanResult, setScanResult] = useState<ScoutScanViewState | null>(null);
+  const [scanError, setScanError] = useState<string | null>(null);
+  const [isScanning, setIsScanning] = useState(false);
+  const [activeExportTab, setActiveExportTab] = useState<ExportTab>('markdown');
+  const [exportStatus, setExportStatus] = useState<string | null>(null);
+
+  function toErrorMessage(error: unknown): string {
+    return error instanceof Error ? error.message : String(error);
+  }
+
+  function switchRuntimeMode(nextMode: RuntimeMode) {
+    if (nextMode === runtimeMode) {
+      return;
+    }
+    setRuntimeMode(nextMode);
+    setQrSession(null);
+    setPairingResult(null);
+    setPairingError(null);
+    setDiscovery(null);
+    setDiscoveryError(null);
+    setSelectedTarget('');
+    setLastPairingMethod(null);
+    setScanResult(null);
+    setScanError(null);
+    setExportStatus(null);
+  }
+
+  async function handleGenerateQr() {
+    setIsPairingBusy(true);
+    setPairingError(null);
+    const { serviceName, passcode } = generateCryptoSession();
+
+    if (!hasTauriRuntime()) {
+      const qr_uri = `WIFI:T:ADB;S:${serviceName};P:${passcode};;`;
+      setQrSession({
+        source: 'browser-preview',
+        service_name: serviceName,
+        passcode,
+        qr_uri,
+        qr_svg: PREVIEW_QR_SVG,
+      });
+      setIsPairingBusy(false);
+      return;
+    }
+
+    try {
+      const response = await invoke<PairingQrResponse>('generate_pairing_qr', {
+        serviceName,
+        passcode,
+      });
+      setQrSession({
+        source: useSimulator ? 'tauri-sim' : 'tauri-live',
+        service_name: response.service_name,
+        passcode,
+        qr_uri: response.qr_uri,
+        qr_svg: response.qr_svg,
+      });
+    } catch (error: unknown) {
+      setPairingError(`QR generation failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsPairingBusy(false);
+    }
+  }
+
+  async function handlePairWithQr() {
+    if (!qrSession) {
+      setPairingError('Generate a pairing QR code first.');
+      return;
+    }
+
+    setIsPairingBusy(true);
+    setPairingError(null);
+
+    if (!hasTauriRuntime()) {
+      const previewOutcome: PairingOutcome = {
+        method: 'qr_mdns',
+        paired_endpoint: SIM_DEFAULT_PAIR_ENDPOINT,
+        connected_endpoint: SIM_DEFAULT_CONNECT_ENDPOINT,
+        device_redacted: SIM_DEFAULT_CONNECT_ENDPOINT,
+      };
+      setPairingResult({ source: 'browser-preview', data: previewOutcome });
+      setSelectedTarget(SIM_DEFAULT_CONNECT_ENDPOINT);
+      setLastPairingMethod('qr_mdns');
+      setIsPairingBusy(false);
+      return;
+    }
+
+    try {
+      const outcome = await invoke<PairingOutcome>('pair_wireless_from_qr', {
+        serviceName: qrSession.service_name,
+        passcode: qrSession.passcode,
+        useSimulator,
+      });
+      setPairingResult({
+        source: useSimulator ? 'tauri-sim' : 'tauri-live',
+        data: outcome,
+      });
+      setSelectedTarget(outcome.connected_endpoint ?? outcome.paired_endpoint);
+      setLastPairingMethod(outcome.method);
+    } catch (error: unknown) {
+      setPairingResult(null);
+      setPairingError(`QR pairing failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsPairingBusy(false);
+    }
+  }
+
+  async function handlePairWithCode(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setIsPairingBusy(true);
+    setPairingError(null);
+
+    const trimmedEndpoint = pairingEndpoint.trim();
+    const trimmedCode = pairingCode.trim();
+    const trimmedConnect = connectEndpoint.trim();
+
+    if (!trimmedEndpoint || !trimmedCode) {
+      setPairingError('Enter both a pairing IP:port and a pairing code.');
+      setIsPairingBusy(false);
+      return;
+    }
+
+    if (!hasTauriRuntime()) {
+      if (
+        useSimulator &&
+        (trimmedEndpoint !== SIM_DEFAULT_PAIR_ENDPOINT || trimmedCode !== SIM_DEFAULT_PAIR_CODE)
+      ) {
+        setPairingResult(null);
+        setPairingError(
+          `Offline simulator preview refused pairing: expected ${SIM_DEFAULT_PAIR_ENDPOINT} and code ${SIM_DEFAULT_PAIR_CODE}.`,
+        );
+        setIsPairingBusy(false);
+        return;
+      }
+
+      const resolvedConnect = trimmedConnect || SIM_DEFAULT_CONNECT_ENDPOINT;
+      const previewOutcome: PairingOutcome = {
+        method: 'pairing_code',
+        paired_endpoint: trimmedEndpoint,
+        connected_endpoint: resolvedConnect,
+        device_redacted: resolvedConnect,
+      };
+      setPairingResult({ source: 'browser-preview', data: previewOutcome });
+      setSelectedTarget(resolvedConnect);
+      setLastPairingMethod('pairing_code');
+      setIsPairingBusy(false);
+      return;
+    }
+
+    try {
+      const outcome = await invoke<PairingOutcome>('pair_wireless_with_code', {
+        endpoint: trimmedEndpoint,
+        pairingCode: trimmedCode,
+        connectEndpoint: trimmedConnect || null,
+        useSimulator,
+      });
+      setPairingResult({
+        source: useSimulator ? 'tauri-sim' : 'tauri-live',
+        data: outcome,
+      });
+      setSelectedTarget(outcome.connected_endpoint ?? outcome.paired_endpoint);
+      setLastPairingMethod(outcome.method);
+    } catch (error: unknown) {
+      setPairingResult(null);
+      setPairingError(`Pairing failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsPairingBusy(false);
+    }
+  }
+
+  async function handleDiscoverDevices() {
+    setIsDiscovering(true);
+    setDiscoveryError(null);
+
+    if (!hasTauriRuntime()) {
+      setDiscovery({
+        source: 'browser-preview',
+        data: {
+          devices: [
+            {
+              target: SIM_DEFAULT_CONNECT_ENDPOINT,
+              display_target: SIM_DEFAULT_CONNECT_ENDPOINT,
+              state: 'Device',
+              product: 'sim_prod',
+              model: 'RomPilot_Sim_Phone',
+              device: 'sim-device',
+              transport_mode: 'WirelessAdb',
+              is_wireless: true,
+            },
+          ],
+          mdns_services: [
+            {
+              instance_name: 'rompilot-sim-pair',
+              service_type: 'TlsPairing',
+              endpoint: SIM_DEFAULT_PAIR_ENDPOINT,
+            },
+          ],
+          m_dns_error_or_note:
+            'Offline Simulator Preview (outside Tauri): showing deterministic simulated discovery.',
+        },
+      });
+      setSelectedTarget(SIM_DEFAULT_CONNECT_ENDPOINT);
+      setIsDiscovering(false);
+      return;
+    }
+
+    try {
+      const response = await invoke<ScoutDiscoveryResponse>('discover_scout_devices', {
+        useSimulator,
+      });
+      setDiscovery({
+        source: useSimulator ? 'tauri-sim' : 'tauri-live',
+        data: response,
+      });
+      if (!selectedTarget && response.devices.length > 0) {
+        setSelectedTarget(response.devices[0].target);
+      }
+    } catch (error: unknown) {
+      setDiscovery(null);
+      setDiscoveryError(`Device discovery failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsDiscovering(false);
+    }
+  }
+
+  async function executeScoutScan(options: { forceSimulator: boolean }) {
+    const runSim = options.forceSimulator || useSimulator;
+    const scanTarget = options.forceSimulator ? null : selectedTarget.trim() || null;
+    const scanMethod = options.forceSimulator ? null : lastPairingMethod;
+
     setIsScanning(true);
     setScanError(null);
+    setExportStatus(null);
 
     if (!hasTauriRuntime()) {
       setScanResult({
         source: 'browser-preview',
-        data: OFFLINE_PREVIEW_RESPONSE,
+        data: buildOfflinePreviewScan(scanTarget, scanMethod),
       });
       setIsScanning(false);
       return;
     }
 
     try {
-      const response = await invoke<SimScanResponse>('run_sim_scan');
+      const result = await invoke<ScoutScanResultDto>('run_scout_scan', {
+        target: scanTarget,
+        pairingMethod: scanMethod,
+        useSimulator: runSim,
+      });
       setScanResult({
-        source: 'tauri',
-        data: response,
+        source: runSim ? 'tauri-sim' : 'tauri-live',
+        data: result,
       });
     } catch (error: unknown) {
-      const message = error instanceof Error ? error.message : String(error);
       setScanResult(null);
-      setScanError(`Simulator scan failed: ${message}`);
+      setScanError(`Scout scan failed: ${toErrorMessage(error)}`);
     } finally {
       setIsScanning(false);
     }
   }
 
+  function handleDownloadJson() {
+    if (!scanResult) {
+      return;
+    }
+    try {
+      triggerFileDownload(
+        'rompilot-scout-report.json',
+        scanResult.data.json_export,
+        'application/json;charset=utf-8',
+      );
+      setExportStatus('Downloaded rompilot-scout-report.json (sensitive fields redacted).');
+    } catch (error: unknown) {
+      setExportStatus(`JSON download failed: ${toErrorMessage(error)}`);
+    }
+  }
+
+  function handleDownloadMarkdown() {
+    if (!scanResult) {
+      return;
+    }
+    try {
+      triggerFileDownload(
+        'rompilot-scout-report.md',
+        scanResult.data.markdown_export,
+        'text/markdown;charset=utf-8',
+      );
+      setExportStatus('Downloaded rompilot-scout-report.md (sensitive fields redacted).');
+    } catch (error: unknown) {
+      setExportStatus(`Markdown download failed: ${toErrorMessage(error)}`);
+    }
+  }
+
+  async function handleCopyMarkdown() {
+    if (!scanResult) {
+      return;
+    }
+    if (!navigator.clipboard || typeof navigator.clipboard.writeText !== 'function') {
+      setExportStatus('Clipboard access is unavailable in this environment; use Download Markdown.');
+      return;
+    }
+    try {
+      await navigator.clipboard.writeText(scanResult.data.markdown_export);
+      setExportStatus('Copied Markdown report to clipboard.');
+    } catch (error: unknown) {
+      setExportStatus(`Copy failed: ${toErrorMessage(error)}`);
+    }
+  }
+
+  function renderSourceNotice(source: ScanSource, simulatorText: string, liveText: string) {
+    if (source === 'browser-preview') {
+      return (
+        <p className="notice notice-preview">
+          Offline Simulator Preview (outside Tauri): Tauri IPC is unavailable in a standalone
+          browser; no real phone was scanned.
+        </p>
+      );
+    }
+    if (source === 'tauri-sim') {
+      return <p className="notice notice-tauri">{simulatorText}</p>;
+    }
+    return <p className="notice notice-live">{liveText}</p>;
+  }
+
   return (
     <main className="app-shell">
       <header className="app-header">
-        <h1>RomPilot</h1>
-        <span className="badge">v0.0 Bedrock — Simulator Only</span>
+        <div>
+          <h1>RomPilot</h1>
+          <p className="subtitle">
+            Read-only wireless Android compatibility scout and evidence reporter
+          </p>
+        </div>
+        <span className="badge">v0.1 Scout — Read-Only Discovery</span>
       </header>
 
-      <section className="card" aria-labelledby="bedrock-truth-heading">
-        <h2 id="bedrock-truth-heading">Architecture &amp; Honest Limits</h2>
+      <section className="card" aria-labelledby="scout-limits-heading">
+        <h2 id="scout-limits-heading">Architecture &amp; Honest Limits</h2>
         <ul className="constraints-list">
           <li>
-            <strong>Wi-Fi for read-only discovery only; USB for flashing:</strong>{' '}
-            wireless ADB is used strictly for read-only device inspection, while any future
-            bootloader or fastboot flashing requires a USB cable.
+            <strong>Wi-Fi for read-only discovery only; USB for flashing:</strong> wireless ADB is
+            restricted strictly to pairing, mDNS discovery, and read-only device queries. Any
+            future flashing requires a wired USB cable.
           </li>
           <li>
-            <strong>Fail-closed verdicts carry evidence:</strong> unknown, incomplete, or
-            unverified device output refuses rather than guessing compatibility.
+            <strong>Zero write commands &amp; redacted serials:</strong> Scout executes only
+            allowlisted read-only commands via <code>ProcessTransport::scout_readonly()</code> or
+            the in-memory simulator, and serial numbers, IMEIs, accounts, and MAC addresses are
+            redacted.
           </li>
           <li>
-            <strong>No real hardware access in v0.0:</strong> real USB, ADB, fastboot, and
-            ROM downloads are disabled in Bedrock. Only the simulated device is exercised,
-            and sensitive fields such as serials are redacted in reports.
+            <strong>Explicit action &amp; fail-closed verdicts:</strong> no real phone is scanned
+            unless you explicitly click Pair, Discover, or Scan Device. Unknown or unverified
+            devices refuse fail-closed with evidence.
           </li>
         </ul>
+
+        <div className="mode-bar" role="group" aria-label="Transport Mode">
+          <span className="mode-label">Active Mode:</span>
+          <button
+            type="button"
+            className={useSimulator ? 'mode-button mode-button-active' : 'mode-button'}
+            aria-pressed={useSimulator}
+            onClick={() => switchRuntimeMode('simulator')}
+          >
+            Simulator (crates/sim)
+          </button>
+          <button
+            type="button"
+            className={!useSimulator ? 'mode-button mode-button-active' : 'mode-button'}
+            aria-pressed={!useSimulator}
+            onClick={() => switchRuntimeMode('live')}
+          >
+            Live Wireless ADB (Real Hardware)
+          </button>
+        </div>
+        {!useSimulator && (
+          <p className="notice notice-preview">
+            Live Wireless ADB selected: real <code>adb</code> read-only commands run only when you
+            click Pair, Discover, or Scan Device.
+          </p>
+        )}
       </section>
 
-      <section className="card" aria-labelledby="simulator-section-heading">
-        <h2 id="simulator-section-heading">Bedrock Simulator Check</h2>
+      <section className="card" aria-labelledby="pairing-heading">
+        <h2 id="pairing-heading">Wireless Pairing (WIFI:T:ADB QR &amp; Pairing Code)</h2>
+
+        <div className="pairing-layout">
+          <div className="pairing-panel">
+            <h3>Pair by QR Code</h3>
+            <p className="panel-hint">
+              On Android: Developer options &rarr; Wireless debugging &rarr; Pair device with QR
+              code.
+            </p>
+            <div className="actions-row">
+              <button
+                type="button"
+                className="primary-button"
+                onClick={handleGenerateQr}
+                disabled={isPairingBusy}
+              >
+                Generate Pairing QR
+              </button>
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={handlePairWithQr}
+                disabled={isPairingBusy || !qrSession}
+              >
+                Find &amp; Pair QR Phone
+              </button>
+            </div>
+
+            {qrSession && (
+              <div className="qr-box">
+                {qrSession.source === 'browser-preview' && (
+                  <p className="notice notice-preview">
+                    Offline Simulator Preview (outside Tauri): preview QR shown without Tauri IPC.
+                  </p>
+                )}
+                <img
+                  src={`data:image/svg+xml;charset=utf-8,${encodeURIComponent(qrSession.qr_svg)}`}
+                  alt={`Wireless ADB pairing QR code for ${qrSession.service_name}`}
+                  className="qr-image"
+                  width={200}
+                  height={200}
+                />
+                <p className="qr-meta">
+                  Service: <code>{qrSession.service_name}</code>
+                </p>
+                <p className="qr-meta">
+                  URI: <code>{qrSession.qr_uri}</code>
+                </p>
+              </div>
+            )}
+          </div>
+
+          <div className="pairing-panel">
+            <h3>Pair with 6-Digit Code</h3>
+            <p className="panel-hint">
+              Developer options &rarr; Wireless debugging &rarr; Pair device with pairing code.
+              {useSimulator &&
+                ` Simulator fixture uses ${SIM_DEFAULT_PAIR_ENDPOINT} and code ${SIM_DEFAULT_PAIR_CODE}.`}
+            </p>
+            <form className="pairing-form" onSubmit={handlePairWithCode}>
+              <label className="field-label" htmlFor="pairing-endpoint">
+                Pairing IP:port
+                <input
+                  id="pairing-endpoint"
+                  type="text"
+                  className="text-input"
+                  value={pairingEndpoint}
+                  onChange={(e) => setPairingEndpoint(e.target.value)}
+                  placeholder="192.168.50.10:37123"
+                />
+              </label>
+
+              <label className="field-label" htmlFor="pairing-code">
+                6-Digit Pairing Code
+                <input
+                  id="pairing-code"
+                  type="text"
+                  className="text-input"
+                  value={pairingCode}
+                  onChange={(e) => setPairingCode(e.target.value)}
+                  placeholder="654321"
+                />
+              </label>
+
+              <label className="field-label" htmlFor="connect-endpoint">
+                Connect IP:port (optional)
+                <input
+                  id="connect-endpoint"
+                  type="text"
+                  className="text-input"
+                  value={connectEndpoint}
+                  onChange={(e) => setConnectEndpoint(e.target.value)}
+                  placeholder="auto via mDNS"
+                />
+              </label>
+
+              <div className="actions-row">
+                <button type="submit" className="primary-button" disabled={isPairingBusy}>
+                  Pair with Code
+                </button>
+                {useSimulator && (
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={() => {
+                      setPairingEndpoint(SIM_DEFAULT_PAIR_ENDPOINT);
+                      setPairingCode(SIM_DEFAULT_PAIR_CODE);
+                      setConnectEndpoint('');
+                    }}
+                  >
+                    Fill Simulator Defaults
+                  </button>
+                )}
+              </div>
+            </form>
+          </div>
+        </div>
+
+        <div aria-live="polite">
+          {pairingError && (
+            <p className="notice notice-error" role="alert">
+              {pairingError}
+            </p>
+          )}
+          {pairingResult && (
+            <>
+              {renderSourceNotice(
+                pairingResult.source,
+                'Tauri Simulator Pairing (crates/sim): paired against SimulatedPhone only.',
+                'Live Wireless ADB Pairing: paired and connected over read-only Scout transport.',
+              )}
+              <dl className="scan-grid">
+                <div className="scan-field">
+                  <dt>Pairing Method</dt>
+                  <dd>{pairingResult.data.method}</dd>
+                </div>
+                <div className="scan-field">
+                  <dt>Paired Endpoint</dt>
+                  <dd>{pairingResult.data.paired_endpoint}</dd>
+                </div>
+                <div className="scan-field">
+                  <dt>Connected Endpoint</dt>
+                  <dd>{pairingResult.data.connected_endpoint ?? 'Not connected yet'}</dd>
+                </div>
+                <div className="scan-field">
+                  <dt>Redacted Target</dt>
+                  <dd>{pairingResult.data.device_redacted}</dd>
+                </div>
+              </dl>
+            </>
+          )}
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="discovery-heading">
+        <h2 id="discovery-heading">Device Discovery &amp; Read-Only Scan</h2>
         <div className="actions-row">
           <button
             type="button"
             className="primary-button"
-            onClick={handleRunSimScan}
+            onClick={handleDiscoverDevices}
+            disabled={isDiscovering || isScanning}
+          >
+            {isDiscovering ? 'Discovering…' : 'Discover Devices'}
+          </button>
+          <button
+            type="button"
+            className="secondary-button"
+            onClick={() => executeScoutScan({ forceSimulator: true })}
             disabled={isScanning}
           >
-            {isScanning ? 'Running Simulator Scan…' : 'Run Simulator Scan'}
+            {isScanning ? 'Scanning…' : 'Run Simulator Scout Scan'}
+          </button>
+          <button
+            type="button"
+            className="primary-button"
+            onClick={() => executeScoutScan({ forceSimulator: false })}
+            disabled={isScanning || (!useSimulator && !selectedTarget)}
+          >
+            Scan Selected Device
           </button>
         </div>
 
+        <div aria-live="polite">
+          {discoveryError && (
+            <p className="notice notice-error" role="alert">
+              {discoveryError}
+            </p>
+          )}
+
+          {discovery && (
+            <>
+              {renderSourceNotice(
+                discovery.source,
+                'Tauri Simulator Discovery (crates/sim): queried SimTransport::default() with zero real hardware access.',
+                'Live Wireless ADB Discovery: queried local adb devices -l and adb mdns services.',
+              )}
+              {discovery.data.m_dns_error_or_note && (
+                <p className="panel-hint">{discovery.data.m_dns_error_or_note}</p>
+              )}
+
+              <div className="discovery-columns">
+                <div>
+                  <h3>ADB Devices ({discovery.data.devices.length})</h3>
+                  {discovery.data.devices.length === 0 ? (
+                    <p className="panel-hint">
+                      No connected ADB devices reported yet. Pair wirelessly above or click Run
+                      Simulator Scout Scan.
+                    </p>
+                  ) : (
+                    <ul className="device-list">
+                      {discovery.data.devices.map((device) => {
+                        const isSelected = selectedTarget === device.target;
+                        return (
+                          <li
+                            key={device.target}
+                            className={isSelected ? 'device-item device-item-selected' : 'device-item'}
+                          >
+                            <div>
+                              <strong>{device.display_target}</strong>{' '}
+                              <span className="pill">{formatConnectionState(device.state)}</span>{' '}
+                              <span className="pill">{device.transport_mode}</span>
+                              <div className="panel-hint">
+                                Model: {device.model ?? 'unknown'} · Product:{' '}
+                                {device.product ?? 'unknown'}
+                              </div>
+                            </div>
+                            <button
+                              type="button"
+                              className="secondary-button"
+                              onClick={() => setSelectedTarget(device.target)}
+                            >
+                              {isSelected ? 'Selected' : 'Select'}
+                            </button>
+                          </li>
+                        );
+                      })}
+                    </ul>
+                  )}
+                </div>
+
+                <div>
+                  <h3>mDNS Services ({discovery.data.mdns_services.length})</h3>
+                  {discovery.data.mdns_services.length === 0 ? (
+                    <p className="panel-hint">No mDNS services listed.</p>
+                  ) : (
+                    <ul className="device-list">
+                      {discovery.data.mdns_services.map((svc) => (
+                        <li
+                          key={`${svc.instance_name}-${svc.endpoint}`}
+                          className="device-item"
+                        >
+                          <div>
+                            <strong>{svc.instance_name}</strong>{' '}
+                            <span className="pill">{formatMdnsType(svc.service_type)}</span>
+                            <div className="panel-hint">{svc.endpoint}</div>
+                          </div>
+                        </li>
+                      ))}
+                    </ul>
+                  )}
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="report-heading">
+        <h2 id="report-heading">Scan Report, Verdict &amp; Export</h2>
         <div aria-live="polite">
           {scanError && (
             <p className="notice notice-error" role="alert">
@@ -115,54 +948,172 @@ export default function App() {
             </p>
           )}
 
+          {!scanResult && !scanError && (
+            <p className="panel-hint">
+              Run a simulator or selected-device Scout scan to inspect the fail-closed verdict,
+              evidence items, and redacted JSON / Markdown exports.
+            </p>
+          )}
+
           {scanResult && (
             <>
-              <p
-                className={
-                  scanResult.source === 'tauri'
-                    ? 'notice notice-tauri'
-                    : 'notice notice-preview'
-                }
-              >
-                {scanResult.source === 'tauri'
-                  ? 'Tauri Simulator Result (crates/sim): simulated phone only — no real hardware was scanned.'
-                  : 'Offline Simulator Preview (outside Tauri): Tauri desktop IPC is unavailable in this browser context, so this deterministic preview is shown instead. No real phone was scanned.'}
-              </p>
+              {renderSourceNotice(
+                scanResult.source,
+                'Tauri Simulator Scan (crates/sim): simulated device only — hardware_verified is false.',
+                'Live Hardware Wireless ADB Scan: strictly read-only commands executed and serials redacted.',
+              )}
+
+              <div className="pills-row">
+                <span className="pill">
+                  Hardware Verified: {scanResult.data.report.hardware_verified ? 'Yes' : 'No'}
+                </span>
+                <span className="pill">
+                  Read-Only Verified: {scanResult.data.report.read_only_verified ? 'Yes' : 'No'}
+                </span>
+                <span className="pill">
+                  Commands Executed: {scanResult.data.report.commands_executed}
+                </span>
+                <span className="pill">
+                  Redacted: {scanResult.data.report.redacted ? 'Yes' : 'No'}
+                </span>
+              </div>
 
               <dl className="scan-grid">
                 <div className="scan-field">
                   <dt>Verdict</dt>
-                  <dd>{scanResult.data.verdict_kind}</dd>
+                  <dd>{scanResult.data.report.verdict_kind}</dd>
                 </div>
                 <div className="scan-field">
                   <dt>Verdict Reason</dt>
-                  <dd>{scanResult.data.verdict_reason}</dd>
+                  <dd>{scanResult.data.report.verdict_reason}</dd>
                 </div>
                 <div className="scan-field">
-                  <dt>Simulated Codename</dt>
-                  <dd>{scanResult.data.codename}</dd>
+                  <dt>Codename</dt>
+                  <dd>{scanResult.data.report.profile.codename}</dd>
                 </div>
                 <div className="scan-field">
-                  <dt>Simulated Model</dt>
-                  <dd>{scanResult.data.model}</dd>
+                  <dt>Model</dt>
+                  <dd>{scanResult.data.report.profile.model}</dd>
                 </div>
                 <div className="scan-field">
-                  <dt>Evidence Items</dt>
-                  <dd>{scanResult.data.evidence_count}</dd>
+                  <dt>SKU</dt>
+                  <dd>{scanResult.data.report.profile.sku ?? 'Unavailable'}</dd>
                 </div>
                 <div className="scan-field">
-                  <dt>Report Redacted</dt>
-                  <dd>{scanResult.data.redacted ? 'Yes' : 'No'}</dd>
+                  <dt>Android / Security Patch</dt>
+                  <dd>
+                    {scanResult.data.report.profile.android_version ?? 'Unavailable'} /{' '}
+                    {scanResult.data.report.profile.security_patch ?? 'Unavailable'}
+                  </dd>
                 </div>
                 <div className="scan-field">
-                  <dt>All Commands Read-Only</dt>
-                  <dd>{scanResult.data.all_commands_read_only ? 'Yes' : 'No'}</dd>
+                  <dt>Bootloader Unlocked</dt>
+                  <dd>{formatBoolOption(scanResult.data.report.profile.bootloader_unlocked)}</dd>
                 </div>
                 <div className="scan-field">
-                  <dt>Recorded Simulator Commands</dt>
-                  <dd>{scanResult.data.recorded_commands_count}</dd>
+                  <dt>Battery / A/B Slots</dt>
+                  <dd>
+                    {scanResult.data.report.profile.battery_percent !== null
+                      ? `${scanResult.data.report.profile.battery_percent}%`
+                      : 'Unavailable'}{' '}
+                    / {formatBoolOption(scanResult.data.report.profile.ab_slots)}
+                  </dd>
+                </div>
+                <div className="scan-field">
+                  <dt>Target (Redacted)</dt>
+                  <dd>{scanResult.data.report.target_display}</dd>
+                </div>
+                <div className="scan-field">
+                  <dt>Pairing Method</dt>
+                  <dd>{scanResult.data.report.pairing_method ?? 'None'}</dd>
                 </div>
               </dl>
+
+              {scanResult.data.report.evidence.length > 0 && (
+                <div className="subblock">
+                  <h3>Verdict Evidence ({scanResult.data.report.evidence.length})</h3>
+                  <ul className="evidence-list">
+                    {scanResult.data.report.evidence.map((item, idx) => (
+                      <li key={`${item.source}-${item.key}-${idx}`}>
+                        <code>
+                          {item.source}.{item.key}
+                        </code>{' '}
+                        = <span>{item.value}</span>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {scanResult.data.report.warnings.length > 0 && (
+                <div className="subblock">
+                  <h3>Warnings ({scanResult.data.report.warnings.length})</h3>
+                  <ul className="evidence-list">
+                    {scanResult.data.report.warnings.map((warning, idx) => (
+                      <li key={`${idx}-${warning}`}>{warning}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              <div className="subblock">
+                <h3>Export Report</h3>
+                <div className="actions-row">
+                  <button
+                    type="button"
+                    className="primary-button"
+                    onClick={handleDownloadJson}
+                  >
+                    Download JSON
+                  </button>
+                  <button
+                    type="button"
+                    className="primary-button"
+                    onClick={handleDownloadMarkdown}
+                  >
+                    Download Markdown
+                  </button>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    onClick={handleCopyMarkdown}
+                  >
+                    Copy Markdown
+                  </button>
+                </div>
+                {exportStatus && <p className="panel-hint">{exportStatus}</p>}
+
+                <div className="mode-bar" role="tablist" aria-label="Report Export Preview">
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeExportTab === 'markdown'}
+                    className={
+                      activeExportTab === 'markdown' ? 'mode-button mode-button-active' : 'mode-button'
+                    }
+                    onClick={() => setActiveExportTab('markdown')}
+                  >
+                    Markdown Preview
+                  </button>
+                  <button
+                    type="button"
+                    role="tab"
+                    aria-selected={activeExportTab === 'json'}
+                    className={
+                      activeExportTab === 'json' ? 'mode-button mode-button-active' : 'mode-button'
+                    }
+                    onClick={() => setActiveExportTab('json')}
+                  >
+                    JSON Preview
+                  </button>
+                </div>
+
+                <pre className="export-preview">
+                  {activeExportTab === 'markdown'
+                    ? scanResult.data.markdown_export
+                    : scanResult.data.json_export}
+                </pre>
+              </div>
             </>
           )}
         </div>
