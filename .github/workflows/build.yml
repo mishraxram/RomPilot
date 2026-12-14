@@ -42,7 +42,9 @@ jobs:
       - name: Rust toolchain
         run: |
           rustup toolchain install stable --profile minimal && rustup default stable
-          if [ "$RUNNER_OS" = "macOS" ]; then rustup target add aarch64-apple-darwin x86_64-apple-darwin; fi
+          if [ "$RUNNER_OS" = "macOS" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
+            rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          fi
       - uses: Swatinem/rust-cache@v2
       - name: Test and build installers
         working-directory: apps/desktop
@@ -50,7 +52,11 @@ jobs:
           npm ci
           npm run build
           cargo test --workspace --locked
-          npm run tauri build -- ${{ matrix.args }}
+          EXTRA_ARGS="${{ matrix.args }}"
+          if [ "$RUNNER_OS" = "macOS" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
+            EXTRA_ARGS=""
+          fi
+          npm run tauri build -- $EXTRA_ARGS
       - uses: actions/upload-artifact@v7
         with:
           name: app-${{ runner.os }}

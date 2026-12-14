@@ -847,17 +847,18 @@ fn validate_local_path_arg(path: &str) -> Result<(), TransportError> {
             "local path must not start with '-'".to_string(),
         ));
     }
-    if path.contains("..") {
+    if path.split(['/', '\\']).any(|seg| seg == "..") {
         return Err(TransportError::InvalidArgument(
-            "local path must not contain '..'".to_string(),
+            "local path must not contain '..' traversal segments".to_string(),
         ));
     }
-    // Host filesystem paths on Windows legitimately contain '\', ':', '(', ')', and spaces.
-    // Processes are spawned via argument arrays (never a shell), so only control chars and
-    // non-path shell operators need to be blocked here.
-    if path.chars().any(|c| {
-        c.is_control() || matches!(c, ';' | '&' | '|' | '$' | '`' | '<' | '>' | '\'' | '"')
-    }) {
+    // Host filesystem paths on Windows and macOS legitimately contain '\', ':', '(', ')', "'", '&',
+    // and spaces. Processes are spawned via argument arrays (never a shell), so only control chars
+    // and shell command-chaining operators need to be blocked here.
+    if path
+        .chars()
+        .any(|c| c.is_control() || matches!(c, ';' | '|' | '$' | '`' | '<' | '>' | '"'))
+    {
         return Err(TransportError::InvalidArgument(
             "local path contains control or unsafe characters".to_string(),
         ));
@@ -1141,20 +1142,24 @@ mod tests {
             CommandSpec::adb_pull(None, "/sdcard/DCIM/a.jpg", "C:\\tmp\\evil;rm"),
             Err(TransportError::InvalidArgument(_))
         ));
+        assert!(matches!(
+            CommandSpec::fastboot_flash_image(None, "boot", "C:\\tmp\\..\\evil.img", false),
+            Err(TransportError::InvalidArgument(_))
+        ));
 
         let win_flash = CommandSpec::fastboot_flash_image(
             None,
             "boot",
-            r"C:\Users\RUNNER~1\AppData\Local\Temp\rompilot (test)\boot.img",
+            r"C:\Users\O'Connor & Co\AppData\Local\Temp\rom..v1 (test)\boot.img",
             false,
         )
-        .expect("Windows backslash and spaced host image path should succeed");
+        .expect("Windows backslash, apostrophe, ampersand, and double-dot filename should succeed");
         assert_eq!(
             win_flash.fastboot_flash_args(),
             Some((
                 None,
                 "boot",
-                r"C:\Users\RUNNER~1\AppData\Local\Temp\rompilot (test)\boot.img"
+                r"C:\Users\O'Connor & Co\AppData\Local\Temp\rom..v1 (test)\boot.img"
             ))
         );
     }

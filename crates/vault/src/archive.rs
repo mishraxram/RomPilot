@@ -185,7 +185,8 @@ mod tests {
 
         let ok = validate_archive_member_path("./images/boot.img", ArchiveEntryKind::RegularFile)
             .expect("safe relative path succeeds");
-        assert_eq!(ok.to_string_lossy(), "images/boot.img");
+        assert_eq!(ok, std::path::PathBuf::from("images").join("boot.img"));
+        assert_eq!(ok.to_string_lossy().replace('\\', "/"), "images/boot.img");
     }
 
     #[test]
