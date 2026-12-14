@@ -449,7 +449,7 @@ fn verify_local_artifact_sha256(
 ) -> Result<ArtifactVerifyDto, String> {
     let trimmed_path = file_path.trim();
     let trimmed_sha = expected_sha256.trim().to_ascii_lowercase();
-    if trimmed_path.is_empty() || trimmed_path.contains("..") {
+    if trimmed_path.is_empty() || trimmed_path.split(['/', '\\']).any(|seg| seg == "..") {
         return Err("Provide a clean file path without '..' traversal.".to_string());
     }
 
