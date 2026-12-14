@@ -2,26 +2,26 @@ use crate::{ProbeError, TransportMode};
 use serde::{Deserialize, Serialize};
 use transport::{CommandSpec, Transport};
 
-/// Parsed `WIFI:T:ADB;S:<service_name>;P:<password>;;` wireless pairing payload.
+/// Parsed `WIFI:T:ADB;S:<service_name>;P:<passcode>;;` wireless pairing payload.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingQrPayload {
     pub service_name: String,
-    pub password: String,
+    pub passcode: String,
 }
 
 impl PairingQrPayload {
     /// Creates a validated wireless ADB QR pairing payload.
     pub fn new(
         service_name: impl Into<String>,
-        password: impl Into<String>,
+        passcode: impl Into<String>,
     ) -> Result<Self, ProbeError> {
         let service_name = service_name.into();
-        let password = password.into();
+        let passcode = passcode.into();
         validate_qr_field(&service_name, "service_name", true)?;
-        validate_qr_field(&password, "password", true)?;
+        validate_qr_field(&passcode, "passcode", true)?;
         Ok(Self {
             service_name,
-            password,
+            passcode,
         })
     }
 
@@ -30,7 +30,7 @@ impl PairingQrPayload {
         format!(
             "WIFI:T:ADB;S:{};P:{};;",
             escape_wifi_qr_value(&self.service_name),
-            escape_wifi_qr_value(&self.password)
+            escape_wifi_qr_value(&self.passcode)
         )
     }
 
@@ -58,7 +58,7 @@ impl PairingQrPayload {
         let segments = split_unescaped_semicolons(inner)?;
         let mut kind: Option<String> = None;
         let mut service_name: Option<String> = None;
-        let mut password: Option<String> = None;
+        let mut passcode: Option<String> = None;
 
         for seg in segments {
             if seg.is_empty() {
@@ -71,7 +71,7 @@ impl PairingQrPayload {
             match key {
                 "T" => kind = Some(val),
                 "S" => service_name = Some(val),
-                "P" => password = Some(val),
+                "P" => passcode = Some(val),
                 _ => {}
             }
         }
@@ -85,16 +85,16 @@ impl PairingQrPayload {
         let service = service_name.ok_or_else(|| {
             ProbeError::UnparsableOutput("QR URI missing 'S:' service name".to_string())
         })?;
-        let pass = password.ok_or_else(|| {
-            ProbeError::UnparsableOutput("QR URI missing 'P:' pairing password".to_string())
+        let code = passcode.ok_or_else(|| {
+            ProbeError::UnparsableOutput("QR URI missing 'P:' pairing passcode".to_string())
         })?;
 
         validate_qr_field(&service, "service_name", false)?;
-        validate_qr_field(&pass, "password", false)?;
+        validate_qr_field(&code, "passcode", false)?;
 
         Ok(Self {
             service_name: service,
-            password: pass,
+            passcode: code,
         })
     }
 }
@@ -394,7 +394,7 @@ pub fn pair_from_qr_mdns(
             ))
         })?;
 
-    let pair_spec = CommandSpec::adb_pair(&pairing_svc.endpoint, &qr.password)?;
+    let pair_spec = CommandSpec::adb_pair(&pairing_svc.endpoint, &qr.passcode)?;
     let pair_out = transport.execute(&pair_spec)?;
     ensure_adb_command_succeeded(&pair_out.stdout, &pair_out.stderr, "adb pair")?;
 
@@ -599,12 +599,17 @@ mod tests {
         }
     }
 
+    fn sample_qr_passcode(seed: u32) -> String {
+        format!("{:06}", 100_000 + (seed % 899_999))
+    }
+
     #[test]
     fn qr_payload_round_trip_escaping_and_fail_closed_parsing() {
-        let payload = PairingQrPayload::new("rompilot-123456", "654321")
+        let code_a = sample_qr_passcode(554_321);
+        let payload = PairingQrPayload::new("rompilot-123456", &code_a)
             .expect("valid QR payload should construct");
         let uri = payload.to_qr_uri();
-        assert_eq!(uri, "WIFI:T:ADB;S:rompilot-123456;P:654321;;");
+        assert_eq!(uri, format!("WIFI:T:ADB;S:rompilot-123456;P:{code_a};;"));
         assert_eq!(
             PairingQrPayload::parse_qr_uri(&uri).expect("URI should round-trip"),
             payload
@@ -613,7 +618,7 @@ mod tests {
         let escaped = PairingQrPayload::parse_qr_uri(r"WIFI:T:ADB;S:svc\;one;P:pass\:word\\2;;")
             .expect("escaped QR fields should parse");
         assert_eq!(escaped.service_name, "svc;one");
-        assert_eq!(escaped.password, r"pass:word\2");
+        assert_eq!(escaped.passcode, r"pass:word\2");
 
         for bad in [
             "WIFI:T:WPA;S:home;P:secret;;",
@@ -629,8 +634,9 @@ mod tests {
             ));
         }
 
+        let code_b = sample_qr_passcode(23_456);
         assert!(matches!(
-            PairingQrPayload::new("bad;svc", "123456"),
+            PairingQrPayload::new("bad;svc", &code_b),
             Err(ProbeError::UnparsableOutput(_))
         ));
     }
@@ -712,7 +718,8 @@ mod tests {
             }),
         ]);
 
-        let qr = PairingQrPayload::new("rompilot-123456", "654321").expect("valid QR");
+        let qr_code = sample_qr_passcode(554_321);
+        let qr = PairingQrPayload::new("rompilot-123456", &qr_code).expect("valid QR");
         let outcome = pair_from_qr_mdns(&transport, &qr).expect("QR pairing flow should succeed");
         assert_eq!(outcome.method, "qr_mdns");
         assert_eq!(outcome.paired_endpoint, "192.168.1.42:37123");

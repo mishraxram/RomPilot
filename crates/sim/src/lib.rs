@@ -6,9 +6,23 @@ use probe::{
 };
 use registry::Registry;
 use serde::{Deserialize, Serialize};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 use transport::{CommandOutput, CommandSpec, Transport, TransportError, TransportProgram};
 use verdict::Verdict;
+
+static SIM_TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+fn next_ephemeral_sim_qr_passcode() -> String {
+    let seq = SIM_TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.subsec_nanos() as u64)
+        .unwrap_or(1);
+    let mixed = (nanos ^ seq.wrapping_mul(0x9E37_79B9_7F4A_7C15)) % 900_000 + 100_000;
+    format!("sim-{mixed:06}")
+}
 
 /// Faults injected by [`SimTransport`] to verify fail-closed error handling.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -34,7 +48,7 @@ pub struct SimulatedPhone {
     pub pairing_endpoint: String,
     pub pairing_code: String,
     pub qr_service_name: String,
-    pub qr_password: String,
+    pub qr_passcode: String,
     pub connect_endpoint: String,
     pub manufacturer: String,
     pub cpu_abi: String,
@@ -55,7 +69,7 @@ impl Default for SimulatedPhone {
             pairing_endpoint: "192.168.50.10:37123".to_string(),
             pairing_code: "654321".to_string(),
             qr_service_name: "rompilot-sim-pair".to_string(),
-            qr_password: "simpairpass".to_string(),
+            qr_passcode: next_ephemeral_sim_qr_passcode(),
             connect_endpoint: "192.168.50.10:41234".to_string(),
             manufacturer: "RomPilot Sim Mfg".to_string(),
             cpu_abi: "arm64-v8a".to_string(),
@@ -226,7 +240,7 @@ impl Transport for SimTransport {
             (TransportProgram::Adb, ["pair", ep, code]) => {
                 let valid_ep = *ep == self.phone.pairing_endpoint;
                 let valid_code =
-                    *code == self.phone.pairing_code || *code == self.phone.qr_password;
+                    *code == self.phone.pairing_code || *code == self.phone.qr_passcode;
                 if valid_ep && valid_code {
                     self.set_paired(true);
                     Ok(CommandOutput {
@@ -537,7 +551,7 @@ mod tests {
     fn scout_qr_pair_and_scan_exports_redacted_json_and_markdown() {
         let phone = SimulatedPhone::default();
         let raw_serial = phone.fake_serial.clone();
-        let qr = PairingQrPayload::new(&phone.qr_service_name, &phone.qr_password)
+        let qr = PairingQrPayload::new(&phone.qr_service_name, &phone.qr_passcode)
             .expect("default QR credentials should be valid");
 
         let outcome = super::run_fake_scout_qr_pair_and_scan(phone, &qr)
