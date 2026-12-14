@@ -1,0 +1,74 @@
+name: Nightly Release
+
+on:
+  workflow_run:
+    workflows: ["Build & Notify"]
+    branches: [main]
+    types: [completed]
+
+concurrency:
+  group: nightly-${{ github.event.workflow_run.head_branch }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  nightly:
+    if: github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_branch == 'main'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          pattern: app-*
+          path: downloaded
+          merge-multiple: true
+          run-id: ${{ github.event.workflow_run.id }}
+          github-token: ${{ github.token }}
+      - name: Give files stable names
+        run: |
+          mkdir dist
+          find downloaded -type f | while read -r f; do
+            case "$f" in
+              *.exe) n=windows-setup.exe ;;
+              *.msi) n=windows.msi ;;
+              *.deb) n=linux.deb ;;
+              *.rpm) n=linux.rpm ;;
+              *.AppImage) n=linux.AppImage ;;
+              *.dmg) n=macos.dmg ;;
+              *) continue ;;
+            esac
+            cp "$f" "dist/RomPilot-nightly-$n"
+          done
+          (cd dist && sha256sum -- * > SHA256SUMS)
+      - name: Replace the nightly pre-release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TARGET_SHA: ${{ github.event.workflow_run.head_sha }}
+        run: |
+          gh release delete nightly --yes --cleanup-tag 2>/dev/null || true
+          gh release create nightly dist/* --prerelease --latest=false --target "$TARGET_SHA" \
+            --title "Nightly ${TARGET_SHA::7}" \
+            --notes "Unstable, unsigned build of main. For testing only."
+      - name: Send installers to Telegram
+        continue-on-error: true
+        env:
+          BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TOPIC_ID: ${{ secrets.TELEGRAM_TOPIC_ID }}
+        run: |
+          [ -n "$BOT_TOKEN" ] && [ -n "$CHAT_ID" ] || { echo "Telegram not configured."; exit 0; }
+          for f in dist/*; do
+            # The Telegram Bot API rejects uploads above 50 MB.
+            if [ "$(stat -c%s "$f")" -ge 50000000 ]; then echo "$f is too large; see the nightly release."; continue; fi
+            curl -sS --fail -o /dev/null -F chat_id="$CHAT_ID" ${TOPIC_ID:+-F message_thread_id="$TOPIC_ID"} \
+              -F document=@"$f" "https://api.telegram.org/bot${BOT_TOKEN}/sendDocument" || echo "::warning::Upload failed: $f"
+          done
