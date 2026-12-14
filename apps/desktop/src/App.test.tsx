@@ -83,7 +83,7 @@ describe('App (v0.1 Scout)', () => {
         'generate_pairing_qr',
         expect.objectContaining({
           serviceName: expect.stringMatching(/^rompilot-[0-9a-f]{12}$/),
-          password: expect.stringMatching(/^[A-Z2-9]{12}$/),
+          passcode: expect.stringMatching(/^[A-Z2-9]{12}$/),
         }),
       );
     });

@@ -113,7 +113,7 @@ type ExportTab = 'markdown' | 'json';
 interface QrSessionState {
   source: ScanSource;
   service_name: string;
-  password: string;
+  passcode: string;
   qr_uri: string;
   qr_svg: string;
 }
@@ -145,21 +145,21 @@ function hasTauriRuntime(): boolean {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window;
 }
 
-function generateCryptoSession(): { serviceName: string; password: string } {
+function generateCryptoSession(): { serviceName: string; passcode: string } {
   const hexBytes = new Uint8Array(6);
   const passBytes = new Uint8Array(12);
   window.crypto.getRandomValues(hexBytes);
   window.crypto.getRandomValues(passBytes);
 
   const hex = Array.from(hexBytes, (b) => b.toString(16).padStart(2, '0')).join('');
-  const password = Array.from(
+  const passcode = Array.from(
     passBytes,
     (b) => PASSWORD_ALPHABET[b % PASSWORD_ALPHABET.length],
   ).join('');
 
   return {
     serviceName: `rompilot-${hex}`,
-    password,
+    passcode,
   };
 }
 
@@ -316,14 +316,14 @@ export default function App() {
   async function handleGenerateQr() {
     setIsPairingBusy(true);
     setPairingError(null);
-    const { serviceName, password } = generateCryptoSession();
+    const { serviceName, passcode } = generateCryptoSession();
 
     if (!hasTauriRuntime()) {
-      const qr_uri = `WIFI:T:ADB;S:${serviceName};P:${password};;`;
+      const qr_uri = `WIFI:T:ADB;S:${serviceName};P:${passcode};;`;
       setQrSession({
         source: 'browser-preview',
         service_name: serviceName,
-        password,
+        passcode,
         qr_uri,
         qr_svg: PREVIEW_QR_SVG,
       });
@@ -334,12 +334,12 @@ export default function App() {
     try {
       const response = await invoke<PairingQrResponse>('generate_pairing_qr', {
         serviceName,
-        password,
+        passcode,
       });
       setQrSession({
         source: useSimulator ? 'tauri-sim' : 'tauri-live',
         service_name: response.service_name,
-        password,
+        passcode,
         qr_uri: response.qr_uri,
         qr_svg: response.qr_svg,
       });
@@ -376,7 +376,7 @@ export default function App() {
     try {
       const outcome = await invoke<PairingOutcome>('pair_wireless_from_qr', {
         serviceName: qrSession.service_name,
-        password: qrSession.password,
+        passcode: qrSession.passcode,
         useSimulator,
       });
       setPairingResult({

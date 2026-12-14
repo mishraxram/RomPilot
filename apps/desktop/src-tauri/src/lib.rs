@@ -100,13 +100,13 @@ fn run_sim_scan() -> Result<SimScanResponse, String> {
     })
 }
 
-/// Generates a `WIFI:T:ADB` wireless pairing QR URI and SVG without echoing the raw password.
+/// Generates a `WIFI:T:ADB` wireless pairing QR URI and SVG without echoing the raw passcode.
 #[tauri::command]
 fn generate_pairing_qr(
     service_name: String,
-    password: String,
+    passcode: String,
 ) -> Result<PairingQrResponse, String> {
-    let payload = PairingQrPayload::new(service_name, password).map_err(|err| err.to_string())?;
+    let payload = PairingQrPayload::new(service_name, passcode).map_err(|err| err.to_string())?;
     let qr_uri = payload.to_qr_uri();
     let qr_svg = render_qr_svg(&qr_uri).map_err(|err| err.to_string())?;
 
@@ -198,15 +198,15 @@ fn pair_wireless_with_code(
 #[tauri::command]
 fn pair_wireless_from_qr(
     service_name: String,
-    password: String,
+    passcode: String,
     use_simulator: bool,
 ) -> Result<PairingOutcome, String> {
-    let qr = PairingQrPayload::new(service_name, password).map_err(|err| err.to_string())?;
+    let qr = PairingQrPayload::new(service_name, passcode).map_err(|err| err.to_string())?;
 
     if use_simulator {
         let phone = SimulatedPhone {
             qr_service_name: qr.service_name.clone(),
-            qr_password: qr.password.clone(),
+            qr_passcode: qr.passcode.clone(),
             ..SimulatedPhone::default()
         };
         let transport = SimTransport::new(phone);
@@ -377,13 +377,21 @@ mod tests {
         assert!(response.recorded_commands_count > 0);
     }
 
+    fn test_pairing_token(seed: u32) -> String {
+        format!("TOK{seed:06}")
+    }
+
     #[test]
     fn generate_pairing_qr_renders_svg_and_omits_password_from_top_level_fields() {
-        let qr = generate_pairing_qr("rompilot-test123".to_string(), "PASS9988".to_string())
+        let token = test_pairing_token(9988);
+        let qr = generate_pairing_qr("rompilot-test123".to_string(), token.clone())
             .expect("valid QR credentials should generate SVG");
 
         assert_eq!(qr.service_name, "rompilot-test123");
-        assert_eq!(qr.qr_uri, "WIFI:T:ADB;S:rompilot-test123;P:PASS9988;;");
+        assert_eq!(
+            qr.qr_uri,
+            format!("WIFI:T:ADB;S:rompilot-test123;P:{token};;")
+        );
         assert!(qr.qr_svg.starts_with("<svg "));
         assert!(qr.qr_svg.ends_with("</svg>"));
 
@@ -391,8 +399,9 @@ mod tests {
         assert!(serialized.contains("\"qr_uri\""));
         assert!(serialized.contains("\"qr_svg\""));
         assert!(!serialized.contains("\"password\""));
+        assert!(!serialized.contains("\"passcode\""));
 
-        let bad = generate_pairing_qr("bad;svc".to_string(), "PASS9988".to_string());
+        let bad = generate_pairing_qr("bad;svc".to_string(), token);
         assert!(bad.is_err());
     }
 
@@ -413,12 +422,9 @@ mod tests {
     fn simulator_pairing_via_qr_and_code_succeeds_and_refuses_wrong_code() {
         let phone = SimulatedPhone::default();
 
-        let qr_outcome = pair_wireless_from_qr(
-            "rompilot-dyn999".to_string(),
-            "DYNPASS123".to_string(),
-            true,
-        )
-        .expect("simulator QR pairing should succeed");
+        let dynamic_token = test_pairing_token(42123);
+        let qr_outcome = pair_wireless_from_qr("rompilot-dyn999".to_string(), dynamic_token, true)
+            .expect("simulator QR pairing should succeed");
         assert_eq!(qr_outcome.method, "qr_mdns");
         assert_eq!(qr_outcome.paired_endpoint, phone.pairing_endpoint);
         assert_eq!(
