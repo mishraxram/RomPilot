@@ -175,10 +175,42 @@ pub fn build_verified_plan(
     let Some(recipe) = &assessment.matched_recipe else {
         return Err(PlannerError::UnverifiedRegistry);
     };
-    if !recipe.roms.iter().any(|rom| rom.sha256 == rom_sha256) {
+    let Some(selected_rom) = recipe.roms.iter().find(|rom| rom.sha256 == rom_sha256) else {
         return Err(PlannerError::InvalidArtifactDigest(
             "ROM archive not listed in matched signed recipe",
         ));
+    };
+    if let Some(req_arb) = selected_rom.min_anti_rollback {
+        match profile.anti_rollback_index {
+            Some(current) if current >= req_arb => {}
+            Some(current) => {
+                return Err(PlannerError::InvariantViolation(format!(
+                    "device anti-rollback index ({current}) is below selected ROM floor ({req_arb}) (S6)"
+                )));
+            }
+            None => {
+                return Err(PlannerError::InvariantViolation(format!(
+                    "device anti-rollback index is unknown; selected ROM requires >= {req_arb} (S6)"
+                )));
+            }
+        }
+    }
+    if let Some(stock) = &recipe.stock_restore {
+        if let Some(stock_arb) = stock.min_anti_rollback {
+            match profile.anti_rollback_index {
+                Some(current) if current >= stock_arb => {}
+                Some(current) => {
+                    return Err(PlannerError::InvariantViolation(format!(
+                        "device anti-rollback index ({current}) is below stock restore floor ({stock_arb}) (S4, S6)"
+                    )));
+                }
+                None => {
+                    return Err(PlannerError::InvariantViolation(format!(
+                        "device anti-rollback index is unknown; stock restore requires >= {stock_arb} (S4, S6)"
+                    )));
+                }
+            }
+        }
     }
     if !recipe.actions.contains(&RecipeActionKind::FlashPartition) {
         return Err(PlannerError::InvariantViolation(
@@ -269,8 +301,9 @@ mod tests {
     use super::{build_verified_plan, validate_plan_invariants, PlanAction, PlannerError};
     use probe::{DeviceProfile, TransportMode};
     use registry::{
-        BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, HardwareAttestation, RecipeActionKind,
-        Registry, RomEntry, UnlockPolicy, VariantConstraints,
+        BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, EphemeralSigningKey,
+        HardwareAttestation, RecipeActionKind, Registry, RomEntry, SignedRegistryBundle,
+        UnlockPolicy, VariantConstraints,
     };
     use std::collections::BTreeMap;
     use verdict::{assess, EvidenceItem, Verdict};
@@ -374,7 +407,16 @@ mod tests {
             variant_constraints: VariantConstraints::default(),
             hardware_attestation: HardwareAttestation::default(),
         };
-        let registry = Registry::from_verified_recipes(vec![recipe]);
+        let signer = EphemeralSigningKey::from_seed([0x41; 32]);
+        let bundle = SignedRegistryBundle::sign_with(
+            "planner-test-key",
+            "2026-12-14T12:00:00Z",
+            &[recipe],
+            &signer,
+        )
+        .expect("planner test bundle signs");
+        let registry = Registry::from_signed_bundle(&bundle, &signer.verifying_key())
+            .expect("planner test bundle verifies");
         let profile = test_profile(Some(true));
         let assessment = assess(&profile, &registry);
 
@@ -387,5 +429,18 @@ mod tests {
             Err(PlannerError::InvalidArtifactDigest(_))
         ));
         assert!(build_verified_plan(&profile, &assessment, &stock_sha, &rom_sha, true).is_ok());
+
+        let mut missing_arb = profile.clone();
+        missing_arb.anti_rollback_index = None;
+        assert!(matches!(
+            build_verified_plan(&missing_arb, &assessment, &stock_sha, &rom_sha, true),
+            Err(PlannerError::InvariantViolation(_))
+        ));
+        let mut low_arb = profile;
+        low_arb.anti_rollback_index = Some(0);
+        assert!(matches!(
+            build_verified_plan(&low_arb, &assessment, &stock_sha, &rom_sha, true),
+            Err(PlannerError::InvariantViolation(_))
+        ));
     }
 }

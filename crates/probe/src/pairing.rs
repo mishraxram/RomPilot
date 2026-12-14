@@ -1,12 +1,22 @@
 use crate::{ProbeError, TransportMode};
 use serde::{Deserialize, Serialize};
+use std::fmt;
 use transport::{CommandSpec, Transport, ADB_SIDELOAD_STATE_LABEL};
 
 /// Parsed `WIFI:T:ADB;S:<service_name>;P:<passcode>;;` wireless pairing payload.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PairingQrPayload {
     pub service_name: String,
     pub passcode: String,
+}
+
+impl fmt::Debug for PairingQrPayload {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("PairingQrPayload")
+            .field("service_name", &self.service_name)
+            .field("passcode", &"[REDACTED]")
+            .finish()
+    }
 }
 
 impl PairingQrPayload {
@@ -592,7 +602,7 @@ mod tests {
 
     impl Transport for QueuedTransport {
         fn execute(&self, spec: &CommandSpec) -> Result<CommandOutput, TransportError> {
-            assert!(spec.read_only);
+            assert!(spec.is_read_only());
             self.recorded.borrow_mut().push(spec.clone());
             self.responses
                 .borrow_mut()
@@ -610,6 +620,10 @@ mod tests {
         let code_a = sample_qr_passcode(554_321);
         let payload = PairingQrPayload::new("rompilot-123456", &code_a)
             .expect("valid QR payload should construct");
+        assert!(
+            !format!("{payload:?}").contains(&code_a),
+            "PairingQrPayload Debug output must redact passcode"
+        );
         let uri = payload.to_qr_uri();
         assert_eq!(uri, format!("WIFI:T:ADB;S:rompilot-123456;P:{code_a};;"));
         assert_eq!(

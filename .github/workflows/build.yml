@@ -45,14 +45,15 @@ jobs:
           if [ "$RUNNER_OS" = "macOS" ] && [ "$GITHUB_REF" = "refs/heads/main" ]; then
             rustup target add aarch64-apple-darwin x86_64-apple-darwin
           fi
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Test and build installers
         working-directory: apps/desktop
+        env:
+          EXTRA_ARGS: ${{ matrix.args }}
         run: |
           npm ci
           npm run build
           cargo test --workspace --locked
-          EXTRA_ARGS="${{ matrix.args }}"
           if [ "$RUNNER_OS" = "macOS" ] && [ "$GITHUB_REF" != "refs/heads/main" ]; then
             EXTRA_ARGS=""
           fi

@@ -1,7 +1,9 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod armor;
 pub mod fleet;
 
+pub use armor::{run_sim_armor_suite, SimArmorCheckResult, SimArmorSuiteReport};
 pub use fleet::{
     run_sim_fleet_family, run_sim_fleet_suite, SimFleetFamilyGateResult, SimFleetSuiteReport,
 };
@@ -224,7 +226,7 @@ impl Transport for SimTransport {
             FaultMode::Timeout => return Err(TransportError::Timeout),
             FaultMode::UnsupportedCommand => {
                 return Err(TransportError::NonZeroExit {
-                    program: spec.program.binary_name().to_string(),
+                    program: spec.program().binary_name().to_string(),
                     code: 127,
                     stderr: "simulated unsupported command".to_string(),
                 });
@@ -241,8 +243,8 @@ impl Transport for SimTransport {
 
         spec.validate_scout_safe()?;
 
-        let arg_refs: Vec<&str> = spec.args.iter().map(String::as_str).collect();
-        match (spec.program, arg_refs.as_slice()) {
+        let arg_refs: Vec<&str> = spec.args().iter().map(String::as_str).collect();
+        match (spec.program(), arg_refs.as_slice()) {
             (TransportProgram::Adb, ["mdns", "check"]) => Ok(CommandOutput {
                 status_code: 0,
                 stdout: "mdns daemon version [RomPilot Sim mDNS 0.1]\n".to_string(),
@@ -354,7 +356,7 @@ impl Transport for SimTransport {
                 })
             }
             _ => Err(TransportError::NonZeroExit {
-                program: spec.program.binary_name().to_string(),
+                program: spec.program().binary_name().to_string(),
                 code: 1,
                 stderr: "unsupported simulated command".to_string(),
             }),
@@ -395,7 +397,7 @@ pub fn run_fake_scan(phone: SimulatedPhone) -> Result<SimScanOutcome, ProbeError
     let verdict = verdict::evaluate(&report.profile, &Registry::empty());
     let commands = transport.recorded_commands();
     let recorded_commands_count = commands.len();
-    let all_commands_read_only = !commands.is_empty() && commands.iter().all(|c| c.read_only);
+    let all_commands_read_only = !commands.is_empty() && commands.iter().all(|c| c.is_read_only());
 
     Ok(SimScanOutcome {
         report,
@@ -475,7 +477,7 @@ fn build_scout_outcome(
     let all_commands_read_only = !commands.is_empty()
         && commands
             .iter()
-            .all(|cmd| cmd.read_only && cmd.validate_scout_safe().is_ok());
+            .all(|cmd| cmd.is_read_only() && cmd.validate_scout_safe().is_ok());
     let pairing_method = pairing.as_ref().map(|p| p.method.clone());
 
     let scout_report = ScoutReport::new(
@@ -1524,7 +1526,7 @@ impl Transport for SimLifelineUsbTransport {
                 if guard.in_bootloader {
                     return Err(TransportError::Disconnected);
                 }
-                let key = spec.args.last().map(String::as_str).unwrap_or("");
+                let key = spec.args().last().map(String::as_str).unwrap_or("");
                 let val = match key {
                     "ro.product.device" => self.codename.clone(),
                     "ro.product.model" => self.model.clone(),
@@ -1650,7 +1652,7 @@ impl Transport for SimLifelineUsbTransport {
                 })
             }
             _ => Err(TransportError::NonZeroExit {
-                program: spec.program.binary_name().to_string(),
+                program: spec.program().binary_name().to_string(),
                 code: 1,
                 stderr: "unsupported command in lifeline sim transport".to_string(),
             }),
@@ -1855,7 +1857,7 @@ fn run_sim_lifeline_in_dir(
             let zero_writes = transport
                 .state
                 .lock()
-                .map(|g| g.commands.iter().all(|c| c.read_only))
+                .map(|g| g.commands.iter().all(|c| c.is_read_only()))
                 .unwrap_or(false);
             Ok(SimLifelineRunResult {
                 run_index,
@@ -2128,7 +2130,7 @@ impl Transport for SimFirstFlightUsbTransport {
                 {
                     return Err(TransportError::Disconnected);
                 }
-                let key = spec.args.last().map(String::as_str).unwrap_or("");
+                let key = spec.args().last().map(String::as_str).unwrap_or("");
                 let val = match key {
                     "ro.product.device" => self.codename.clone(),
                     "ro.product.model" => self.model.clone(),
@@ -2291,7 +2293,7 @@ impl Transport for SimFirstFlightUsbTransport {
                 })
             }
             _ => Err(TransportError::NonZeroExit {
-                program: spec.program.binary_name().to_string(),
+                program: spec.program().binary_name().to_string(),
                 code: 1,
                 stderr: "unsupported command in first flight sim".to_string(),
             }),
@@ -2499,7 +2501,7 @@ fn run_sim_first_flight_in_dir(
             let zero_writes = transport
                 .state
                 .lock()
-                .map(|g| g.commands.iter().all(|c| c.read_only))
+                .map(|g| g.commands.iter().all(|c| c.is_read_only()))
                 .unwrap_or(false);
             Ok(SimFirstFlightRunResult {
                 run_index,

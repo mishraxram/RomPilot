@@ -35,6 +35,21 @@ const CRITICAL_PARTITIONS_S8: &[&str] = &[
     "imagefv",
     "multiimgoem",
     "multiimgqti",
+    "frp",
+    "persist",
+    "devinfo",
+    "modemst1",
+    "modemst2",
+    "fsg",
+    "fsc",
+    "efs",
+    "nvram",
+    "sbl1",
+    "rpm",
+    "preloader",
+    "lk",
+    "pvmfw",
+    "super",
 ];
 
 /// Typed, strongly classified command intent for [`CommandSpec`] (S11).
@@ -90,14 +105,75 @@ impl fmt::Display for TransportProgram {
 }
 
 /// Typed, argument-array command specification executed by [`Transport`].
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// Fields are intentionally private and `Deserialize` is withheld so every
+/// instance must come from a validated constructor enforcing S7/S8/S11.
+#[derive(Clone, PartialEq, Eq, Serialize)]
 pub struct CommandSpec {
-    pub program: TransportProgram,
-    pub args: Vec<String>,
-    pub read_only: bool,
+    program: TransportProgram,
+    args: Vec<String>,
+    read_only: bool,
+}
+
+impl fmt::Debug for CommandSpec {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let redacted_args: Vec<&str> = match (self.program, self.args.as_slice()) {
+            (TransportProgram::Adb, [cmd, ep, _code]) if cmd == "pair" => {
+                vec![cmd.as_str(), ep.as_str(), "[REDACTED]"]
+            }
+            (TransportProgram::Fastboot, [oem, unlock, _key])
+                if oem == "oem" && unlock == "unlock" =>
+            {
+                vec![oem.as_str(), unlock.as_str(), "[REDACTED]"]
+            }
+            (TransportProgram::Fastboot, [dash_s, _target, oem, unlock, _key])
+                if dash_s == "-s" && oem == "oem" && unlock == "unlock" =>
+            {
+                vec![
+                    dash_s.as_str(),
+                    "[REDACTED]",
+                    oem.as_str(),
+                    unlock.as_str(),
+                    "[REDACTED]",
+                ]
+            }
+            _ => self
+                .args
+                .iter()
+                .enumerate()
+                .map(|(idx, arg)| {
+                    if idx > 0 && self.args.get(idx - 1).map(String::as_str) == Some("-s") {
+                        "[REDACTED]"
+                    } else {
+                        arg.as_str()
+                    }
+                })
+                .collect(),
+        };
+        f.debug_struct("CommandSpec")
+            .field("program", &self.program)
+            .field("action", &self.action_kind())
+            .field("args", &redacted_args)
+            .field("read_only", &self.read_only)
+            .finish()
+    }
 }
 
 impl CommandSpec {
+    /// Returns the target CLI program for this command specification.
+    pub fn program(&self) -> TransportProgram {
+        self.program
+    }
+
+    /// Returns the validated argument array passed directly without a shell.
+    pub fn args(&self) -> &[String] {
+        &self.args
+    }
+
+    /// Returns whether this command is marked read-only.
+    pub fn is_read_only(&self) -> bool {
+        self.read_only
+    }
     /// Builds a read-only `adb shell getprop <key>` specification after validating `key`.
     pub fn adb_getprop(key: &str) -> Result<Self, TransportError> {
         Self::adb_getprop_for(None, key)
@@ -626,11 +702,11 @@ impl CommandSpec {
 
     /// Verifies that this command is strictly allowlisted for read-only v0.1 Scout usage.
     pub fn validate_scout_safe(&self) -> Result<(), TransportError> {
+        let action = self.action_kind();
         if !self.read_only {
             return Err(TransportError::WriteCommandBlocked(format!(
-                "{} {} (read_only=false)",
-                self.program,
-                self.args.join(" ")
+                "{} {action:?} (read_only=false)",
+                self.program
             )));
         }
 
@@ -667,19 +743,14 @@ impl CommandSpec {
                 .and_then(|()| validate_identifier(var, "fastboot getvar variable")),
             _ => {
                 return Err(TransportError::WriteCommandBlocked(format!(
-                    "{} {}",
-                    self.program,
-                    self.args.join(" ")
+                    "{} {action:?}",
+                    self.program
                 )));
             }
         };
 
         allowed.map_err(|err| {
-            TransportError::WriteCommandBlocked(format!(
-                "{} {}: {err}",
-                self.program,
-                self.args.join(" ")
-            ))
+            TransportError::WriteCommandBlocked(format!("{} {action:?}: {err}", self.program))
         })
     }
 }
@@ -1107,8 +1178,21 @@ mod tests {
         assert!(is_critical_bootloader_or_modem_partition("radio"));
         assert!(!is_critical_bootloader_or_modem_partition("boot_a"));
 
-        // S8: block bootloader/modem writes unless reviewed recipe explicitly sets allow_critical_partition.
-        for crit in ["bootloader", "bootloader_a", "radio_b", "modem"] {
+        // S8: block bootloader/modem/critical writes unless reviewed recipe explicitly sets allow_critical_partition.
+        for crit in [
+            "bootloader",
+            "bootloader_a",
+            "radio_b",
+            "modem",
+            "frp",
+            "persist",
+            "devinfo",
+            "modemst1",
+            "efs",
+            "nvram",
+            "pvmfw",
+            "super",
+        ] {
             assert!(matches!(
                 CommandSpec::fastboot_flash_image(None, crit, "/tmp/img.bin", false),
                 Err(TransportError::CriticalPartitionBlocked(_))
@@ -1371,14 +1455,35 @@ mod tests {
         ));
 
         let scout = ProcessTransport::scout_readonly();
+        let get_data_err = scout
+            .execute(&get_data)
+            .expect_err("scout must block oem get_unlock_data");
         assert!(matches!(
-            scout.execute(&get_data),
-            Err(TransportError::WriteCommandBlocked(_))
+            get_data_err,
+            TransportError::WriteCommandBlocked(_)
         ));
-        assert!(matches!(
-            scout.execute(&oem_unlock),
-            Err(TransportError::WriteCommandBlocked(_))
-        ));
+        assert!(
+            !get_data_err.to_string().contains("MOTOUSB01"),
+            "WriteCommandBlocked must not leak device target/args"
+        );
+        let unlock_err = scout
+            .execute(&oem_unlock)
+            .expect_err("scout must block oem unlock");
+        assert!(matches!(unlock_err, TransportError::WriteCommandBlocked(_)));
+        assert!(
+            !unlock_err.to_string().contains("MOTO99SIMKEY12345678"),
+            "WriteCommandBlocked must not leak unlock key"
+        );
+        assert!(
+            !format!("{oem_unlock:?}").contains("MOTO99SIMKEY12345678"),
+            "Debug formatting of CommandSpec must redact unlock key"
+        );
+        let pair_spec =
+            CommandSpec::adb_pair("192.168.1.42:37123", "987654").expect("valid pair spec");
+        assert!(
+            !format!("{pair_spec:?}").contains("987654"),
+            "Debug formatting of CommandSpec must redact pairing passcode"
+        );
 
         let too_long = "A".repeat(33);
         for bad_key in [

@@ -249,7 +249,7 @@ fn write_indent(out: &mut String, indent: usize) {
     }
 }
 
-fn push_json_escaped(out: &mut String, value: &str) {
+pub(crate) fn push_json_escaped(out: &mut String, value: &str) {
     out.push('"');
     for ch in value.chars() {
         match ch {
@@ -269,14 +269,14 @@ fn push_json_escaped(out: &mut String, value: &str) {
     out.push('"');
 }
 
-fn write_comma_nl(out: &mut String, trailing_comma: bool) {
+pub(crate) fn write_comma_nl(out: &mut String, trailing_comma: bool) {
     if trailing_comma {
         out.push(',');
     }
     out.push('\n');
 }
 
-fn write_json_str_field(
+pub(crate) fn write_json_str_field(
     out: &mut String,
     indent: usize,
     key: &str,
@@ -307,7 +307,7 @@ fn write_json_opt_str_field(
     write_comma_nl(out, trailing_comma);
 }
 
-fn write_json_bool_field(
+pub(crate) fn write_json_bool_field(
     out: &mut String,
     indent: usize,
     key: &str,
@@ -339,7 +339,7 @@ fn write_json_opt_bool_field(
     write_comma_nl(out, trailing_comma);
 }
 
-fn write_json_num_field(
+pub(crate) fn write_json_num_field(
     out: &mut String,
     indent: usize,
     key: &str,
@@ -371,7 +371,7 @@ fn write_json_opt_u64_field(
     write_comma_nl(out, trailing_comma);
 }
 
-fn write_json_str_array_field(
+pub(crate) fn write_json_str_array_field(
     out: &mut String,
     indent: usize,
     key: &str,
