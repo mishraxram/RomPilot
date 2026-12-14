@@ -1,5 +1,6 @@
-import { type FormEvent, useState } from 'react';
+import { type FormEvent, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { t, type UiLocale } from './i18n';
 
 export interface SimScanResponse {
   codename: string;
@@ -443,6 +444,83 @@ export interface OptInDiagnosticsDto {
   markdown: string;
 }
 
+export interface FamilyBetaStats {
+  opt_in_attempts: number;
+  clean_successes: number;
+  recovered_to_stock: number;
+  blocked_by_precondition: number;
+  unrecovered_failures: number;
+  interrupted_resumes: number;
+  hardware_attested_count: number;
+}
+
+export interface BetaSuccessRateReport {
+  schema_version: string;
+  privacy_notice: string;
+  opt_in_records: number;
+  clean_successes: number;
+  recovered_to_stock: number;
+  blocked_by_precondition: number;
+  unrecovered_failures: number;
+  interrupted_resumes: number;
+  success_rate_bps: number;
+  success_rate_display: string;
+  hardware_tested_units: number;
+  simulator_only_records: number;
+  p0_incident_triggered: boolean;
+  per_family: Record<string, FamilyBetaStats>;
+  summary: string;
+}
+
+export interface SimPublicBetaSuiteReport {
+  opt_in_requested: number;
+  ledger_report: BetaSuccessRateReport;
+  unconsented_refusal_verified: boolean;
+  incident_playbook_verified: boolean;
+  p0_freeze_verified: boolean;
+  all_passed: boolean;
+  published_real_beta_count: number;
+  hardware_tested_units: number;
+  external_audit_completed: boolean;
+  summary: string;
+}
+
+export type IncidentSeverity = 'P0' | 'P1' | 'P2';
+
+export interface IncidentTriageRequest {
+  opt_in_consented: boolean;
+  severity: IncidentSeverity;
+  app_version: string;
+  host_os: string;
+  device_family: string;
+  codename: string;
+  bootloader_unlocked: boolean | null;
+  failing_step: string;
+  symptom: string;
+  sensitive_tokens: string[];
+}
+
+export interface IncidentTriageReport {
+  schema_version: string;
+  opt_in_consented: boolean;
+  offline_only: boolean;
+  severity: IncidentSeverity;
+  freeze_recipe_recommended: boolean;
+  never_relock_bootloader_rule: string;
+  safe_recovery_steps: string[];
+  app_version: string;
+  host_os: string;
+  device_family: string;
+  codename: string;
+  bootloader_unlocked: boolean | null;
+  failing_step: string;
+  symptom: string;
+  scrubbed: boolean;
+  summary: string;
+  markdown: string;
+  json: string;
+}
+
 type RuntimeMode = 'simulator' | 'live';
 type ScanSource = 'tauri-sim' | 'tauri-live' | 'browser-preview';
 type ExportTab = 'markdown' | 'json';
@@ -592,12 +670,6 @@ function formatMdnsType(serviceType: MdnsServiceType): string {
 
 const REHEARSAL_CONSENT_STATEMENT =
   'I understand that unlocking the bootloader and flashing a custom ROM erases all apps, settings, and user files on this phone, and that RomPilot backs up media/shared files only.';
-
-const LIFELINE_CONSENT_STATEMENT =
-  'I understand that restoring factory stock images over USB overwrites device partitions and erases user data; bootloader lock remains unlocked (S7) and no non-media app data is backed up.';
-
-const FIRST_FLIGHT_CONSENT_STATEMENT =
-  'I understand that unlocking the bootloader and installing LineageOS erases all apps and user files on this reference phone; verified stock restore images (S4) are on disk for automatic rollback.';
 
 function formatFleetFamilyLabel(family: DeviceFamily): string {
   switch (family) {
@@ -1405,6 +1477,132 @@ function buildOfflinePreviewDiagnostics(req: DiagnosticsRequest): OptInDiagnosti
   return { bundle, json, markdown };
 }
 
+function buildOfflinePreviewPublicBetaSuite(): SimPublicBetaSuiteReport {
+  const per_family: Record<string, FamilyBetaStats> = {
+    pixel: {
+      opt_in_attempts: 34,
+      clean_successes: 33,
+      recovered_to_stock: 1,
+      blocked_by_precondition: 0,
+      unrecovered_failures: 0,
+      interrupted_resumes: 2,
+      hardware_attested_count: 0,
+    },
+    motorola: {
+      opt_in_attempts: 33,
+      clean_successes: 32,
+      recovered_to_stock: 1,
+      blocked_by_precondition: 0,
+      unrecovered_failures: 0,
+      interrupted_resumes: 2,
+      hardware_attested_count: 0,
+    },
+    one_plus_global: {
+      opt_in_attempts: 33,
+      clean_successes: 32,
+      recovered_to_stock: 1,
+      blocked_by_precondition: 0,
+      unrecovered_failures: 0,
+      interrupted_resumes: 1,
+      hardware_attested_count: 0,
+    },
+  };
+  const ledger_report: BetaSuccessRateReport = {
+    schema_version: 'rompilot.beta_ledger.v1',
+    privacy_notice:
+      'Public beta outcome counts & incident triage drafts are opt-in and offline-only. Unconsented runs are never recorded.',
+    opt_in_records: 100,
+    clean_successes: 97,
+    recovered_to_stock: 3,
+    blocked_by_precondition: 0,
+    unrecovered_failures: 0,
+    interrupted_resumes: 5,
+    success_rate_bps: 9700,
+    success_rate_display: '97.00%',
+    hardware_tested_units: 0,
+    simulator_only_records: 100,
+    p0_incident_triggered: false,
+    per_family,
+    summary:
+      'Opt-in records: 100 (97 clean, 3 recovered to stock, 0 precondition blocked, 0 unrecovered; clean rate 97.00% across executed runs; 0 hardware units, 100 simulator records).',
+  };
+  return {
+    opt_in_requested: 100,
+    ledger_report,
+    unconsented_refusal_verified: true,
+    incident_playbook_verified: true,
+    p0_freeze_verified: true,
+    all_passed: true,
+    published_real_beta_count: 0,
+    hardware_tested_units: 0,
+    external_audit_completed: false,
+    summary:
+      'v0.9 Public Beta simulator passed 100/100 opt-in runs (97 clean, 3 recovered to stock, 0 unrecovered; clean rate 97.00%; 0 real hardware beta installs yet).',
+  };
+}
+
+function buildOfflinePreviewIncidentTriage(req: IncidentTriageRequest): IncidentTriageReport {
+  const cleanStep = scrubPreviewDiagnosticText(req.failing_step, req.sensitive_tokens);
+  const cleanSymptom = scrubPreviewDiagnosticText(req.symptom, req.sensitive_tokens);
+  const scrubbed = cleanStep.changed || cleanSymptom.changed;
+  const freeze_recipe_recommended = req.severity === 'P0';
+  const never_relock_bootloader_rule =
+    'NEVER relock the bootloader while firmware or boot state is unhealthy (Safety Invariant S7).';
+  const safe_recovery_steps: string[] = [];
+  if (freeze_recipe_recommended) {
+    safe_recovery_steps.push(
+      'FREEZE RECOMMENDED (P0): Halt public-beta rollout for this recipe and check signing key revocation / min_bundle_version before retrying.',
+    );
+  }
+  safe_recovery_steps.push(
+    never_relock_bootloader_rule,
+    'Stop ad-hoc commands; keep verified partition digests untouched (Invariants S3, S8).',
+    'Recover using your verified Lifeline stock image on disk (Invariant S4) or official vendor rescue guide.',
+  );
+
+  const markdown = [
+    `# RomPilot Incident Playbook Report (\`${req.severity}\`)`,
+    '',
+    '- schema_version: `rompilot.incident_report.v1`',
+    '- offline_only: true',
+    `- severity: ${req.severity}`,
+    `- freeze_recipe_recommended: ${freeze_recipe_recommended}`,
+    `- device_family: \`${req.device_family}\``,
+    `- codename: \`${req.codename}\``,
+    `- failing_step: \`${cleanStep.text}\``,
+    `- symptom: ${cleanSymptom.text}`,
+    `- scrubbed: ${scrubbed}`,
+    '',
+    '## Immediate Safe Playbook Actions',
+    ...safe_recovery_steps.map((s) => `- ${s}`),
+  ].join('\n');
+
+  const basePayload = {
+    schema_version: 'rompilot.incident_report.v1',
+    opt_in_consented: true,
+    offline_only: true,
+    severity: req.severity,
+    freeze_recipe_recommended,
+    never_relock_bootloader_rule,
+    safe_recovery_steps,
+    app_version: req.app_version,
+    host_os: req.host_os,
+    device_family: req.device_family,
+    codename: req.codename,
+    bootloader_unlocked: req.bootloader_unlocked,
+    failing_step: cleanStep.text,
+    symptom: cleanSymptom.text,
+    scrubbed,
+  };
+
+  return {
+    ...basePayload,
+    summary: `Incident triage (${req.severity}, freeze_recipe=${freeze_recipe_recommended}): ${req.device_family} / ${req.codename} at step '${cleanStep.text}' (offline redacted).`,
+    markdown,
+    json: JSON.stringify(basePayload, null, 2),
+  };
+}
+
 function triggerFileDownload(filename: string, contents: string, mimeType: string): void {
   const blob = new Blob([contents], { type: mimeType });
   const objectUrl = URL.createObjectURL(blob);
@@ -1504,6 +1702,26 @@ export default function App() {
   const [diagStatus, setDiagStatus] = useState<string | null>(null);
   const [isDiagBusy, setIsDiagBusy] = useState(false);
 
+  const [locale, setLocale] = useState<UiLocale>('en');
+  useEffect(() => {
+    document.documentElement.lang = locale;
+  }, [locale]);
+
+  const [betaSuite, setBetaSuite] = useState<SimPublicBetaSuiteReport | null>(null);
+  const [betaError, setBetaError] = useState<string | null>(null);
+  const [isBetaBusy, setIsBetaBusy] = useState(false);
+
+  const [incidentOptInConsent, setIncidentOptInConsent] = useState(false);
+  const [incidentSeverity, setIncidentSeverity] = useState<IncidentSeverity>('P0');
+  const [incidentFamily, setIncidentFamily] = useState<DeviceFamily>('pixel');
+  const [incidentCodename, setIncidentCodename] = useState('sim-pixel-fleet');
+  const [incidentStep, setIncidentStep] = useState('verify_boot');
+  const [incidentSymptom, setIncidentSymptom] = useState('');
+  const [incidentReport, setIncidentReport] = useState<IncidentTriageReport | null>(null);
+  const [incidentError, setIncidentError] = useState<string | null>(null);
+  const [incidentStatus, setIncidentStatus] = useState<string | null>(null);
+  const [isIncidentBusy, setIsIncidentBusy] = useState(false);
+
   function toErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
@@ -1548,6 +1766,12 @@ export default function App() {
     setDiagBundleDto(null);
     setDiagError(null);
     setDiagStatus(null);
+    setBetaSuite(null);
+    setBetaError(null);
+    setIncidentOptInConsent(false);
+    setIncidentReport(null);
+    setIncidentError(null);
+    setIncidentStatus(null);
   }
 
   async function handleGenerateQr() {
@@ -2366,6 +2590,109 @@ export default function App() {
     }
   }
 
+  async function handleRunPublicBetaSuite() {
+    setIsBetaBusy(true);
+    setBetaError(null);
+
+    if (!hasTauriRuntime()) {
+      setBetaSuite(buildOfflinePreviewPublicBetaSuite());
+      setIsBetaBusy(false);
+      return;
+    }
+
+    try {
+      const report = await invoke<SimPublicBetaSuiteReport>('run_sim_public_beta_suite', {
+        optInInstalls: 100,
+      });
+      setBetaSuite(report);
+    } catch (error: unknown) {
+      setBetaSuite(null);
+      setBetaError(`v0.9 Public Beta simulator failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsBetaBusy(false);
+    }
+  }
+
+  async function handleBuildIncidentReport() {
+    setIncidentStatus(null);
+    if (!incidentOptInConsent) {
+      setIncidentReport(null);
+      setIncidentError(t(locale, 'incidentConsentRequiredError'));
+      return;
+    }
+
+    setIsIncidentBusy(true);
+    setIncidentError(null);
+
+    const sensitiveTokens = Array.from(
+      new Set(
+        [selectedTarget, pairingEndpoint, connectEndpoint]
+          .map((value) => value.trim())
+          .filter((value) => value.length >= 4 && value !== '[REDACTED]'),
+      ),
+    );
+    const request: IncidentTriageRequest = {
+      opt_in_consented: true,
+      severity: incidentSeverity,
+      app_version: '0.0.1',
+      host_os:
+        typeof navigator !== 'undefined' && navigator.platform ? navigator.platform : 'desktop',
+      device_family: incidentFamily,
+      codename: incidentCodename.trim() || 'unknown-device',
+      bootloader_unlocked: scanResult?.data.report.profile.bootloader_unlocked ?? null,
+      failing_step: incidentStep.trim() || 'verify_boot',
+      symptom:
+        incidentSymptom.trim() || 'Device stopped during verification step; awaiting Lifeline recovery.',
+      sensitive_tokens: sensitiveTokens,
+    };
+
+    if (!hasTauriRuntime()) {
+      setIncidentReport(buildOfflinePreviewIncidentTriage(request));
+      setIsIncidentBusy(false);
+      return;
+    }
+
+    try {
+      const report = await invoke<IncidentTriageReport>('generate_incident_triage_report', {
+        request,
+      });
+      setIncidentReport(report);
+    } catch (error: unknown) {
+      setIncidentReport(null);
+      setIncidentError(`Incident report failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsIncidentBusy(false);
+    }
+  }
+
+  function handleDownloadIncidentMarkdown() {
+    if (!incidentReport) {
+      return;
+    }
+    try {
+      triggerFileDownload(
+        'rompilot-incident-playbook.md',
+        incidentReport.markdown,
+        'text/markdown;charset=utf-8',
+      );
+      setIncidentStatus('Downloaded rompilot-incident-playbook.md (offline redacted).');
+    } catch (error: unknown) {
+      setIncidentStatus(`Incident download failed: ${toErrorMessage(error)}`);
+    }
+  }
+
+  async function handleCopyIncidentMarkdown() {
+    if (!incidentReport) {
+      return;
+    }
+    try {
+      await navigator.clipboard?.writeText(incidentReport.markdown);
+      setIncidentStatus('Copied redacted Incident Playbook Markdown to clipboard.');
+    } catch (error: unknown) {
+      setIncidentStatus(`Incident copy failed: ${toErrorMessage(error)}`);
+    }
+  }
+
   function handleDownloadJson() {
     if (!scanResult) {
       return;
@@ -2434,9 +2761,7 @@ export default function App() {
       <header className="app-header">
         <div>
           <h1>RomPilot</h1>
-          <p className="subtitle">
-            Read-only wireless Android compatibility scout and evidence reporter
-          </p>
+          <p className="subtitle">{t(locale, 'appSubtitle')}</p>
         </div>
         <div className="header-badges">
           <span className="badge">v0.1 Scout — Read-Only Discovery</span>
@@ -2446,11 +2771,32 @@ export default function App() {
           <span className="badge">v0.5 Lifeline — USB Transport &amp; Recovery</span>
           <span className="badge">v0.6 First Flight — Guided Unlock &amp; ROM</span>
           <span className="badge">v0.7 Fleet — Multi-Family Gates</span>
+          <span className="badge">v0.8 Armor — Threat Model &amp; Signing</span>
+          <span className="badge">v0.9 Public Beta — EN / हिन्दी &amp; Playbook</span>
+        </div>
+        <div className="mode-bar" role="group" aria-label={t(locale, 'languageLabel')}>
+          <span className="mode-label">{t(locale, 'languageLabel')}</span>
+          <button
+            type="button"
+            className={locale === 'en' ? 'mode-button mode-button-active' : 'mode-button'}
+            aria-pressed={locale === 'en'}
+            onClick={() => setLocale('en')}
+          >
+            {t(locale, 'languageEnglish')}
+          </button>
+          <button
+            type="button"
+            className={locale === 'hi' ? 'mode-button mode-button-active' : 'mode-button'}
+            aria-pressed={locale === 'hi'}
+            onClick={() => setLocale('hi')}
+          >
+            {t(locale, 'languageHindi')}
+          </button>
         </div>
       </header>
 
       <section className="card" aria-labelledby="scout-limits-heading">
-        <h2 id="scout-limits-heading">Architecture &amp; Honest Limits</h2>
+        <h2 id="scout-limits-heading">{t(locale, 'scoutLimitsHeading')}</h2>
         <ul className="constraints-list">
           <li>
             <strong>Wi-Fi for read-only discovery only; USB for flashing:</strong> wireless ADB is
@@ -2471,14 +2817,14 @@ export default function App() {
         </ul>
 
         <div className="mode-bar" role="group" aria-label="Transport Mode">
-          <span className="mode-label">Active Mode:</span>
+          <span className="mode-label">{t(locale, 'activeModeLabel')}</span>
           <button
             type="button"
             className={useSimulator ? 'mode-button mode-button-active' : 'mode-button'}
             aria-pressed={useSimulator}
             onClick={() => switchRuntimeMode('simulator')}
           >
-            Simulator (crates/sim)
+            {t(locale, 'modeSimulator')}
           </button>
           <button
             type="button"
@@ -2486,19 +2832,14 @@ export default function App() {
             aria-pressed={!useSimulator}
             onClick={() => switchRuntimeMode('live')}
           >
-            Live Wireless ADB (Real Hardware)
+            {t(locale, 'modeLive')}
           </button>
         </div>
-        {!useSimulator && (
-          <p className="notice notice-preview">
-            Live Wireless ADB selected: real <code>adb</code> read-only commands run only when you
-            click Pair, Discover, or Scan Device.
-          </p>
-        )}
+        {!useSimulator && <p className="notice notice-preview">{t(locale, 'liveModeNoticePrefix')}</p>}
       </section>
 
       <section className="card" aria-labelledby="pairing-heading">
-        <h2 id="pairing-heading">Wireless Pairing (WIFI:T:ADB QR &amp; Pairing Code)</h2>
+        <h2 id="pairing-heading">{t(locale, 'pairingHeading')}</h2>
 
         <div className="pairing-layout">
           <div className="pairing-panel">
@@ -2653,7 +2994,7 @@ export default function App() {
       </section>
 
       <section className="card" aria-labelledby="discovery-heading">
-        <h2 id="discovery-heading">Device Discovery &amp; Read-Only Scan</h2>
+        <h2 id="discovery-heading">{t(locale, 'discoveryHeading')}</h2>
         <div className="actions-row">
           <button
             type="button"
@@ -2767,7 +3108,7 @@ export default function App() {
       </section>
 
       <section className="card" aria-labelledby="report-heading">
-        <h2 id="report-heading">Scan Report, Verdict &amp; Export</h2>
+        <h2 id="report-heading">{t(locale, 'reportHeading')}</h2>
         <div aria-live="polite">
           {scanError && (
             <p className="notice notice-error" role="alert">
@@ -2947,7 +3288,7 @@ export default function App() {
       </section>
 
       <section className="card" aria-labelledby="oracle-heading">
-        <h2 id="oracle-heading">v0.2 Oracle — Signed Registry &amp; &ldquo;Why&rdquo; Verdict</h2>
+        <h2 id="oracle-heading">{t(locale, 'oracleHeading')}</h2>
         <p className="panel-hint">
           Verifies an offline Ed25519-signed registry bundle before parsing any recipe (invariants
           S1, S2, S3, S11). Unverified or mismatched devices fail closed with an explanation.
@@ -3161,8 +3502,8 @@ export default function App() {
       </section>
 
       <section className="card" aria-labelledby="vault-heading">
-        <h2 id="vault-heading">v0.3 Vault — Verified Artifacts &amp; Media Backup</h2>
-        <p className="notice notice-preview">{VAULT_BACKUP_LIMITATION_NOTICE}</p>
+        <h2 id="vault-heading">{t(locale, 'vaultHeading')}</h2>
+        <p className="notice notice-preview">{t(locale, 'vaultBackupNotice')}</p>
 
         <div className="oracle-grid">
           <div className="pairing-panel">
@@ -3287,7 +3628,7 @@ export default function App() {
 
       {useSimulator && (
         <section className="card" aria-labelledby="rehearsal-heading">
-          <h2 id="rehearsal-heading">v0.4 Rehearsal — Planner, Journal &amp; Fault Injection</h2>
+          <h2 id="rehearsal-heading">{t(locale, 'rehearsalHeading')}</h2>
           <p className="panel-hint">
             Simulator-only flash planning, atomic execution journaling, S12 erasure consent gating,
             and step-by-step interruption/recovery verification. Zero real hardware is touched.
@@ -3299,7 +3640,7 @@ export default function App() {
               checked={rehearsalConsent}
               onChange={(e) => setRehearsalConsent(e.target.checked)}
             />
-            <span>{REHEARSAL_CONSENT_STATEMENT}</span>
+            <span>{t(locale, 'rehearsalConsent')}</span>
           </label>
 
           <div className="oracle-grid" style={{ marginTop: '0.9rem' }}>
@@ -3463,7 +3804,7 @@ export default function App() {
       )}
 
       <section className="card" aria-labelledby="lifeline-heading">
-        <h2 id="lifeline-heading">v0.5 Lifeline — USB Transport &amp; Stock Restore</h2>
+        <h2 id="lifeline-heading">{t(locale, 'lifelineHeading')}</h2>
         <p className="panel-hint">
           Build the undo before the do: verifies signed stock partition images on disk (S3/S4),
           probes fastboot codename/anti-rollback over USB (S2/S6), enforces S8 critical-partition
@@ -3506,7 +3847,7 @@ export default function App() {
                   checked={lifelineConsent}
                   onChange={(e) => setLifelineConsent(e.target.checked)}
                 />
-                <span>{LIFELINE_CONSENT_STATEMENT}</span>
+                <span>{t(locale, 'lifelineConsent')}</span>
               </label>
               <label
                 style={{
@@ -3646,7 +3987,7 @@ export default function App() {
       </section>
 
       <section className="card" aria-labelledby="first-flight-heading">
-        <h2 id="first-flight-heading">v0.6 First Flight — Guided Unlock &amp; Verified ROM Install</h2>
+        <h2 id="first-flight-heading">{t(locale, 'firstFlightHeading')}</h2>
         <p className="panel-hint">
           Guides vendor-required OEM unlocking &amp; hardware key confirmation, flashes verified
           boot partitions (S3/S8), sideloads LineageOS over USB with journaled resume, verifies boot,
@@ -3669,7 +4010,7 @@ export default function App() {
                 checked={ffConsent}
                 onChange={(e) => setFfConsent(e.target.checked)}
               />
-              <span>{FIRST_FLIGHT_CONSENT_STATEMENT}</span>
+              <span>{t(locale, 'firstFlightConsent')}</span>
             </label>
             <label
               style={{
@@ -3802,7 +4143,7 @@ export default function App() {
       </section>
 
       <section className="card" aria-labelledby="fleet-heading">
-        <h2 id="fleet-heading">v0.7 Fleet — Multi-Family Device Recipes &amp; Per-Family Gates</h2>
+        <h2 id="fleet-heading">{t(locale, 'fleetHeading')}</h2>
         <p className="panel-hint">
           Extends verified device recipes, carrier/region/project-ID exclusions (S2/S10),
           family-specific bootloader unlock guidance, Lifeline recovery, and First Flight gates
@@ -4032,7 +4373,7 @@ export default function App() {
       </section>
 
       <section className="card" aria-labelledby="armor-heading">
-        <h2 id="armor-heading">v0.8 Armor — Threat Model, Signing &amp; Opt-In Diagnostics</h2>
+        <h2 id="armor-heading">{t(locale, 'armorHeading')}</h2>
         <p className="notice notice-preview">
           Security hardening across transport, registry trust, TOCTOU staging, and executor replay
           with 0 open internal P0/P1 findings. External third-party audit and physical hardware
@@ -4211,6 +4552,226 @@ export default function App() {
               <pre className="export-preview">
                 {diagTab === 'json' ? diagBundleDto.json : diagBundleDto.markdown}
               </pre>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="public-beta-heading">
+        <h2 id="public-beta-heading">{t(locale, 'publicBetaHeading')}</h2>
+        <p className="notice notice-preview">{t(locale, 'publicBetaHonestyNotice')}</p>
+
+        <div className="pills-row" style={{ marginTop: '0.65rem' }}>
+          <span className="pill">{t(locale, 'betaPillLedgerStatus')}</span>
+          <span className="pill">{t(locale, 'betaPillLocales')}</span>
+          <span className="pill">{t(locale, 'betaPillPlaybook')}</span>
+        </div>
+
+        <div className="actions-row" style={{ marginTop: '0.75rem' }}>
+          <button
+            type="button"
+            className="primary-button"
+            disabled={isBetaBusy}
+            onClick={handleRunPublicBetaSuite}
+          >
+            {isBetaBusy ? t(locale, 'publicBetaRunningButton') : t(locale, 'publicBetaRunButton')}
+          </button>
+        </div>
+
+        {betaError && (
+          <p className="notice notice-error" role="alert">
+            {betaError}
+          </p>
+        )}
+
+        {betaSuite && (
+          <div className="panel-block" style={{ marginTop: '0.85rem' }}>
+            <p className="notice notice-tauri">{betaSuite.summary}</p>
+            <div className="pills-row" style={{ marginTop: '0.5rem' }}>
+              <span className="pill">
+                Opt-In Sim Records: {betaSuite.ledger_report.opt_in_records}
+              </span>
+              <span className="pill">
+                Clean Success Rate: {betaSuite.ledger_report.success_rate_display}
+              </span>
+              <span className="pill">
+                Recovered to Stock: {betaSuite.ledger_report.recovered_to_stock}
+              </span>
+              <span className="pill">
+                Unrecovered Failures: {betaSuite.ledger_report.unrecovered_failures}
+              </span>
+              <span className="pill">
+                Real Hardware Beta Units: {betaSuite.published_real_beta_count}
+              </span>
+            </div>
+            <ul className="evidence-list" style={{ marginTop: '0.6rem' }}>
+              {Object.entries(betaSuite.ledger_report.per_family).map(([familyKey, stats]) => (
+                <li key={familyKey}>
+                  <strong>{familyKey}</strong> — attempts: {stats.opt_in_attempts}, clean:{' '}
+                  {stats.clean_successes}, stock recovered: {stats.recovered_to_stock}, unrecovered:{' '}
+                  {stats.unrecovered_failures}, hardware attested: {stats.hardware_attested_count}
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+
+        <div className="panel-block" style={{ marginTop: '1rem' }}>
+          <h3>{t(locale, 'incidentPlaybookHeading')}</h3>
+          <p className="notice notice-preview">{t(locale, 'incidentEmergencyRulesNotice')}</p>
+
+          <div className="oracle-grid" style={{ marginTop: '0.65rem' }}>
+            <label className="field-label" htmlFor="incident-severity-select">
+              {t(locale, 'incidentSeverityLabel')}
+              <select
+                id="incident-severity-select"
+                className="text-input"
+                value={incidentSeverity}
+                onChange={(e) => setIncidentSeverity(e.target.value as IncidentSeverity)}
+              >
+                <option value="P0">P0 — Boot fail / unexpected loss / freeze recipe</option>
+                <option value="P1">P1 — Clean rollback or repeated preflight abort</option>
+                <option value="P2">P2 — UI / wording / non-destructive issue</option>
+              </select>
+            </label>
+
+            <label className="field-label" htmlFor="incident-family-select">
+              {t(locale, 'incidentFamilyLabel')}
+              <select
+                id="incident-family-select"
+                className="text-input"
+                value={incidentFamily}
+                onChange={(e) => setIncidentFamily(e.target.value as DeviceFamily)}
+              >
+                <option value="pixel">Google Pixel</option>
+                <option value="motorola">Motorola</option>
+                <option value="one_plus_global">OnePlus Global</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="oracle-grid" style={{ marginTop: '0.65rem' }}>
+            <label className="field-label" htmlFor="incident-codename-input">
+              {t(locale, 'incidentCodenameLabel')}
+              <input
+                id="incident-codename-input"
+                type="text"
+                className="text-input"
+                value={incidentCodename}
+                onChange={(e) => setIncidentCodename(e.target.value)}
+              />
+            </label>
+
+            <label className="field-label" htmlFor="incident-step-input">
+              {t(locale, 'incidentStepLabel')}
+              <input
+                id="incident-step-input"
+                type="text"
+                className="text-input"
+                value={incidentStep}
+                onChange={(e) => setIncidentStep(e.target.value)}
+              />
+            </label>
+          </div>
+
+          <label
+            className="field-label"
+            htmlFor="incident-symptom-input"
+            style={{ marginTop: '0.65rem' }}
+          >
+            {t(locale, 'incidentSymptomLabel')}
+            <input
+              id="incident-symptom-input"
+              type="text"
+              className="text-input"
+              value={incidentSymptom}
+              placeholder="e.g. Device stopped during verify_boot step"
+              onChange={(e) => setIncidentSymptom(e.target.value)}
+            />
+          </label>
+
+          <label
+            className="notice notice-preview"
+            style={{
+              display: 'flex',
+              gap: '0.55rem',
+              alignItems: 'center',
+              cursor: 'pointer',
+              marginTop: '0.65rem',
+            }}
+          >
+            <input
+              type="checkbox"
+              checked={incidentOptInConsent}
+              onChange={(e) => {
+                const checked = e.target.checked;
+                setIncidentOptInConsent(checked);
+                if (!checked) {
+                  setIncidentReport(null);
+                  setIncidentStatus(null);
+                } else {
+                  setIncidentError(null);
+                }
+              }}
+            />
+            <span>{t(locale, 'incidentOptInLabel')}</span>
+          </label>
+
+          <div className="actions-row" style={{ marginTop: '0.65rem' }}>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={isIncidentBusy}
+              onClick={handleBuildIncidentReport}
+            >
+              {isIncidentBusy
+                ? t(locale, 'incidentBuildingButton')
+                : t(locale, 'incidentBuildButton')}
+            </button>
+          </div>
+
+          {incidentError && (
+            <p className="notice notice-error" role="alert">
+              {incidentError}
+            </p>
+          )}
+
+          {incidentReport && (
+            <div style={{ marginTop: '0.75rem' }}>
+              <p className="notice notice-tauri">{incidentReport.summary}</p>
+              <div className="pills-row" style={{ marginTop: '0.5rem' }}>
+                <span className="pill">Severity: {incidentReport.severity}</span>
+                <span className="pill">
+                  Freeze Recipe Recommended:{' '}
+                  {incidentReport.freeze_recipe_recommended ? 'Yes (P0)' : 'No'}
+                </span>
+                <span className="pill">
+                  offline_only: {incidentReport.offline_only ? 'Yes' : 'No'}
+                </span>
+              </div>
+              <ul className="evidence-list" style={{ marginTop: '0.6rem' }}>
+                {incidentReport.safe_recovery_steps.map((step, idx) => (
+                  <li key={`${idx}-${step}`}>{step}</li>
+                ))}
+              </ul>
+              <div className="actions-row" style={{ marginTop: '0.65rem' }}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={handleDownloadIncidentMarkdown}
+                >
+                  {t(locale, 'incidentDownloadMarkdownButton')}
+                </button>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={handleCopyIncidentMarkdown}
+                >
+                  {t(locale, 'incidentCopyMarkdownButton')}
+                </button>
+              </div>
+              {incidentStatus && <p className="panel-hint">{incidentStatus}</p>}
+              <pre className="export-preview">{incidentReport.markdown}</pre>
             </div>
           )}
         </div>
