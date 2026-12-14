@@ -1,0 +1,27 @@
+name: Flash failure (urgent)
+description: The phone does not boot, is stuck, or lost data unexpectedly
+title: "[Flash failure] "
+labels: [bug, "priority:p0"]
+body:
+  - type: markdown
+    attributes:
+      value: "**Do not relock the bootloader, erase more partitions, or flash unknown files.**"
+  - type: input
+    attributes:
+      label: "Model, codename and previous firmware version"
+    validations: { required: true }
+  - type: input
+    attributes:
+      label: "Failed step shown by RomPilot"
+    validations: { required: true }
+  - type: dropdown
+    attributes:
+      label: What does the phone show now?
+      options: [Fastboot / bootloader, Recovery, Boot loop, Black screen, Boots with problems]
+    validations: { required: true }
+  - type: textarea
+    attributes:
+      label: "Journal and logs"
+      description: "Remove serial numbers and IMEI."
+      render: "text"
+    validations: { required: true }

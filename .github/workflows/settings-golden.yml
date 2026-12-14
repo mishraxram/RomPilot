@@ -1,0 +1,55 @@
+name: Settings golden files
+
+# Regenerates golden files for verdicts and persisted settings, then verifies them.
+# Never pushes to main or dev.
+on:
+  workflow_dispatch:
+    inputs:
+      commit_to_branch:
+        description: "Push the regenerated files to a review branch"
+        type: boolean
+        default: false
+
+concurrency:
+  group: settings-golden-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  golden:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v7
+      - name: Require the verdict crate
+        run: test -f crates/verdict/Cargo.toml || { echo "::error::crates/verdict does not exist yet (roadmap v0.2)"; exit 1; }
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Regenerate
+        env:
+          UPDATE_GOLDEN: "1"
+        run: cargo test -p verdict --locked --test golden
+      - name: Verify without regeneration
+        run: cargo test -p verdict --locked --test golden
+      - name: Show changes
+        run: git status --short crates/verdict/tests
+      - uses: actions/upload-artifact@v7
+        with:
+          name: golden-files
+          path: crates/verdict/tests/golden/
+          if-no-files-found: error
+          retention-days: 14
+      - name: Push to a review branch
+        if: inputs.commit_to_branch
+        run: |
+          git add crates/verdict/tests/golden
+          if git diff --cached --quiet; then echo "Golden files unchanged."; exit 0; fi
+          branch="chore/golden-${GITHUB_RUN_ID}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git commit -m "test: regenerate golden files"
+          git push origin "$branch"
+          echo "Pushed $branch. Review every changed verdict before merging." >> "$GITHUB_STEP_SUMMARY"

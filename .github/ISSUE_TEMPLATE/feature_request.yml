@@ -1,0 +1,16 @@
+name: Feature request
+description: Suggest an improvement
+title: "[Feature] "
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes:
+      label: "Problem you want solved"
+    validations: { required: true }
+  - type: textarea
+    attributes:
+      label: "Proposed solution"
+  - type: textarea
+    attributes:
+      label: "Safety impact"
+      description: "Could this write to or erase a phone?"

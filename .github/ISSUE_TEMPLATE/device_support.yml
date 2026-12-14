@@ -1,0 +1,22 @@
+name: Device support request
+description: Ask for a phone to be added to the registry
+title: "[Device] "
+labels: [device-support]
+body:
+  - type: input
+    attributes:
+      label: "Brand, model number and codename"
+    validations: { required: true }
+  - type: input
+    attributes:
+      label: "Carrier variant and region"
+  - type: textarea
+    attributes:
+      label: "Official sources"
+      description: "Links showing how to unlock it and which maintained ROM supports it."
+    validations: { required: true }
+  - type: checkboxes
+    attributes:
+      label: Testing
+      options:
+        - label: I own this phone, it is not my only phone, and I can test a recipe.

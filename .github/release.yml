@@ -1,0 +1,18 @@
+changelog:
+  exclude:
+    labels: [skip-changelog]
+  categories:
+    - title: "⚠️ Safety-critical changes"
+      labels: [safety-critical, "priority:p0"]
+    - title: "Breaking changes"
+      labels: [breaking-change]
+    - title: "Device support"
+      labels: [device-support, registry]
+    - title: "Features"
+      labels: [enhancement, feature]
+    - title: "Bug fixes"
+      labels: [bug, fix]
+    - title: "Docs, CI and maintenance"
+      labels: [documentation, ci, dependencies]
+    - title: "Other"
+      labels: ["*"]

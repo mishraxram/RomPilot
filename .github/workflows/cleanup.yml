@@ -1,0 +1,60 @@
+name: Cleanup
+
+# Prunes old Actions artifacts, caches and workflow runs. Never touches releases, tags or branches.
+on:
+  schedule:
+    - cron: "17 3 * * 0"
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: "Only list what would be deleted"
+        type: boolean
+        default: true
+      days:
+        description: "Delete artifacts and caches older than this many days"
+        default: "14"
+
+concurrency:
+  group: cleanup
+  cancel-in-progress: false
+
+permissions:
+  actions: write
+
+jobs:
+  cleanup:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/github-script@v9
+        env:
+          DRY_RUN: ${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}
+          DAYS: ${{ inputs.days || '14' }}
+        with:
+          script: |
+            const dryRun = process.env.DRY_RUN === 'true';
+            const days = Number(process.env.DAYS);
+            if (!Number.isInteger(days) || days < 1) return core.setFailed('days must be a positive integer');
+            const cutoff = (n) => Date.now() - n * 86400000;
+            const { owner, repo } = context.repo;
+
+            const prune = async (label, items, remove) => {
+              for (const item of items) {
+                core.info(`${dryRun ? '[dry-run] ' : ''}${label} ${item.id} ${item.name || item.key || ''}`);
+                if (!dryRun) await remove(item).catch((e) => core.warning(e.message));
+              }
+              core.summary.addRaw(`${label}: ${items.length}${dryRun ? ' (dry run)' : ''}\n`);
+            };
+
+            const artifacts = await github.paginate(github.rest.actions.listArtifactsForRepo, { owner, repo, per_page: 100 });
+            await prune('artifacts', artifacts.filter((a) => Date.parse(a.created_at) < cutoff(days)),
+              (a) => github.rest.actions.deleteArtifact({ owner, repo, artifact_id: a.id }));
+
+            const caches = await github.paginate(github.rest.actions.getActionsCacheList, { owner, repo, per_page: 100 });
+            await prune('caches', caches.filter((c) => Date.parse(c.last_accessed_at) < cutoff(days)),
+              (c) => github.rest.actions.deleteActionsCacheById({ owner, repo, cache_id: c.id }));
+
+            const runs = await github.paginate(github.rest.actions.listWorkflowRunsForRepo, { owner, repo, status: 'completed', per_page: 100 });
+            await prune('runs older than 90 days', runs.filter((r) => Date.parse(r.created_at) < cutoff(90)),
+              (r) => github.rest.actions.deleteWorkflowRun({ owner, repo, run_id: r.id }));
+
+            await core.summary.write();

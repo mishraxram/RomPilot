@@ -1,0 +1,66 @@
+name: Baseline profile
+
+# Android "Baseline Profiles" do not exist for desktop apps. This keeps the name but records
+# a performance baseline: benchmark output and release binary sizes.
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "Push the result to a review branch"
+        type: boolean
+        default: false
+
+concurrency:
+  group: baseline-profile-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: write
+
+jobs:
+  measure:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7
+      - name: Require a workspace
+        run: test -f Cargo.toml || { echo "::error::No Cargo workspace yet (roadmap v0.0)"; exit 1; }
+      - name: Dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 22
+      - name: Frontend build
+        if: hashFiles('apps/desktop/package.json') != ''
+        working-directory: apps/desktop
+        run: npm ci && npm run build
+      - run: rustup toolchain install stable --profile minimal && rustup default stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Measure
+        run: |
+          set -euo pipefail
+          mkdir -p perf
+          cargo build --workspace --release --locked
+          {
+            echo "commit: $GITHUB_SHA"
+            echo "## release binaries (bytes)"
+            find target/release -maxdepth 1 -type f -executable -printf '%f %s\n' | sort
+            echo "## benchmarks"
+            cargo bench --workspace --locked
+          } > perf/baseline.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: performance-baseline
+          path: perf/baseline.txt
+      - name: Push to a review branch
+        if: inputs.commit
+        run: |
+          branch="chore/perf-baseline-${GITHUB_RUN_ID}"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git checkout -b "$branch"
+          git add -f perf/baseline.txt
+          git commit -m "chore: record performance baseline"
+          git push origin "$branch"

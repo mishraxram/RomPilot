@@ -1,0 +1,87 @@
+name: Build Pull Request
+
+# No paths-ignore on purpose: a skipped workflow leaves a required check pending forever.
+on:
+  pull_request:
+    branches: [main, dev]
+
+concurrency:
+  group: pr-${{ github.event.number }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  detect:
+    runs-on: ubuntu-latest
+    outputs:
+      rust: ${{ steps.d.outputs.rust }}
+      web: ${{ steps.d.outputs.web }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: d
+        run: |
+          [ -f Cargo.toml ] && echo "rust=true" >> "$GITHUB_OUTPUT" || echo "rust=false" >> "$GITHUB_OUTPUT"
+          [ -f apps/desktop/package.json ] && echo "web=true" >> "$GITHUB_OUTPUT" || echo "web=false" >> "$GITHUB_OUTPUT"
+
+  check:
+    needs: detect
+    if: needs.detect.outputs.rust == 'true' || needs.detect.outputs.web == 'true'
+    runs-on: ubuntu-22.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Linux dependencies for Tauri
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libwebkit2gtk-4.1-dev libxdo-dev libssl-dev libayatana-appindicator3-dev librsvg2-dev
+
+      - uses: actions/setup-node@v7
+        if: needs.detect.outputs.web == 'true'
+        with:
+          node-version: 22
+
+      # The web build runs first: Tauri's Rust crate needs the built frontend to compile.
+      - name: Web checks
+        if: needs.detect.outputs.web == 'true'
+        working-directory: apps/desktop
+        run: |
+          npm ci
+          npm run lint
+          npm run typecheck
+          npm test
+          npm run build
+
+      - name: Rust toolchain
+        if: needs.detect.outputs.rust == 'true'
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy && rustup default stable
+
+      - uses: Swatinem/rust-cache@v2
+        if: needs.detect.outputs.rust == 'true'
+
+      - name: Rust checks
+        if: needs.detect.outputs.rust == 'true'
+        run: |
+          cargo fmt --all --check
+          cargo clippy --workspace --all-targets --locked -- -D warnings
+          cargo test --workspace --locked
+
+  gate:
+    name: PR gate
+    needs: [detect, check]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Require success (skipped is fine only before any code exists)
+        env:
+          DETECT: ${{ needs.detect.result }}
+          CHECK: ${{ needs.check.result }}
+        run: |
+          [ "$DETECT" = "success" ] || exit 1
+          [ "$CHECK" = "success" ] || [ "$CHECK" = "skipped" ] || exit 1
