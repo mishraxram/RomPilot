@@ -2,14 +2,18 @@
 
 use probe::{
     discover_devices, discover_mdns_services, pair_and_connect_with_code, pair_from_qr_mdns,
-    render_qr_svg, scan_read_only_for, DiscoveredDevice, MdnsService, PairingOutcome,
-    PairingQrPayload, ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
+    render_qr_svg, scan_read_only_for, DeviceProfile, DiscoveredDevice, MdnsService,
+    PairingOutcome, PairingQrPayload, ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
 };
 use registry::Registry;
 use serde::Serialize;
-use sim::{run_fake_scan, run_fake_scout_scan, SimTransport, SimulatedPhone};
+use sim::{
+    evaluate_sim_oracle_scenario, run_fake_scan, run_fake_scout_scan, SimOracleOutcome,
+    SimOracleScenario, SimTransport, SimulatedPhone,
+};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use transport::{CommandOutput, CommandSpec, ProcessTransport, Transport, TransportError};
+use verdict::{assess, OracleAssessment};
 
 /// JSON-serializable response returned by the v0.0 Bedrock `run_sim_scan` command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -46,6 +50,14 @@ pub struct ScoutScanResultDto {
     pub report: ScoutReport,
     pub json_export: String,
     pub markdown_export: String,
+}
+
+/// Fail-closed v0.2 Oracle evaluation response including signature verification status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OracleEvaluationDto {
+    pub assessment: OracleAssessment,
+    pub signature_error: Option<String>,
+    pub loaded_recipes_count: usize,
 }
 
 struct CountingTransport<T> {
@@ -334,6 +346,75 @@ fn build_scout_report(
     )
 }
 
+/// Verifies an optional signed registry bundle offline and evaluates a v0.2 Oracle verdict.
+///
+/// Any missing, invalid, or untrusted signature fails closed against [`Registry::empty()`].
+#[tauri::command]
+fn evaluate_oracle_verdict(
+    profile: DeviceProfile,
+    bundle_json: Option<String>,
+    verifying_key_hex: Option<String>,
+) -> Result<OracleEvaluationDto, String> {
+    let raw_bundle = bundle_json
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let raw_key = verifying_key_hex
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    match (raw_bundle, raw_key) {
+        (Some(bundle), Some(key_hex)) => match Registry::from_signed_bundle_json(bundle, key_hex) {
+            Ok(verified_registry) => {
+                let loaded_recipes_count = verified_registry.recipes().len();
+                let assessment = assess(&profile, &verified_registry);
+                Ok(OracleEvaluationDto {
+                    assessment,
+                    signature_error: None,
+                    loaded_recipes_count,
+                })
+            }
+            Err(err) => {
+                let empty = Registry::empty();
+                let assessment = assess(&profile, &empty);
+                Ok(OracleEvaluationDto {
+                    assessment,
+                    signature_error: Some(err.to_string()),
+                    loaded_recipes_count: 0,
+                })
+            }
+        },
+        (Some(_), None) | (None, Some(_)) => {
+            let empty = Registry::empty();
+            let assessment = assess(&profile, &empty);
+            Ok(OracleEvaluationDto {
+                assessment,
+                signature_error: Some(
+                    "Both signed registry bundle JSON and verifying public key hex are required."
+                        .to_string(),
+                ),
+                loaded_recipes_count: 0,
+            })
+        }
+        (None, None) => {
+            let empty = Registry::empty();
+            let assessment = assess(&profile, &empty);
+            Ok(OracleEvaluationDto {
+                assessment,
+                signature_error: None,
+                loaded_recipes_count: 0,
+            })
+        }
+    }
+}
+
+/// Runs a synthetic v0.2 Oracle scenario in `crates/sim` with an ephemeral signed registry.
+#[tauri::command]
+fn run_sim_oracle_scenario(scenario: SimOracleScenario) -> Result<SimOracleOutcome, String> {
+    evaluate_sim_oracle_scenario(scenario).map_err(|err| err.to_string())
+}
+
 /// Launches the RomPilot Tauri 2 desktop application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -345,6 +426,8 @@ pub fn run() {
             pair_wireless_with_code,
             pair_wireless_from_qr,
             run_scout_scan,
+            evaluate_oracle_verdict,
+            run_sim_oracle_scenario,
         ])
         .run(tauri::generate_context!())
     {
@@ -355,10 +438,11 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        discover_scout_devices, generate_pairing_qr, pair_wireless_from_qr,
-        pair_wireless_with_code, run_scout_scan, run_sim_scan,
+        discover_scout_devices, evaluate_oracle_verdict, generate_pairing_qr,
+        pair_wireless_from_qr, pair_wireless_with_code, run_scout_scan, run_sim_oracle_scenario,
+        run_sim_scan,
     };
-    use sim::SimulatedPhone;
+    use sim::{SimOracleScenario, SimulatedPhone};
 
     #[test]
     fn sim_scan_returns_fail_closed_redacted_read_only_response() {
@@ -489,5 +573,40 @@ mod tests {
 
         let unknown_target = run_scout_scan(Some("10.0.0.99:5555".to_string()), None, true);
         assert!(unknown_target.is_err());
+    }
+
+    #[test]
+    fn oracle_verdict_verifies_signed_bundle_and_fails_closed_on_tampering() {
+        let supported = run_sim_oracle_scenario(SimOracleScenario::Supported)
+            .expect("simulator oracle supported scenario should succeed");
+        assert_eq!(supported.assessment.verdict_kind, "Supported");
+        assert!(supported.assessment.registry_verified);
+
+        let verified = evaluate_oracle_verdict(
+            supported.profile.clone(),
+            Some(supported.bundle_json.clone()),
+            Some(supported.verifying_key_hex.clone()),
+        )
+        .expect("evaluate_oracle_verdict returns dto");
+        assert_eq!(verified.assessment.verdict_kind, "Supported");
+        assert!(verified.signature_error.is_none());
+        assert_eq!(verified.loaded_recipes_count, 3);
+
+        let tampered_bundle = supported.bundle_json.replace("SimOS", "TamperedOS");
+        let rejected = evaluate_oracle_verdict(
+            supported.profile.clone(),
+            Some(tampered_bundle),
+            Some(supported.verifying_key_hex),
+        )
+        .expect("tampered bundle returns fail-closed dto");
+        assert_eq!(rejected.assessment.verdict_kind, "UnknownDevice");
+        assert!(!rejected.assessment.registry_verified);
+        assert!(rejected.signature_error.is_some());
+        assert_eq!(rejected.loaded_recipes_count, 0);
+
+        let unverified = evaluate_oracle_verdict(supported.profile, None, None)
+            .expect("empty registry returns fail-closed dto");
+        assert_eq!(unverified.assessment.verdict_kind, "UnknownDevice");
+        assert!(!unverified.assessment.registry_verified);
     }
 }

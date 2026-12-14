@@ -1,0 +1,42 @@
+{
+  "UnknownDevice": {
+    "reason": "No verified recipe matches the reported device identity.",
+    "evidence": [
+      {
+        "source": "registry",
+        "key": "signature_status",
+        "value": "Verified"
+      },
+      {
+        "source": "probe",
+        "key": "codename",
+        "value": "other-codename"
+      },
+      {
+        "source": "probe",
+        "key": "model",
+        "value": "RomPilot Golden Fixture"
+      },
+      {
+        "source": "probe",
+        "key": "sku",
+        "value": "SIM-GOLD"
+      },
+      {
+        "source": "probe",
+        "key": "battery_percent",
+        "value": "85"
+      },
+      {
+        "source": "probe",
+        "key": "bootloader_unlocked",
+        "value": "false"
+      },
+      {
+        "source": "registry",
+        "key": "key_id",
+        "value": "golden-test-key"
+      }
+    ]
+  }
+}

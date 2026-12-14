@@ -14,4 +14,4 @@ This directory defines the curated, signed device recipe format consumed by [`cr
 
 - [`recipe.schema.json`](recipe.schema.json) — JSON Schema (draft-07) describing `DeviceRecipe`.
 
-> **v0.0 Bedrock note:** Production device recipes are intentionally absent in v0.0 and will be introduced alongside offline signature verification in v0.2 (Oracle).
+> **v0.2 Oracle note:** Offline Ed25519 signature verification (`SignedRegistryBundle`) and `UnlockPolicy` validation are enforced in `crates/registry` before any recipe JSON is parsed as trusted. Production device recipes remain curated separately; only verified signed bundles or explicit simulator fixtures can yield non-unknown verdicts.

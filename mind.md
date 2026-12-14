@@ -3,19 +3,19 @@
 **Protocol (humans and agents):** read this first. After each task, update *Snapshot*, *Progress* and the *Session log*. Record only what was actually observed; write "not verified" otherwise. Append to logs, never rewrite history.
 
 ## Snapshot
-- **Phase:** v0.1 Scout
-- **Current milestone:** v0.1 Scout (wireless ADB QR/code pairing, strict read-only transport guard, expanded probe + redaction, exportable JSON/Markdown reports, and desktop UI implemented on `dev`; `v0.0 Bedrock` merged to `main` via PR `#1` at `6439dad`)
-- **Code:** Root workspace ([`Cargo.toml`](Cargo.toml), [`Cargo.lock`](Cargo.lock), [`.gitignore`](.gitignore)), 7 crates (`crates/{transport,probe,registry,verdict,planner,executor,sim}`), [`registry/recipe.schema.json`](registry/recipe.schema.json), `apps/desktop/` (Tauri 2 + React/TS Scout UI + [`package-lock.json`](apps/desktop/package-lock.json)), `docs/adr/` (`0001`–`0005`), `assets/` (`logo.svg`, `banner-dark.svg`), [`README.md`](README.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), GNU GPL-3.0 [`LICENSE`](LICENSE)
-- **Test hardware:** none scanned (0/10 real phones tested; synthetic wireless simulator exercised via `crates/sim`)
+- **Phase:** v0.2 Oracle
+- **Current milestone:** v0.2 Oracle (offline Ed25519 signed registry verification, complete 5-verdict engine + S2 fastboot/codename/SKU refusal checks, 8 golden fixtures, simulator Oracle scenarios, and desktop "Why" verdict screen implemented on `pvt`; `v0.1` physical 10-phone scan still pending hardware)
+- **Code:** Root workspace ([`Cargo.toml`](Cargo.toml), [`Cargo.lock`](Cargo.lock), [`.gitignore`](.gitignore)), 7 crates (`crates/{transport,probe,registry,verdict,planner,executor,sim}`), [`registry/recipe.schema.json`](registry/recipe.schema.json), `apps/desktop/` (Tauri 2 + React/TS Scout + Oracle UI + [`package-lock.json`](apps/desktop/package-lock.json)), `docs/adr/` (`0001`–`0005`), `assets/` (`logo.svg`, `banner-dark.svg`), [`README.md`](README.md), [`CONTRIBUTING.md`](CONTRIBUTING.md), GNU GPL-3.0 [`LICENSE`](LICENSE)
+- **Test hardware:** none scanned (0/10 real phones tested; synthetic wireless & Oracle simulators exercised via `crates/sim` and golden fixtures in `crates/verdict/tests/golden/`)
 - **Blockers:** `v0.1` exit gate requires 10 physical phones scanned (0 physical devices attached in host environment). Repository ruleset `29472145` (`Protect main`) has `required_status_checks: []` (`PR gate` unlisted; `/branches/main/protection` returns `404`). Copilot Code Review (`review_on_push: true`) stays inactive without a paid Copilot plan; `coderabbitai` GitHub App must be uninstalled manually at `https://github.com/settings/installations`.
-- **Next action:** Verify CI green on `dev` (`Build & Nightly`), run live read-only scan validation on 10 physical phones before closing the `v0.1` exit gate, then proceed to `v0.2` Oracle.
+- **Next action:** Push `v0.2 Oracle` to `pvt` (and open PR to `dev` when ready), run live read-only scan validation on 10 physical phones to close `v0.1`, curate signed production recipes, and proceed to `v0.3 Vault`.
 
 ## Progress
 | Version | Status | Evidence |
 |---|---|---|
 | v0.0 Bedrock | done (`PR #1` merged to `main` at `6439dad`) | Local checks & ADRs D-001..D-005 + GPL-3.0 `LICENSE` merged; `main` `CodeQL` (`49286069153` covering `actions`, `javascript-typescript`, `rust`, `typescript`) and `Build & Notify` (`49286042959`) succeeded |
 | v0.1 Scout | in progress (software + simulator implemented; 0/10 real phones scanned) | `crates/transport` Scout read-only guard + `no_write_commands_in_scout`, `crates/probe` QR SVG/URI + `adb devices`/`mdns` parsers + `ScoutReport` JSON/Markdown export, `crates/sim` wireless pairing simulator, and `apps/desktop` Scout UI/IPC |
-| v0.2 Oracle | not started | - |
+| v0.2 Oracle | software + golden tests done (`pvt`; signed production recipes pending) | Pure-Rust Ed25519 + SHA-512 bundle verification (`crates/registry`), `OracleAssessment` + `UnlockBlocked` + S2 fastboot/SKU refusal (`crates/verdict`), `6/6` golden tests covering all 5 verdict kinds + wrong-codename/SKU/fastboot refusals, simulator scenarios (`crates/sim`), and desktop `"Why"` screen (`apps/desktop`) |
 | v0.3 Vault | not started | - |
 | v0.4 Rehearsal | not started | - |
 | v0.5 Lifeline | not started | - |
@@ -39,6 +39,13 @@
 - [x] Serials, IMEIs, accounts, and MAC identifiers/values redacted in `ProbeReport` and JSON/Markdown `ScoutReport` exports
 - [x] Simulator wireless pairing, discovery, scan, and desktop UI tests pass (`apps/desktop`)
 - [ ] 10 real phones scanned on physical hardware (not verified locally; 0 hardware phones attached)
+
+### v0.2 Oracle checklist
+- [x] Offline Ed25519 signed registry verification before parsing (`crates/registry/src/crypto.rs`, RFC 8032 §7.1 vectors + tamper/malleability tests pass)
+- [x] Verdict engine covers all 5 variants (`Supported`, `NeedsPrerequisite`, `UnlockBlocked`, `NoVerifiedRom`, `UnknownDevice`) plus S2 fastboot/codename/SKU checks
+- [x] Golden tests pass for every verdict kind and wrong-codename, wrong-SKU, and fastboot-mismatch refusals (`crates/verdict/tests/golden.rs`, `6/6` tests)
+- [x] Desktop `"Why"` verdict screen and signed-bundle verification UI/IPC (`apps/desktop`, `7/7` Vitest tests + `6/6` `rompilot-desktop` Rust tests)
+- [ ] Curated production signed device recipes published (not yet added; simulator ephemeral bundles only)
 
 ## Decisions
 | ID | Decision | Status | Why |
@@ -83,6 +90,7 @@
 - **2026-12-14 (v0.1 Scout software & simulator implementation):** Added `v0.1 Scout` wireless pairing (`WIFI:T:ADB` QR SVG/URI generator & parser, mDNS `_adb-tls-pairing._tcp` / `_adb-tls-connect._tcp` & `adb devices -l` parsers), strict Scout command allowlist (`CommandSpec::validate_scout_safe`, `ProcessTransport::scout_readonly()`, `no_write_commands_in_scout`), key-level + value-level secret scrubbing and `ScoutReport` JSON/Markdown export in `crates/probe`, stateful wireless pairing simulator in `crates/sim`, and Tauri IPC + React Scout UI in `apps/desktop` (with zero new third-party dependencies). Hardware scanning of 10 real phones remains **not verified**.
 - **2026-12-14 (`Build & Nightly` workflow setup & `dev` push):** Moved root `build.yml` into `.github/workflows/build.yml` (`Build & Nightly`, replacing `Build & Notify`) with cross-platform Tauri release bundling (`ubuntu-22.04`, `windows-latest`, `macos-latest` universal), `nightly` pre-release publishing on `main`, and Telegram result/installer notification. Verified YAML syntax, `notify_telegram.py --dry-run`, `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` (`43` workspace unit/integration tests across all crates + `apps/desktop/src-tauri`), and `apps/desktop` checks (`eslint`, `tsc --noEmit`, `6/6` Vitest tests, `vite build`). GitHub Actions `Build & Nightly` execution, `tauri build` installer bundling, and `nightly` pre-release publishing on `main` remain **not verified** locally until CI runs on GitHub.
 - **2026-12-14 (CodeQL `rust/hard-coded-cryptographic-value` & PR #3 review fixes on `pvt`):** Replaced hardcoded `qr_password` simulator literal in `crates/sim` with ephemeral runtime generation (`qr_passcode`), renamed `password` -> `passcode` across `PairingQrPayload` (`crates/probe`), Tauri commands (`apps/desktop/src-tauri`), and frontend invoke calls (`apps/desktop/src`), and replaced literal test passcodes with generated test tokens. Re-verified `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked` (`43/43` tests), and `apps/desktop` (`eslint`, `tsc --noEmit`, `6/6` Vitest tests, `vite build`). CodeQL re-scan on PR #3 remains **not verified** until merged into `dev`.
+- **2026-12-14 (v0.2 Oracle implementation on `pvt`):** Added pure-Rust FIPS 180-4 SHA-512 & RFC 8032 Ed25519 verification (`crates/registry/src/crypto.rs`), `SignedRegistryBundle` pre-parse verification & `UnlockPolicy` (`crates/registry/src/lib.rs`, `registry/recipe.schema.json`), `OracleAssessment`, `UnlockBlocked`, and S2 fastboot/codename/SKU refusal checks (`crates/verdict/src/lib.rs`), golden fixtures for all 5 verdict kinds + wrong-codename/wrong-SKU/fastboot-mismatch refusals (`crates/verdict/tests/golden.rs`), ephemeral signed simulator Oracle scenarios (`crates/sim`), Tauri IPC commands (`evaluate_oracle_verdict`, `run_sim_oracle_scenario`), and the desktop `"Why"` Verdict & Signed Registry UI (`apps/desktop`). GitHub CI execution on `pvt` and curated production recipes remain **not verified**.
 
 ## Failure log
 - **2026-12-14:** `cargo test` on `crates/executor` initially failed (`E0432`: unresolved `probe`/`verdict` in `#[cfg(test)]`). Diagnosis: test imports were omitted from `crates/executor/Cargo.toml` `[dev-dependencies]`. Fix: added `[dev-dependencies]` for `probe` and `verdict` and updated `Cargo.lock`; re-test passed (`3/3`).

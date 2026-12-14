@@ -77,6 +77,27 @@
           "VerifyBoot"
         ]
       }
+    },
+    "unlock_policy": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kind"
+      ],
+      "properties": {
+        "kind": {
+          "type": "string",
+          "enum": [
+            "allowed",
+            "requires_vendor_approval",
+            "blocked"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "minLength": 1
+        }
+      }
     }
   }
 }

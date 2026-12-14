@@ -1,16 +1,20 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use probe::{
-    discover_devices, pair_and_connect_with_code, pair_from_qr_mdns, PairingOutcome,
+    discover_devices, pair_and_connect_with_code, pair_from_qr_mdns, DeviceProfile, PairingOutcome,
     PairingQrPayload, ProbeError, ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
 };
-use registry::Registry;
+use registry::{
+    DeviceRecipe, EphemeralSigningKey, RecipeActionKind, Registry, RegistryError, RomEntry,
+    SignedRegistryBundle, UnlockPolicy,
+};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 use transport::{CommandOutput, CommandSpec, Transport, TransportError, TransportProgram};
-use verdict::Verdict;
+use verdict::{assess, OracleAssessment, Verdict};
 
 static SIM_TOKEN_COUNTER: AtomicU64 = AtomicU64::new(1);
 
@@ -470,6 +474,239 @@ fn build_scout_outcome(
     })
 }
 
+/// Synthetic v0.2 Oracle fixture scenarios backed by an ephemeral signed simulator registry.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SimOracleScenario {
+    Supported,
+    NeedsPrerequisite,
+    UnlockBlocked,
+    NoVerifiedRom,
+    WrongSku,
+    WrongCodename,
+    UnverifiedRegistry,
+}
+
+/// Result of running a synthetic v0.2 Oracle scenario in `crates/sim`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimOracleOutcome {
+    pub scenario: SimOracleScenario,
+    pub profile: DeviceProfile,
+    pub bundle_json: String,
+    pub verifying_key_hex: String,
+    pub assessment: OracleAssessment,
+}
+
+fn next_ephemeral_sim_seed() -> [u8; 32] {
+    let seq = SIM_TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(1);
+    let mut seed = [0u8; 32];
+    for (idx, byte) in seed.iter_mut().enumerate() {
+        let mix = nanos
+            .wrapping_add(seq.wrapping_mul(0x9E37_79B9_7F4A_7C15))
+            .rotate_left((idx % 29) as u32);
+        *byte = ((mix >> ((idx % 8) * 8)) as u8) ^ ((idx as u8).wrapping_mul(19));
+    }
+    seed
+}
+
+/// Builds and signs a synthetic simulator registry bundle using an ephemeral runtime Ed25519 keypair.
+pub fn build_signed_sim_oracle_bundle() -> Result<(SignedRegistryBundle, String), RegistryError> {
+    let signer = EphemeralSigningKey::from_seed(next_ephemeral_sim_seed());
+    let recipes = vec![
+        DeviceRecipe {
+            codename: "sim-device".to_string(),
+            models: vec!["RomPilot Sim Phone".to_string()],
+            skus: vec!["SIM-01".to_string()],
+            roms: vec![RomEntry {
+                project: "SimOS (Synthetic)".to_string(),
+                version: "24.0-sim".to_string(),
+                sha256: "a".repeat(64),
+                min_anti_rollback: Some(1),
+            }],
+            actions: vec![
+                RecipeActionKind::UnlockGuidance,
+                RecipeActionKind::FlashPartition,
+                RecipeActionKind::VerifyBoot,
+            ],
+            unlock_policy: UnlockPolicy::Allowed,
+        },
+        DeviceRecipe {
+            codename: "sim-blocked".to_string(),
+            models: vec!["RomPilot Carrier Locked".to_string()],
+            skus: vec!["SIM-LOCKED".to_string()],
+            roms: vec![RomEntry {
+                project: "SimOS (Synthetic)".to_string(),
+                version: "24.0-sim".to_string(),
+                sha256: "b".repeat(64),
+                min_anti_rollback: Some(1),
+            }],
+            actions: vec![RecipeActionKind::VerifyBoot],
+            unlock_policy: UnlockPolicy::Blocked {
+                reason:
+                    "Carrier/vendor policy permanently disables bootloader unlocking on SIM-LOCKED."
+                        .to_string(),
+            },
+        },
+        DeviceRecipe {
+            codename: "sim-norom".to_string(),
+            models: vec!["RomPilot NoRom Phone".to_string()],
+            skus: vec!["SIM-NOROM".to_string()],
+            roms: Vec::new(),
+            actions: vec![RecipeActionKind::UnlockGuidance],
+            unlock_policy: UnlockPolicy::Allowed,
+        },
+    ];
+
+    let bundle = SignedRegistryBundle::sign_with(
+        "sim-ephemeral-ed25519-01",
+        "2026-12-14T12:00:00Z",
+        &recipes,
+        &signer,
+    )?;
+    Ok((bundle, signer.verifying_key().to_hex()))
+}
+
+fn sim_oracle_profile(
+    codename: &str,
+    model: &str,
+    sku: Option<&str>,
+    bootloader_unlocked: Option<bool>,
+    battery_percent: Option<u8>,
+    anti_rollback_index: Option<u64>,
+) -> DeviceProfile {
+    let mut properties = BTreeMap::new();
+    properties.insert("ro.product.device".to_string(), codename.to_string());
+    properties.insert("ro.product.model".to_string(), model.to_string());
+    if let Some(s) = sku {
+        properties.insert("ro.boot.hardware.sku".to_string(), s.to_string());
+    }
+    properties.insert("ro.serialno".to_string(), "[REDACTED]".to_string());
+
+    DeviceProfile {
+        codename: codename.to_string(),
+        model: model.to_string(),
+        sku: sku.map(str::to_string),
+        android_version: Some("16".to_string()),
+        security_patch: Some("2026-10-05".to_string()),
+        bootloader_unlocked,
+        battery_percent,
+        ab_slots: Some(true),
+        anti_rollback_index,
+        transport_mode: TransportMode::WirelessAdb,
+        properties,
+    }
+}
+
+/// Evaluates a synthetic v0.2 Oracle scenario against a runtime-signed simulator bundle (or unverified empty registry).
+pub fn evaluate_sim_oracle_scenario(
+    scenario: SimOracleScenario,
+) -> Result<SimOracleOutcome, RegistryError> {
+    let (bundle, verifying_key_hex) = build_signed_sim_oracle_bundle()?;
+    let bundle_json = bundle.to_pretty_json()?;
+    let verified_registry = Registry::from_signed_bundle_json(&bundle_json, &verifying_key_hex)?;
+
+    let (profile, registry_ref) = match scenario {
+        SimOracleScenario::Supported => (
+            sim_oracle_profile(
+                "sim-device",
+                "RomPilot Sim Phone",
+                Some("SIM-01"),
+                Some(true),
+                Some(85),
+                Some(2),
+            ),
+            &verified_registry,
+        ),
+        SimOracleScenario::NeedsPrerequisite => (
+            sim_oracle_profile(
+                "sim-device",
+                "RomPilot Sim Phone",
+                Some("SIM-01"),
+                Some(false),
+                Some(45),
+                Some(0),
+            ),
+            &verified_registry,
+        ),
+        SimOracleScenario::UnlockBlocked => (
+            sim_oracle_profile(
+                "sim-blocked",
+                "RomPilot Carrier Locked",
+                Some("SIM-LOCKED"),
+                Some(false),
+                Some(85),
+                Some(1),
+            ),
+            &verified_registry,
+        ),
+        SimOracleScenario::NoVerifiedRom => (
+            sim_oracle_profile(
+                "sim-norom",
+                "RomPilot NoRom Phone",
+                Some("SIM-NOROM"),
+                Some(true),
+                Some(85),
+                Some(1),
+            ),
+            &verified_registry,
+        ),
+        SimOracleScenario::WrongSku => (
+            sim_oracle_profile(
+                "sim-device",
+                "RomPilot Sim Phone",
+                Some("SIM-CARRIER-WRONG"),
+                Some(true),
+                Some(85),
+                Some(2),
+            ),
+            &verified_registry,
+        ),
+        SimOracleScenario::WrongCodename => (
+            sim_oracle_profile(
+                "sim-unknown-99",
+                "RomPilot Sim Phone",
+                Some("SIM-01"),
+                Some(true),
+                Some(85),
+                Some(2),
+            ),
+            &verified_registry,
+        ),
+        SimOracleScenario::UnverifiedRegistry => {
+            let profile = sim_oracle_profile(
+                "sim-device",
+                "RomPilot Sim Phone",
+                Some("SIM-01"),
+                Some(true),
+                Some(85),
+                Some(2),
+            );
+            let empty = Registry::empty();
+            let assessment = assess(&profile, &empty);
+            return Ok(SimOracleOutcome {
+                scenario,
+                profile,
+                bundle_json,
+                verifying_key_hex,
+                assessment,
+            });
+        }
+    };
+
+    let assessment = assess(&profile, registry_ref);
+    Ok(SimOracleOutcome {
+        scenario,
+        profile,
+        bundle_json,
+        verifying_key_hex,
+        assessment,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FaultMode, SimulatedPhone};
@@ -607,5 +844,29 @@ mod tests {
             .to_pretty_json()
             .expect("json export")
             .contains(&raw_serial));
+    }
+
+    #[test]
+    fn sim_oracle_scenarios_cover_all_verdict_kinds_and_refusals() {
+        use super::{evaluate_sim_oracle_scenario, SimOracleScenario};
+
+        let cases = [
+            (SimOracleScenario::Supported, "Supported"),
+            (SimOracleScenario::NeedsPrerequisite, "NeedsPrerequisite"),
+            (SimOracleScenario::UnlockBlocked, "UnlockBlocked"),
+            (SimOracleScenario::NoVerifiedRom, "NoVerifiedRom"),
+            (SimOracleScenario::WrongSku, "UnknownDevice"),
+            (SimOracleScenario::WrongCodename, "UnknownDevice"),
+            (SimOracleScenario::UnverifiedRegistry, "UnknownDevice"),
+        ];
+
+        for (scenario, expected_kind) in cases {
+            let outcome = evaluate_sim_oracle_scenario(scenario)
+                .expect("simulator oracle scenario should evaluate");
+            assert_eq!(outcome.assessment.verdict_kind, expected_kind);
+            assert!(!outcome.assessment.headline.is_empty());
+            assert!(!outcome.assessment.why_summary.is_empty());
+            assert!(!outcome.assessment.verdict.evidence().is_empty());
+        }
     }
 }
