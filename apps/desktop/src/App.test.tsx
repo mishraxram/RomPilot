@@ -5,9 +5,14 @@ import App, {
   type OracleEvaluationDto,
   type PairingOutcome,
   type PairingQrResponse,
+  type RehearsalFaultCaseResult,
   type ScoutDiscoveryResponse,
   type ScoutScanResultDto,
+  type SimLifelineRunResult,
+  type SimLifelineSuiteReport,
   type SimOracleOutcome,
+  type SimRehearsalMatrixReport,
+  type SimUsbFastbootSnapshot,
   type SimVaultOutcome,
 } from './App';
 
@@ -47,6 +52,8 @@ describe('App (v0.1 Scout)', () => {
     expect(screen.getByText('v0.1 Scout — Read-Only Discovery')).toBeInTheDocument();
     expect(screen.getByText('v0.2 Oracle — Signed Registry & Why')).toBeInTheDocument();
     expect(screen.getByText('v0.3 Vault — Verified Artifacts & Backup')).toBeInTheDocument();
+    expect(screen.getByText('v0.4 Rehearsal — Journal & Fault Injection')).toBeInTheDocument();
+    expect(screen.getByText('v0.5 Lifeline — USB Transport & Recovery')).toBeInTheDocument();
     expect(
       screen.getByText(/Android app data, system settings, accounts, and keystore secrets are NOT backed up/i),
     ).toBeInTheDocument();
@@ -530,5 +537,161 @@ describe('App (v0.1 Scout)', () => {
     expect(await screen.findByRole('alert')).toHaveTextContent(
       'Artifact rejected (fail-closed): SHA-256 mismatch',
     );
+  });
+
+  it('runs v0.4 Rehearsal S12 consent gate, step fault injection, and full 20-case matrix', async () => {
+    render(<App />);
+
+    // Without S12 consent checked, Run Rehearsal stops at ConsentRequired.
+    fireEvent.click(screen.getByRole('button', { name: 'Run Rehearsal' }));
+    expect(await screen.findByText('Final Outcome: ConsentRequired')).toBeInTheDocument();
+
+    // Grant S12 consent and run full browser preview matrix.
+    fireEvent.click(
+      screen.getByLabelText(/I understand that unlocking the bootloader and flashing a custom ROM/i),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Run Full Fault Matrix' }));
+    expect(await screen.findByText('Matrix Passed: 20/20')).toBeInTheDocument();
+    expect(screen.getByText('S12 Consent Gate: Verified')).toBeInTheDocument();
+
+    // Tauri IPC verification
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+
+    const tauriSingle: RehearsalFaultCaseResult = {
+      step_id: 'flash-verified-rom',
+      point: 'apply_fails',
+      initial_status: 'RecoveredToStock',
+      final_status: 'RecoveredToStock',
+      recovered_to_stock: true,
+      passed: true,
+      summary: "Recovered to verified stock image at 'flash-verified-rom'.",
+      journal: {
+        entries: [
+          { step_id: 'flash-verified-rom', phase: 'Failed', detail: 'Simulated fault' },
+          { step_id: 'flash-verified-rom', phase: 'Recovered', detail: 'Stock restored' },
+        ],
+      },
+    };
+    const tauriMatrix: SimRehearsalMatrixReport = {
+      total_cases: 20,
+      passed_cases: 20,
+      all_passed: true,
+      consent_gate_verified: true,
+      cases: [tauriSingle],
+    };
+
+    mockInvoke
+      .mockResolvedValueOnce(tauriSingle)
+      .mockResolvedValueOnce(tauriMatrix);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run Rehearsal' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_sim_rehearsal_single', {
+        alreadyUnlocked: false,
+        injectStepId: 'flash-verified-rom',
+        injectPoint: 'before_apply',
+        erasureConsentGranted: true,
+      });
+    });
+    expect(await screen.findByText('Final Outcome: RecoveredToStock')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run Full Fault Matrix' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_sim_rehearsal_matrix');
+    });
+    expect(await screen.findByText('Matrix Passed: 20/20')).toBeInTheDocument();
+  });
+
+  it('probes USB bootloader read-only and verifies v0.5 Lifeline S12 consent & 5-run suite', async () => {
+    render(<App />);
+
+    // Read-only USB bootloader probe in offline preview
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect USB Bootloader (Read-Only)' }));
+    expect(
+      await screen.findByText(/Offline Simulator Preview: simulated Pixel 6a \(bluejay\)/i),
+    ).toBeInTheDocument();
+
+    // Without Lifeline S12 consent checked, Run Simulated Restore stops at ConsentRequired.
+    fireEvent.click(screen.getByRole('button', { name: 'Run Simulated Restore' }));
+    expect(await screen.findByText('Lifeline Outcome: ConsentRequired')).toBeInTheDocument();
+
+    // Tauri IPC verification
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+
+    const tauriUsb: SimUsbFastbootSnapshot = {
+      devices: [{ target: 'SIMBLUEJAYUSB01', display_target: '[REDACTED]', mode: 'Bootloader' }],
+      probe: {
+        codename: 'bluejay',
+        unlocked: true,
+        current_slot: 'a',
+        anti_rollback_index: 2,
+        is_userspace: false,
+        max_download_size: '0x10000000',
+        sku: 'GX7AS',
+        vars: { product: 'bluejay', serialno: '[REDACTED]' },
+        redacted: true,
+      },
+      note: 'Simulated Pixel 6a (bluejay) USB bootloader attached.',
+    };
+    const tauriSingle: SimLifelineRunResult = {
+      run_index: 1,
+      outcome_status: 'ResumedAndRestored',
+      codename: 'bluejay',
+      redacted_target: '[REDACTED]',
+      partitions_written: ['boot', 'init_boot', 'vendor_boot'],
+      active_slot: 'a',
+      passed: true,
+      summary: 'USB dropped mid-restore; resumed cleanly across 3 partitions.',
+      journal: { entries: [] },
+    };
+    const tauriSuite: SimLifelineSuiteReport = {
+      runs_requested: 5,
+      consecutive_passed: 5,
+      dry_run_verified: true,
+      consent_gate_verified: true,
+      disconnect_resume_verified: true,
+      all_passed: true,
+      runs: [tauriSingle],
+    };
+
+    mockInvoke
+      .mockResolvedValueOnce(tauriUsb)
+      .mockResolvedValueOnce(tauriSingle)
+      .mockResolvedValueOnce(tauriSuite);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Inspect USB Bootloader (Read-Only)' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('inspect_usb_fastboot_devices', {
+        useSimulator: true,
+      });
+    });
+
+    fireEvent.click(
+      screen.getByLabelText(/I understand that restoring factory stock images over USB/i),
+    );
+    fireEvent.click(
+      screen.getByLabelText(/Inject USB cable drop mid-flash/i),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Run Simulated Restore' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_sim_lifeline_single', {
+        dryRun: false,
+        injectUsbDrop: true,
+        erasureConsentGranted: true,
+      });
+    });
+    expect(await screen.findByText('Lifeline Outcome: ResumedAndRestored')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run 5 Consecutive Restores' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_sim_lifeline_suite', { runs: 5 });
+    });
+    expect(await screen.findByText('Consecutive Restores: 5/5')).toBeInTheDocument();
   });
 });

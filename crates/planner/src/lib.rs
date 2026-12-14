@@ -1,11 +1,17 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use probe::DeviceProfile;
+use registry::RecipeActionKind;
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use thiserror::Error;
-use verdict::Verdict;
+use verdict::{OracleAssessment, Verdict};
 
-/// Typed action carried by a [`PlanStep`]; never contains shell commands.
+/// Plain-language data-erasure consent statement required before destructive planning (S12).
+pub const ERASURE_CONSENT_STATEMENT: &str =
+    "I understand that unlocking the bootloader and flashing a custom ROM erases all apps, settings, and user files on this phone, and that RomPilot backs up media/shared files only.";
+
+/// Typed action carried by a [`PlanStep`]; never contains shell commands (S11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub enum PlanAction {
     VerifyPreflight,
@@ -40,6 +46,16 @@ pub struct FlashPlan {
 pub enum PlannerError {
     #[error("cannot build flash plan for verdict '{verdict_kind}'")]
     NotSupported { verdict_kind: String },
+    #[error("cannot build flash plan without a signature-verified registry")]
+    UnverifiedRegistry,
+    #[error("explicit plain-language data erasure consent is required before planning (S12)")]
+    ConsentRequired,
+    #[error("battery below 60% minimum threshold for safe flashing (S5)")]
+    InsufficientBattery,
+    #[error("missing or invalid SHA-256 digest for {0}")]
+    InvalidArtifactDigest(&'static str),
+    #[error("plan safety invariant violated: {0}")]
+    InvariantViolation(String),
 }
 
 /// Builds a safety-gated [`FlashPlan`] when `verdict` is [`Verdict::Supported`].
@@ -119,18 +135,142 @@ pub fn build_plan(profile: &DeviceProfile, verdict: &Verdict) -> Result<FlashPla
         interrupt_safe: true,
     });
 
-    Ok(FlashPlan {
+    let plan = FlashPlan {
         codename: profile.codename.clone(),
         steps,
-    })
+    };
+    validate_plan_invariants(&plan)?;
+    Ok(plan)
+}
+
+/// Builds a [`FlashPlan`] after checking Oracle verification, S3/S4 digests, S5 battery, and S12 consent.
+pub fn build_verified_plan(
+    profile: &DeviceProfile,
+    assessment: &OracleAssessment,
+    stock_sha256: &str,
+    rom_sha256: &str,
+    erasure_consent_granted: bool,
+) -> Result<FlashPlan, PlannerError> {
+    if !assessment.registry_verified {
+        return Err(PlannerError::UnverifiedRegistry);
+    }
+    if !matches!(assessment.verdict, Verdict::Supported { .. }) {
+        return Err(PlannerError::NotSupported {
+            verdict_kind: assessment.verdict_kind.clone(),
+        });
+    }
+    if !erasure_consent_granted {
+        return Err(PlannerError::ConsentRequired);
+    }
+    if !matches!(profile.battery_percent, Some(pct) if pct >= 60) {
+        return Err(PlannerError::InsufficientBattery);
+    }
+    if !is_valid_sha256(stock_sha256) {
+        return Err(PlannerError::InvalidArtifactDigest("stock restore image"));
+    }
+    if !is_valid_sha256(rom_sha256) {
+        return Err(PlannerError::InvalidArtifactDigest("ROM archive"));
+    }
+
+    let Some(recipe) = &assessment.matched_recipe else {
+        return Err(PlannerError::UnverifiedRegistry);
+    };
+    if !recipe.roms.iter().any(|rom| rom.sha256 == rom_sha256) {
+        return Err(PlannerError::InvalidArtifactDigest(
+            "ROM archive not listed in matched signed recipe",
+        ));
+    }
+    if !recipe.actions.contains(&RecipeActionKind::FlashPartition) {
+        return Err(PlannerError::InvariantViolation(
+            "matched recipe does not permit FlashPartition action".to_string(),
+        ));
+    }
+
+    build_plan(profile, &assessment.verdict)
+}
+
+/// Verifies structural and ordering safety invariants (S4, S5, S7, S9) on any [`FlashPlan`].
+pub fn validate_plan_invariants(plan: &FlashPlan) -> Result<(), PlannerError> {
+    if plan.codename.trim().is_empty() {
+        return Err(PlannerError::InvariantViolation(
+            "plan codename must not be empty".to_string(),
+        ));
+    }
+    if plan.steps.is_empty() {
+        return Err(PlannerError::InvariantViolation(
+            "plan must contain at least one step".to_string(),
+        ));
+    }
+
+    let mut seen_ids = BTreeSet::new();
+    let mut preflight_idx = None;
+    let mut stock_idx = None;
+    let mut first_destructive_idx = None;
+
+    for (idx, step) in plan.steps.iter().enumerate() {
+        if step.id.trim().is_empty() || !seen_ids.insert(step.id.as_str()) {
+            return Err(PlannerError::InvariantViolation(format!(
+                "duplicate or empty step id '{}'",
+                step.id
+            )));
+        }
+        if step.preconditions.is_empty()
+            || step.preconditions.iter().any(|p| p.trim().is_empty())
+            || step.postcondition.trim().is_empty()
+            || step.on_failure.trim().is_empty()
+        {
+            return Err(PlannerError::InvariantViolation(format!(
+                "step '{}' lacks complete preconditions/postcondition/recovery metadata",
+                step.id
+            )));
+        }
+        if step.action == PlanAction::VerifyPreflight && preflight_idx.is_none() {
+            preflight_idx = Some(idx);
+        }
+        if step.action == PlanAction::VerifyStockRestore && stock_idx.is_none() {
+            stock_idx = Some(idx);
+        }
+        if step.destructive && first_destructive_idx.is_none() {
+            first_destructive_idx = Some(idx);
+        }
+    }
+
+    if let Some(destructive_at) = first_destructive_idx {
+        match preflight_idx {
+            Some(pre) if pre < destructive_at => {}
+            _ => {
+                return Err(PlannerError::InvariantViolation(
+                    "VerifyPreflight must precede the first destructive step (S5)".to_string(),
+                ));
+            }
+        }
+        match stock_idx {
+            Some(stock) if stock < destructive_at => {}
+            _ => {
+                return Err(PlannerError::InvariantViolation(
+                    "VerifyStockRestore must precede the first destructive step (S4)".to_string(),
+                ));
+            }
+        }
+    }
+
+    Ok(())
+}
+
+fn is_valid_sha256(digest: &str) -> bool {
+    digest.len() == 64
+        && digest
+            .bytes()
+            .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{PlanAction, PlannerError};
+    use super::{build_verified_plan, validate_plan_invariants, PlanAction, PlannerError};
     use probe::{DeviceProfile, TransportMode};
+    use registry::{DeviceRecipe, RecipeActionKind, Registry, RomEntry, UnlockPolicy};
     use std::collections::BTreeMap;
-    use verdict::{EvidenceItem, Verdict};
+    use verdict::{assess, EvidenceItem, Verdict};
 
     fn test_profile(unlocked: Option<bool>) -> DeviceProfile {
         DeviceProfile {
@@ -191,23 +331,51 @@ mod tests {
         assert_eq!(plan.steps[1].action, PlanAction::VerifyStockRestore);
         assert_eq!(plan.steps[2].action, PlanAction::FlashVerifiedRom);
         assert_eq!(plan.steps[3].action, PlanAction::VerifyBoot);
+        assert!(validate_plan_invariants(&plan).is_ok());
 
-        let stock_idx = plan
-            .steps
-            .iter()
-            .position(|s| s.action == PlanAction::VerifyStockRestore)
-            .expect("stock restore step present");
-        let first_destructive_idx = plan
-            .steps
-            .iter()
-            .position(|s| s.destructive)
-            .expect("flash step is destructive");
-        assert!(stock_idx < first_destructive_idx);
+        let locked_plan = super::build_plan(&test_profile(Some(false)), &supported)
+            .expect("locked profile gets unlock-confirm step");
+        assert_eq!(locked_plan.steps.len(), 5);
+        assert_eq!(
+            locked_plan.steps[2].action,
+            PlanAction::RequireUserUnlockConfirm
+        );
+    }
 
-        for step in &plan.steps {
-            assert!(!step.preconditions.is_empty());
-            assert!(!step.postcondition.is_empty());
-            assert!(!step.on_failure.is_empty());
-        }
+    #[test]
+    fn build_verified_plan_enforces_consent_and_signed_rom_digest() {
+        let rom_sha = "a".repeat(64);
+        let stock_sha = "b".repeat(64);
+        let recipe = DeviceRecipe {
+            codename: "sim-device".to_string(),
+            models: vec!["RomPilot Sim Phone".to_string()],
+            skus: vec!["SIM-01".to_string()],
+            roms: vec![RomEntry {
+                project: "SimOS".to_string(),
+                version: "24.0".to_string(),
+                sha256: rom_sha.clone(),
+                min_anti_rollback: Some(1),
+            }],
+            actions: vec![
+                RecipeActionKind::UnlockGuidance,
+                RecipeActionKind::FlashPartition,
+                RecipeActionKind::VerifyBoot,
+            ],
+            unlock_policy: UnlockPolicy::Allowed,
+            stock_restore: None,
+        };
+        let registry = Registry::from_verified_recipes(vec![recipe]);
+        let profile = test_profile(Some(true));
+        let assessment = assess(&profile, &registry);
+
+        assert!(matches!(
+            build_verified_plan(&profile, &assessment, &stock_sha, &rom_sha, false),
+            Err(PlannerError::ConsentRequired)
+        ));
+        assert!(matches!(
+            build_verified_plan(&profile, &assessment, &stock_sha, &"f".repeat(64), true),
+            Err(PlannerError::InvalidArtifactDigest(_))
+        ));
+        assert!(build_verified_plan(&profile, &assessment, &stock_sha, &rom_sha, true).is_ok());
     }
 }

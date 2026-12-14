@@ -72,6 +72,7 @@ fn golden_recipe(with_rom: bool, unlock_policy: UnlockPolicy) -> DeviceRecipe {
             RecipeActionKind::VerifyBoot,
         ],
         unlock_policy,
+        stock_restore: None,
     }
 }
 

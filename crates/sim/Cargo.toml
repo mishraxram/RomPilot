@@ -6,6 +6,8 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+executor.workspace = true
+planner.workspace = true
 probe.workspace = true
 registry.workspace = true
 serde.workspace = true
