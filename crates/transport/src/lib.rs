@@ -9,6 +9,7 @@ use thiserror::Error;
 
 const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+const SHELL_METACHARS: &[char] = &[';', '&', '|', '$', '`', '(', ')', '<', '>', '\\', '\'', '"'];
 
 /// External CLI tool invoked by the transport layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -44,10 +45,24 @@ pub struct CommandSpec {
 impl CommandSpec {
     /// Builds a read-only `adb shell getprop <key>` specification after validating `key`.
     pub fn adb_getprop(key: &str) -> Result<Self, TransportError> {
+        Self::adb_getprop_for(None, key)
+    }
+
+    /// Builds a read-only `adb [-s <target>] shell getprop <key>` specification.
+    pub fn adb_getprop_for(target: Option<&str>, key: &str) -> Result<Self, TransportError> {
         validate_identifier(key, "adb getprop key")?;
+        let mut args = Vec::with_capacity(5);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("shell".to_string());
+        args.push("getprop".to_string());
+        args.push(key.to_string());
         Ok(Self {
             program: TransportProgram::Adb,
-            args: vec!["shell".to_string(), "getprop".to_string(), key.to_string()],
+            args,
             read_only: true,
         })
     }
@@ -65,6 +80,90 @@ impl CommandSpec {
         }
     }
 
+    /// Builds a read-only `adb [-s <target>] shell dumpsys battery` specification.
+    pub fn adb_dumpsys_battery_for(target: Option<&str>) -> Result<Self, TransportError> {
+        let mut args = Vec::with_capacity(5);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("shell".to_string());
+        args.push("dumpsys".to_string());
+        args.push("battery".to_string());
+        Ok(Self {
+            program: TransportProgram::Adb,
+            args,
+            read_only: true,
+        })
+    }
+
+    /// Builds a read-only `adb devices -l` specification.
+    pub fn adb_devices() -> Self {
+        Self {
+            program: TransportProgram::Adb,
+            args: vec!["devices".to_string(), "-l".to_string()],
+            read_only: true,
+        }
+    }
+
+    /// Builds a read-only `adb mdns check` specification.
+    pub fn adb_mdns_check() -> Self {
+        Self {
+            program: TransportProgram::Adb,
+            args: vec!["mdns".to_string(), "check".to_string()],
+            read_only: true,
+        }
+    }
+
+    /// Builds a read-only `adb mdns services` specification.
+    pub fn adb_mdns_services() -> Self {
+        Self {
+            program: TransportProgram::Adb,
+            args: vec!["mdns".to_string(), "services".to_string()],
+            read_only: true,
+        }
+    }
+
+    /// Builds a Scout-allowed `adb pair <endpoint> <pairing_code>` specification.
+    pub fn adb_pair(endpoint: &str, pairing_code: &str) -> Result<Self, TransportError> {
+        validate_host_port(endpoint)?;
+        validate_pairing_code(pairing_code)?;
+        Ok(Self {
+            program: TransportProgram::Adb,
+            args: vec![
+                "pair".to_string(),
+                endpoint.to_string(),
+                pairing_code.to_string(),
+            ],
+            read_only: true,
+        })
+    }
+
+    /// Builds a Scout-allowed `adb connect <endpoint>` specification.
+    pub fn adb_connect(endpoint: &str) -> Result<Self, TransportError> {
+        validate_host_port(endpoint)?;
+        Ok(Self {
+            program: TransportProgram::Adb,
+            args: vec!["connect".to_string(), endpoint.to_string()],
+            read_only: true,
+        })
+    }
+
+    /// Builds a Scout-allowed `adb disconnect [<endpoint>]` specification.
+    pub fn adb_disconnect(endpoint: Option<&str>) -> Result<Self, TransportError> {
+        let mut args = vec!["disconnect".to_string()];
+        if let Some(ep) = endpoint {
+            validate_host_port(ep)?;
+            args.push(ep.to_string());
+        }
+        Ok(Self {
+            program: TransportProgram::Adb,
+            args,
+            read_only: true,
+        })
+    }
+
     /// Builds a read-only `fastboot getvar <var>` specification after validating `var`.
     pub fn fastboot_getvar(var: &str) -> Result<Self, TransportError> {
         validate_identifier(var, "fastboot getvar variable")?;
@@ -72,6 +171,65 @@ impl CommandSpec {
             program: TransportProgram::Fastboot,
             args: vec!["getvar".to_string(), var.to_string()],
             read_only: true,
+        })
+    }
+
+    /// Verifies that this command is strictly allowlisted for read-only v0.1 Scout usage.
+    pub fn validate_scout_safe(&self) -> Result<(), TransportError> {
+        if !self.read_only {
+            return Err(TransportError::WriteCommandBlocked(format!(
+                "{} {} (read_only=false)",
+                self.program,
+                self.args.join(" ")
+            )));
+        }
+
+        let refs: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        let allowed = match (self.program, refs.as_slice()) {
+            (TransportProgram::Adb, ["devices"])
+            | (TransportProgram::Adb, ["devices", "-l"])
+            | (TransportProgram::Adb, ["mdns", "check"])
+            | (TransportProgram::Adb, ["mdns", "services"])
+            | (TransportProgram::Adb, ["disconnect"])
+            | (TransportProgram::Adb, ["shell", "dumpsys", "battery"])
+            | (TransportProgram::Fastboot, ["devices"])
+            | (TransportProgram::Fastboot, ["devices", "-l"]) => Ok(()),
+
+            (TransportProgram::Adb, ["pair", endpoint, code]) => {
+                validate_host_port(endpoint).and_then(|()| validate_pairing_code(code))
+            }
+            (TransportProgram::Adb, ["connect", endpoint])
+            | (TransportProgram::Adb, ["disconnect", endpoint]) => validate_host_port(endpoint),
+
+            (TransportProgram::Adb, ["shell", "getprop", key]) => {
+                validate_identifier(key, "adb getprop key")
+            }
+            (TransportProgram::Adb, ["-s", target, "shell", "getprop", key]) => {
+                validate_target(target).and_then(|()| validate_identifier(key, "adb getprop key"))
+            }
+            (TransportProgram::Adb, ["-s", target, "shell", "dumpsys", "battery"]) => {
+                validate_target(target)
+            }
+            (TransportProgram::Fastboot, ["getvar", var]) => {
+                validate_identifier(var, "fastboot getvar variable")
+            }
+            (TransportProgram::Fastboot, ["-s", target, "getvar", var]) => validate_target(target)
+                .and_then(|()| validate_identifier(var, "fastboot getvar variable")),
+            _ => {
+                return Err(TransportError::WriteCommandBlocked(format!(
+                    "{} {}",
+                    self.program,
+                    self.args.join(" ")
+                )));
+            }
+        };
+
+        allowed.map_err(|err| {
+            TransportError::WriteCommandBlocked(format!(
+                "{} {}: {err}",
+                self.program,
+                self.args.join(" ")
+            ))
         })
     }
 }
@@ -103,6 +261,8 @@ pub enum TransportError {
     Disconnected,
     #[error("transport operation timed out")]
     Timeout,
+    #[error("write or unallowlisted command blocked in read-only mode: {0}")]
+    WriteCommandBlocked(String),
 }
 
 /// Boundary trait for executing typed device commands without exposing shell invocation.
@@ -114,12 +274,14 @@ pub trait Transport {
 #[derive(Debug, Clone, Copy)]
 pub struct ProcessTransport {
     timeout: Duration,
+    scout_only: bool,
 }
 
 impl Default for ProcessTransport {
     fn default() -> Self {
         Self {
             timeout: DEFAULT_COMMAND_TIMEOUT,
+            scout_only: false,
         }
     }
 }
@@ -127,7 +289,31 @@ impl Default for ProcessTransport {
 impl ProcessTransport {
     /// Creates a [`ProcessTransport`] enforcing `timeout` on every spawned subprocess.
     pub fn with_timeout(timeout: Duration) -> Self {
-        Self { timeout }
+        Self {
+            timeout,
+            scout_only: false,
+        }
+    }
+
+    /// Creates a [`ProcessTransport`] restricted strictly to Scout allowlisted commands.
+    pub fn scout_readonly() -> Self {
+        Self {
+            timeout: DEFAULT_COMMAND_TIMEOUT,
+            scout_only: true,
+        }
+    }
+
+    /// Creates a Scout-restricted [`ProcessTransport`] with a custom per-command timeout.
+    pub fn with_timeout_scout(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            scout_only: true,
+        }
+    }
+
+    /// Returns whether this transport enforces the Scout read-only allowlist.
+    pub fn is_scout_only(&self) -> bool {
+        self.scout_only
     }
 
     /// Returns the configured per-command execution timeout.
@@ -138,6 +324,10 @@ impl ProcessTransport {
 
 impl Transport for ProcessTransport {
     fn execute(&self, spec: &CommandSpec) -> Result<CommandOutput, TransportError> {
+        if self.scout_only {
+            spec.validate_scout_safe()?;
+        }
+
         let bin = spec.program.binary_name();
         let mut child = std::process::Command::new(bin)
             .args(&spec.args)
@@ -206,7 +396,7 @@ fn join_pipe_reader(
     Ok(result?)
 }
 
-fn validate_identifier(value: &str, label: &str) -> Result<(), TransportError> {
+fn reject_common_bad_chars(value: &str, label: &str) -> Result<(), TransportError> {
     if value.is_empty() {
         return Err(TransportError::InvalidArgument(format!(
             "{label} must not be empty"
@@ -217,6 +407,19 @@ fn validate_identifier(value: &str, label: &str) -> Result<(), TransportError> {
             "{label} must not start with '-'"
         )));
     }
+    if value
+        .chars()
+        .any(|c| c.is_whitespace() || c.is_control() || SHELL_METACHARS.contains(&c))
+    {
+        return Err(TransportError::InvalidArgument(format!(
+            "{label} contains whitespace, control, or shell characters"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_identifier(value: &str, label: &str) -> Result<(), TransportError> {
+    reject_common_bad_chars(value, label)?;
     if !value
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
@@ -228,18 +431,101 @@ fn validate_identifier(value: &str, label: &str) -> Result<(), TransportError> {
     Ok(())
 }
 
+fn validate_target(target: &str) -> Result<(), TransportError> {
+    reject_common_bad_chars(target, "adb target")?;
+    if !target
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | ':' | '-'))
+    {
+        return Err(TransportError::InvalidArgument(
+            "adb target contains invalid characters".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_host_port(endpoint: &str) -> Result<(), TransportError> {
+    reject_common_bad_chars(endpoint, "endpoint")?;
+    let (host, port_str) = endpoint.rsplit_once(':').ok_or_else(|| {
+        TransportError::InvalidArgument("endpoint must be in host:port format".to_string())
+    })?;
+
+    if port_str.is_empty() || port_str.len() > 5 || !port_str.bytes().all(|b| b.is_ascii_digit()) {
+        return Err(TransportError::InvalidArgument(
+            "endpoint port must be a valid TCP port".to_string(),
+        ));
+    }
+    let port: u16 = port_str
+        .parse()
+        .map_err(|_| TransportError::InvalidArgument("endpoint port out of range".to_string()))?;
+    if port == 0 {
+        return Err(TransportError::InvalidArgument(
+            "endpoint port must be non-zero".to_string(),
+        ));
+    }
+
+    if host.starts_with('[') && host.ends_with(']') {
+        let inner = &host[1..host.len() - 1];
+        if inner.is_empty()
+            || !inner.contains(':')
+            || inner.starts_with('-')
+            || !inner
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '.' | '%' | '_' | '-'))
+        {
+            return Err(TransportError::InvalidArgument(
+                "endpoint IPv6 host is invalid".to_string(),
+            ));
+        }
+        return Ok(());
+    }
+
+    if host.is_empty()
+        || host.starts_with('-')
+        || host.contains(':')
+        || !host
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(TransportError::InvalidArgument(
+            "endpoint host contains invalid characters".to_string(),
+        ));
+    }
+
+    Ok(())
+}
+
+fn validate_pairing_code(code: &str) -> Result<(), TransportError> {
+    reject_common_bad_chars(code, "pairing code")?;
+    if code.len() > 64 || !code.bytes().all(|b| b.is_ascii_graphic()) {
+        return Err(TransportError::InvalidArgument(
+            "pairing code must be 1..=64 printable ASCII non-whitespace characters".to_string(),
+        ));
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CommandSpec, ProcessTransport, TransportError, TransportProgram};
+    use super::{CommandSpec, ProcessTransport, Transport, TransportError, TransportProgram};
     use std::time::Duration;
 
     #[test]
-    fn process_transport_configures_non_zero_timeout() {
+    fn process_transport_configures_non_zero_timeout_and_scout_mode() {
         let default_transport = ProcessTransport::default();
         assert!(default_transport.timeout() >= Duration::from_secs(1));
+        assert!(!default_transport.is_scout_only());
 
         let custom = ProcessTransport::with_timeout(Duration::from_secs(3));
         assert_eq!(custom.timeout(), Duration::from_secs(3));
+        assert!(!custom.is_scout_only());
+
+        let scout = ProcessTransport::scout_readonly();
+        assert!(scout.is_scout_only());
+
+        let scout_custom = ProcessTransport::with_timeout_scout(Duration::from_secs(4));
+        assert!(scout_custom.is_scout_only());
+        assert_eq!(scout_custom.timeout(), Duration::from_secs(4));
     }
 
     #[test]
@@ -249,17 +535,115 @@ mod tests {
         assert_eq!(prop.program, TransportProgram::Adb);
         assert_eq!(prop.args, vec!["shell", "getprop", "ro.product.device"]);
         assert!(prop.read_only);
+        assert!(prop.validate_scout_safe().is_ok());
+
+        let targeted = CommandSpec::adb_getprop_for(Some("192.168.1.20:5555"), "ro.product.model")
+            .expect("targeted getprop should succeed");
+        assert_eq!(
+            targeted.args,
+            vec![
+                "-s",
+                "192.168.1.20:5555",
+                "shell",
+                "getprop",
+                "ro.product.model"
+            ]
+        );
+        assert!(targeted.validate_scout_safe().is_ok());
 
         let battery = CommandSpec::adb_dumpsys_battery();
         assert_eq!(battery.program, TransportProgram::Adb);
         assert_eq!(battery.args, vec!["shell", "dumpsys", "battery"]);
         assert!(battery.read_only);
+        assert!(battery.validate_scout_safe().is_ok());
+
+        let targeted_battery = CommandSpec::adb_dumpsys_battery_for(Some("192.168.1.20:5555"))
+            .expect("targeted dumpsys battery should succeed");
+        assert_eq!(
+            targeted_battery.args,
+            vec!["-s", "192.168.1.20:5555", "shell", "dumpsys", "battery"]
+        );
+        assert!(targeted_battery.validate_scout_safe().is_ok());
 
         let var = CommandSpec::fastboot_getvar("current-slot")
             .expect("valid fastboot var should succeed");
         assert_eq!(var.program, TransportProgram::Fastboot);
         assert_eq!(var.args, vec!["getvar", "current-slot"]);
         assert!(var.read_only);
+        assert!(var.validate_scout_safe().is_ok());
+    }
+
+    #[test]
+    fn scout_constructors_validate_endpoints_and_pairing_codes() {
+        assert_eq!(CommandSpec::adb_devices().args, vec!["devices", "-l"]);
+        assert_eq!(CommandSpec::adb_mdns_check().args, vec!["mdns", "check"]);
+        assert_eq!(
+            CommandSpec::adb_mdns_services().args,
+            vec!["mdns", "services"]
+        );
+
+        let pair = CommandSpec::adb_pair("192.168.1.42:37123", "654321")
+            .expect("valid pair spec should succeed");
+        assert!(pair.validate_scout_safe().is_ok());
+
+        let pair_v6 = CommandSpec::adb_pair("[fe80::1]:37123", "Abc123!@")
+            .expect("valid IPv6 pair spec should succeed");
+        assert!(pair_v6.validate_scout_safe().is_ok());
+
+        let connect = CommandSpec::adb_connect("192.168.1.42:41234")
+            .expect("valid connect spec should succeed");
+        assert!(connect.validate_scout_safe().is_ok());
+
+        let disc_all = CommandSpec::adb_disconnect(None).expect("disconnect all should succeed");
+        assert!(disc_all.validate_scout_safe().is_ok());
+        let disc_one = CommandSpec::adb_disconnect(Some("192.168.1.42:41234"))
+            .expect("disconnect endpoint should succeed");
+        assert!(disc_one.validate_scout_safe().is_ok());
+
+        for bad_ep in [
+            "",
+            "-192.168.1.1:5555",
+            "192.168.1.1",
+            "192.168.1.1:0",
+            "192.168.1.1:70000",
+            "192.168.1.1:5555;rm",
+            "192.168.1.1 :5555",
+        ] {
+            assert!(matches!(
+                CommandSpec::adb_connect(bad_ep),
+                Err(TransportError::InvalidArgument(_))
+            ));
+            assert!(matches!(
+                CommandSpec::adb_pair(bad_ep, "654321"),
+                Err(TransportError::InvalidArgument(_))
+            ));
+        }
+
+        let too_long = "a".repeat(65);
+        for bad_code in ["", "-123456", "123 456", "123;rm", "123\n456", &too_long] {
+            assert!(matches!(
+                CommandSpec::adb_pair("192.168.1.42:37123", bad_code),
+                Err(TransportError::InvalidArgument(_))
+            ));
+        }
+    }
+
+    #[test]
+    fn scout_readonly_transport_blocks_writes_before_spawning() {
+        let transport = ProcessTransport::scout_readonly();
+        let forbidden = CommandSpec {
+            program: TransportProgram::Fastboot,
+            args: vec![
+                "flash".to_string(),
+                "boot".to_string(),
+                "boot.img".to_string(),
+            ],
+            read_only: false,
+        };
+        assert!(matches!(
+            transport.execute(&forbidden),
+            Err(TransportError::WriteCommandBlocked(_))
+        ));
     }
 
     #[test]

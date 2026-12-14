@@ -13,13 +13,13 @@
     "windows": [
       {
         "label": "main",
-        "title": "RomPilot — v0.0 Bedrock (Simulator)",
-        "width": 960,
-        "height": 680
+        "title": "RomPilot — v0.1 Scout (Read-Only Discovery)",
+        "width": 1040,
+        "height": 760
       }
     ],
     "security": {
-      "csp": "default-src 'self'; style-src 'self' 'unsafe-inline'"
+      "csp": "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'"
     }
   },
   "bundle": {
