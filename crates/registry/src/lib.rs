@@ -49,6 +49,29 @@ pub struct RomEntry {
     pub min_anti_rollback: Option<u64>,
 }
 
+/// Signed stock partition image descriptor used by v0.5 Lifeline restore plans (S3, S4, S8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StockPartitionImage {
+    pub partition: String,
+    pub image_filename: String,
+    pub sha256: String,
+    pub bytes: u64,
+    #[serde(default)]
+    pub allow_critical_partition: bool,
+}
+
+/// Verified stock firmware bundle specification bound to a [`DeviceRecipe`] (S3, S4, S6, S8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StockRestoreSpec {
+    pub version: String,
+    pub min_anti_rollback: Option<u64>,
+    pub archive_sha256: String,
+    pub archive_bytes: u64,
+    #[serde(default)]
+    pub target_slot: Option<String>,
+    pub partitions: Vec<StockPartitionImage>,
+}
+
 /// Curated, typed recipe describing compatible models, ROM entries, and actions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceRecipe {
@@ -59,6 +82,8 @@ pub struct DeviceRecipe {
     pub actions: Vec<RecipeActionKind>,
     #[serde(default)]
     pub unlock_policy: UnlockPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_restore: Option<StockRestoreSpec>,
 }
 
 /// Offline-signed registry bundle verified before parsing untrusted recipe JSON.
@@ -121,6 +146,77 @@ impl DeviceRecipe {
                         "unlock_policy reason must not be empty".to_string(),
                     ));
                 }
+            }
+        }
+        if let Some(stock) = &self.stock_restore {
+            stock.validate()?;
+        }
+        Ok(())
+    }
+}
+
+impl StockRestoreSpec {
+    /// Validates stock firmware metadata, partition identifiers, S8 critical flags, and SHA-256 digests.
+    pub fn validate(&self) -> Result<(), RegistryError> {
+        if self.version.trim().is_empty() {
+            return Err(RegistryError::InvalidRecipe(
+                "stock_restore version must not be empty".to_string(),
+            ));
+        }
+        if !is_valid_sha256_hex(&self.archive_sha256) {
+            return Err(RegistryError::InvalidRecipe(
+                "stock_restore archive_sha256 must be 64 lowercase hex chars".to_string(),
+            ));
+        }
+        if self.archive_bytes == 0 {
+            return Err(RegistryError::InvalidRecipe(
+                "stock_restore archive_bytes must be non-zero".to_string(),
+            ));
+        }
+        if let Some(slot) = &self.target_slot {
+            if slot != "a" && slot != "b" {
+                return Err(RegistryError::InvalidRecipe(format!(
+                    "stock_restore target_slot must be 'a' or 'b', got '{slot}'"
+                )));
+            }
+        }
+        if self.partitions.is_empty() {
+            return Err(RegistryError::InvalidRecipe(
+                "stock_restore partitions must not be empty".to_string(),
+            ));
+        }
+
+        let mut seen_parts = BTreeSet::new();
+        for part in &self.partitions {
+            if !is_valid_partition_ident(&part.partition) {
+                return Err(RegistryError::InvalidRecipe(format!(
+                    "invalid stock_restore partition '{}'",
+                    part.partition
+                )));
+            }
+            if !seen_parts.insert(part.partition.as_str()) {
+                return Err(RegistryError::InvalidRecipe(format!(
+                    "duplicate stock_restore partition '{}'",
+                    part.partition
+                )));
+            }
+            if !is_safe_image_filename(&part.image_filename) {
+                return Err(RegistryError::InvalidRecipe(format!(
+                    "invalid stock_restore image_filename '{}'",
+                    part.image_filename
+                )));
+            }
+            if !is_valid_sha256_hex(&part.sha256) {
+                return Err(RegistryError::InvalidRecipe(format!(
+                    "stock_restore partition '{}' has invalid sha256",
+                    part.partition
+                )));
+            }
+            if part.bytes == 0 {
+                return Err(RegistryError::InvalidRecipe(format!(
+                    "stock_restore partition '{}' bytes must be non-zero",
+                    part.partition
+                )));
             }
         }
         Ok(())
@@ -348,11 +444,30 @@ fn is_valid_sha256_hex(digest: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+fn is_valid_partition_ident(partition: &str) -> bool {
+    !partition.is_empty()
+        && partition.len() <= 32
+        && partition
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+}
+
+fn is_safe_image_filename(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.contains("..")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
         DeviceRecipe, EphemeralSigningKey, RecipeActionKind, Registry, RegistryError, RomEntry,
-        SignatureStatus, SignedRegistryBundle, UnlockPolicy,
+        SignatureStatus, SignedRegistryBundle, StockPartitionImage, StockRestoreSpec, UnlockPolicy,
     };
     use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -385,6 +500,7 @@ mod tests {
                 RecipeActionKind::VerifyBoot,
             ],
             unlock_policy: UnlockPolicy::Allowed,
+            stock_restore: None,
         }
     }
 
@@ -497,6 +613,53 @@ mod tests {
 
         assert!(matches!(
             Registry::from_signed_bundle(&bundle, &signer.verifying_key()),
+            Err(RegistryError::InvalidRecipe(_))
+        ));
+    }
+
+    #[test]
+    fn stock_restore_spec_validation_enforces_hashes_slots_and_partition_names() {
+        let mut recipe = synthetic_recipe();
+        recipe.stock_restore = Some(StockRestoreSpec {
+            version: "bluejay-stock-14".to_string(),
+            min_anti_rollback: Some(2),
+            archive_sha256: "e".repeat(64),
+            archive_bytes: 1024,
+            target_slot: Some("a".to_string()),
+            partitions: vec![
+                StockPartitionImage {
+                    partition: "boot".to_string(),
+                    image_filename: "boot.img".to_string(),
+                    sha256: "f".repeat(64),
+                    bytes: 512,
+                    allow_critical_partition: false,
+                },
+                StockPartitionImage {
+                    partition: "vendor_boot".to_string(),
+                    image_filename: "vendor_boot.img".to_string(),
+                    sha256: "1".repeat(64),
+                    bytes: 512,
+                    allow_critical_partition: false,
+                },
+            ],
+        });
+        assert!(recipe.validate().is_ok());
+
+        let mut bad_slot = recipe.clone();
+        if let Some(stock) = &mut bad_slot.stock_restore {
+            stock.target_slot = Some("c".to_string());
+        }
+        assert!(matches!(
+            bad_slot.validate(),
+            Err(RegistryError::InvalidRecipe(_))
+        ));
+
+        let mut bad_file = recipe;
+        if let Some(stock) = &mut bad_file.stock_restore {
+            stock.partitions[0].image_filename = "../boot.img".to_string();
+        }
+        assert!(matches!(
+            bad_file.validate(),
             Err(RegistryError::InvalidRecipe(_))
         ));
     }

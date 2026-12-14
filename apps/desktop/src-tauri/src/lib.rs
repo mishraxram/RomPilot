@@ -2,18 +2,22 @@
 
 use executor::InterruptPoint;
 use probe::{
-    discover_devices, discover_mdns_services, pair_and_connect_with_code, pair_from_qr_mdns,
-    render_qr_svg, scan_read_only_for, DeviceProfile, DiscoveredDevice, MdnsService,
-    PairingOutcome, PairingQrPayload, ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
+    discover_devices, discover_fastboot_devices, discover_mdns_services,
+    pair_and_connect_with_code, pair_from_qr_mdns, probe_fastboot_read_only, render_qr_svg,
+    scan_read_only_for, DeviceProfile, DiscoveredDevice, MdnsService, PairingOutcome,
+    PairingQrPayload, ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
 };
 use registry::Registry;
 use serde::Serialize;
 use sim::{
     build_sim_rehearsal_plan as build_sim_rehearsal_core, evaluate_sim_oracle_scenario,
-    run_exhaustive_rehearsal_fault_matrix, run_fake_scan, run_fake_scout_scan,
+    inspect_sim_lifeline_fastboot, run_exhaustive_rehearsal_fault_matrix, run_fake_scan,
+    run_fake_scout_scan, run_sim_lifeline_consecutive_suite as run_sim_lifeline_suite_core,
+    run_sim_lifeline_single as run_sim_lifeline_single_core,
     run_sim_vault_scenario as run_sim_vault_core, run_single_sim_rehearsal,
-    RehearsalFaultCaseResult, SimOracleOutcome, SimOracleScenario, SimRehearsalMatrixReport,
-    SimRehearsalPlanDto, SimTransport, SimVaultOutcome, SimVaultScenario, SimulatedPhone,
+    RehearsalFaultCaseResult, SimLifelineRunResult, SimLifelineSuiteReport, SimOracleOutcome,
+    SimOracleScenario, SimRehearsalMatrixReport, SimRehearsalPlanDto, SimTransport,
+    SimUsbFastbootSnapshot, SimVaultOutcome, SimVaultScenario, SimulatedPhone,
 };
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -495,6 +499,56 @@ fn run_sim_rehearsal_matrix() -> Result<SimRehearsalMatrixReport, String> {
     run_exhaustive_rehearsal_fault_matrix()
 }
 
+/// Inspects attached USB bootloader/fastboot devices strictly read-only for v0.5 Lifeline.
+#[tauri::command]
+fn inspect_usb_fastboot_devices(use_simulator: bool) -> Result<SimUsbFastbootSnapshot, String> {
+    if use_simulator {
+        return inspect_sim_lifeline_fastboot().map_err(|err| err.to_string());
+    }
+
+    let transport = ProcessTransport::scout_readonly();
+    let devices = discover_fastboot_devices(&transport).map_err(|err| err.to_string())?;
+    let probe = if let Some(first) = devices.first() {
+        Some(
+            probe_fastboot_read_only(&transport, Some(&first.target))
+                .map_err(|err| err.to_string())?,
+        )
+    } else {
+        None
+    };
+
+    let note = if devices.is_empty() {
+        "No live USB bootloader device attached.".to_string()
+    } else {
+        format!(
+            "Read-only fastboot probe completed on {} attached USB bootloader target(s).",
+            devices.len()
+        )
+    };
+
+    Ok(SimUsbFastbootSnapshot {
+        devices,
+        probe,
+        note,
+    })
+}
+
+/// Runs a single simulated v0.5 Lifeline stock-recovery workflow in `crates/sim`.
+#[tauri::command]
+fn run_sim_lifeline_single(
+    dry_run: bool,
+    inject_usb_drop: bool,
+    erasure_consent_granted: bool,
+) -> Result<SimLifelineRunResult, String> {
+    run_sim_lifeline_single_core(dry_run, inject_usb_drop, erasure_consent_granted)
+}
+
+/// Runs consecutive simulated v0.5 Lifeline stock-recovery runs alongside safety-gate checks.
+#[tauri::command]
+fn run_sim_lifeline_suite(runs: usize) -> Result<SimLifelineSuiteReport, String> {
+    run_sim_lifeline_suite_core(runs)
+}
+
 /// Launches the RomPilot Tauri 2 desktop application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -513,6 +567,9 @@ pub fn run() {
             build_sim_rehearsal_plan,
             run_sim_rehearsal_single,
             run_sim_rehearsal_matrix,
+            inspect_usb_fastboot_devices,
+            run_sim_lifeline_single,
+            run_sim_lifeline_suite,
         ])
         .run(tauri::generate_context!())
     {
@@ -524,7 +581,8 @@ pub fn run() {
 mod tests {
     use super::{
         build_sim_rehearsal_plan, discover_scout_devices, evaluate_oracle_verdict,
-        generate_pairing_qr, pair_wireless_from_qr, pair_wireless_with_code, run_scout_scan,
+        generate_pairing_qr, inspect_usb_fastboot_devices, pair_wireless_from_qr,
+        pair_wireless_with_code, run_scout_scan, run_sim_lifeline_single, run_sim_lifeline_suite,
         run_sim_oracle_scenario, run_sim_rehearsal_matrix, run_sim_rehearsal_single, run_sim_scan,
         run_sim_vault_check, verify_local_artifact_sha256,
     };
@@ -751,5 +809,33 @@ mod tests {
         assert!(matrix.all_passed);
         assert!(matrix.consent_gate_verified);
         assert_eq!(matrix.total_cases, 20);
+    }
+
+    #[test]
+    fn lifeline_commands_probe_usb_validate_dry_run_consent_and_five_runs() {
+        let fb = inspect_usb_fastboot_devices(true).expect("sim fastboot inspect succeeds");
+        assert_eq!(fb.devices.len(), 1);
+        assert_eq!(fb.devices[0].display_target, "[REDACTED]");
+        assert_eq!(
+            fb.probe.as_ref().map(|p| p.codename.as_str()),
+            Some("bluejay")
+        );
+
+        let dry = run_sim_lifeline_single(true, false, false).expect("lifeline dry-run succeeds");
+        assert_eq!(dry.outcome_status, "DryRunValidated");
+        assert!(dry.passed);
+
+        let no_consent =
+            run_sim_lifeline_single(false, false, false).expect("consent denial returns dto");
+        assert_eq!(no_consent.outcome_status, "ConsentRequired");
+        assert!(no_consent.passed);
+
+        let resumed = run_sim_lifeline_single(false, true, true).expect("usb drop resumes");
+        assert_eq!(resumed.outcome_status, "ResumedAndRestored");
+        assert!(resumed.passed);
+
+        let suite = run_sim_lifeline_suite(5).expect("5 consecutive lifeline runs succeed");
+        assert!(suite.all_passed);
+        assert_eq!(suite.consecutive_passed, 5);
     }
 }

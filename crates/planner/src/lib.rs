@@ -362,6 +362,7 @@ mod tests {
                 RecipeActionKind::VerifyBoot,
             ],
             unlock_policy: UnlockPolicy::Allowed,
+            stock_restore: None,
         };
         let registry = Registry::from_verified_recipes(vec![recipe]);
         let profile = test_profile(Some(true));

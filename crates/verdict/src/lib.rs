@@ -529,6 +529,7 @@ mod tests {
                 RecipeActionKind::VerifyBoot,
             ],
             unlock_policy,
+            stock_restore: None,
         }
     }
 

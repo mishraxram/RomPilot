@@ -1,5 +1,7 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod lifeline;
+
 use planner::{validate_plan_invariants, FlashPlan, PlanAction, PlanStep, PlannerError};
 use serde::{Deserialize, Serialize};
 use std::fs::{self, File};

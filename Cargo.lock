@@ -704,9 +704,12 @@ version = "0.0.1"
 dependencies = [
  "planner",
  "probe",
+ "registry",
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "transport",
+ "vault",
  "verdict",
 ]
 

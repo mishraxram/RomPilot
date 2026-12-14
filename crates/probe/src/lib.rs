@@ -6,8 +6,8 @@ pub mod report;
 
 pub use pairing::{
     discover_devices, discover_mdns_services, pair_and_connect_with_code, pair_from_qr_mdns,
-    parse_adb_devices, parse_mdns_services, DeviceConnectionState, DiscoveredDevice, MdnsService,
-    MdnsServiceType, PairingOutcome, PairingQrPayload,
+    parse_adb_devices, parse_mdns_services, redact_target, DeviceConnectionState, DiscoveredDevice,
+    MdnsService, MdnsServiceType, PairingOutcome, PairingQrPayload,
 };
 pub use qr::render_qr_svg;
 pub use report::{ScoutEvidenceItem, ScoutReport};
@@ -57,6 +57,34 @@ pub struct DeviceProfile {
     pub properties: BTreeMap<String, String>,
 }
 
+/// Bootloader execution mode reported by `fastboot devices`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum FastbootMode {
+    Bootloader,
+    Fastbootd,
+}
+
+/// Discovered USB device attached in bootloader or fastbootd mode (serial redacted in `display_target`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FastbootDevice {
+    pub target: String,
+    pub display_target: String,
+    pub mode: FastbootMode,
+}
+
+/// Read-only device snapshot gathered from `fastboot getvar` over USB (S2, S6, S7).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FastbootProbeReport {
+    pub codename: String,
+    pub unlocked: bool,
+    pub current_slot: Option<String>,
+    pub anti_rollback_index: Option<u64>,
+    pub is_userspace: bool,
+    pub max_download_size: Option<String>,
+    pub sku: Option<String>,
+    pub vars: BTreeMap<String, String>,
+    pub redacted: bool,
+}
 /// Complete output of a read-only device probe, including warnings and redaction status.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProbeReport {
@@ -207,6 +235,187 @@ pub fn scan_read_only_for(
     })
 }
 
+/// Parses output of `fastboot devices [-l]` into [`FastbootDevice`] entries with redacted display targets.
+pub fn parse_fastboot_devices(stdout: &str) -> Result<Vec<FastbootDevice>, ProbeError> {
+    if stdout.contains('\u{FFFD}') {
+        return Err(ProbeError::UnparsableOutput(
+            "fastboot devices output contains invalid UTF-8 replacement characters".to_string(),
+        ));
+    }
+
+    let mut devices = Vec::new();
+    for line in stdout.lines() {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+        let mut tokens = trimmed.split_whitespace();
+        let target = tokens.next().ok_or_else(|| {
+            ProbeError::UnparsableOutput(format!("missing fastboot target in line: {trimmed}"))
+        })?;
+        let mode_raw = tokens.next().ok_or_else(|| {
+            ProbeError::UnparsableOutput(format!("missing fastboot mode in line: {trimmed}"))
+        })?;
+
+        let mode = match mode_raw {
+            "fastboot" => FastbootMode::Bootloader,
+            "fastbootd" => FastbootMode::Fastbootd,
+            other => {
+                return Err(ProbeError::UnparsableOutput(format!(
+                    "unexpected fastboot device mode '{other}'"
+                )));
+            }
+        };
+
+        devices.push(FastbootDevice {
+            target: target.to_string(),
+            display_target: redact_target(target),
+            mode,
+        });
+    }
+
+    Ok(devices)
+}
+
+/// Lists attached USB devices in bootloader/fastbootd mode using `fastboot devices -l`.
+pub fn discover_fastboot_devices(
+    transport: &dyn Transport,
+) -> Result<Vec<FastbootDevice>, ProbeError> {
+    let output = transport.execute(&CommandSpec::fastboot_devices())?;
+    parse_fastboot_devices(&output.stdout)
+}
+
+/// Executes read-only `fastboot getvar` queries to verify identity, unlock state, slot, and anti-rollback (S1, S2, S6).
+pub fn probe_fastboot_read_only(
+    transport: &dyn Transport,
+    target: Option<&str>,
+) -> Result<FastbootProbeReport, ProbeError> {
+    let mut vars = BTreeMap::new();
+
+    let codename = query_fastboot_var(transport, target, "product", &mut vars)?
+        .ok_or(ProbeError::MissingRequiredField("fastboot product"))?;
+
+    let unlocked_raw = query_fastboot_var(transport, target, "unlocked", &mut vars)?
+        .ok_or(ProbeError::MissingRequiredField("fastboot unlocked"))?;
+    let unlocked = match unlocked_raw.to_ascii_lowercase().as_str() {
+        "yes" | "true" | "1" => true,
+        "no" | "false" | "0" => false,
+        other => {
+            return Err(ProbeError::UnparsableOutput(format!(
+                "unexpected fastboot unlocked value: {other}"
+            )));
+        }
+    };
+
+    let current_slot = query_fastboot_var(transport, target, "current-slot", &mut vars)?
+        .map(|s| s.trim_start_matches('_').to_string());
+
+    let anti_rollback_index = match query_fastboot_var(transport, target, "anti", &mut vars)?.or(
+        query_fastboot_var(transport, target, "rollback-index", &mut vars)?,
+    ) {
+        Some(raw) => {
+            let parsed = raw.parse::<u64>().map_err(|err| {
+                ProbeError::UnparsableOutput(format!(
+                    "invalid fastboot anti-rollback '{raw}': {err}"
+                ))
+            })?;
+            Some(parsed)
+        }
+        None => None,
+    };
+
+    let is_userspace = match query_fastboot_var(transport, target, "is-userspace", &mut vars)? {
+        Some(raw) => match raw.to_ascii_lowercase().as_str() {
+            "yes" | "true" | "1" => true,
+            "no" | "false" | "0" => false,
+            other => {
+                return Err(ProbeError::UnparsableOutput(format!(
+                    "unexpected fastboot is-userspace value: {other}"
+                )));
+            }
+        },
+        None => false,
+    };
+
+    let max_download_size = query_fastboot_var(transport, target, "max-download-size", &mut vars)?;
+    let sku = query_fastboot_var(transport, target, "hw-revision", &mut vars)?;
+    let _serial = query_fastboot_var(transport, target, "serialno", &mut vars)?;
+
+    let raw_secrets = collect_raw_secrets(&vars);
+    let mut redacted = redact_sensitive_fields(&mut vars);
+    if !raw_secrets.is_empty() {
+        for value in vars.values_mut() {
+            if scrub_secrets_in_text(value, &raw_secrets) {
+                redacted = true;
+            }
+        }
+    }
+
+    Ok(FastbootProbeReport {
+        codename,
+        unlocked,
+        current_slot,
+        anti_rollback_index,
+        is_userspace,
+        max_download_size,
+        sku,
+        vars,
+        redacted,
+    })
+}
+
+fn query_fastboot_var(
+    transport: &dyn Transport,
+    target: Option<&str>,
+    var: &str,
+    vars: &mut BTreeMap<String, String>,
+) -> Result<Option<String>, ProbeError> {
+    let spec = CommandSpec::fastboot_getvar_for(target, var)?;
+    let output = match transport.execute(&spec) {
+        Ok(out) => out,
+        Err(TransportError::NonZeroExit { stderr, .. })
+            if stderr.to_ascii_lowercase().contains("variable not found")
+                || stderr.to_ascii_lowercase().contains("unknown variable") =>
+        {
+            return Ok(None);
+        }
+        Err(err) => return Err(ProbeError::Transport(err)),
+    };
+
+    let combined = format!("{}\n{}", output.stdout, output.stderr);
+    if combined.contains('\u{FFFD}') {
+        return Err(ProbeError::UnparsableOutput(format!(
+            "fastboot getvar {var} contains invalid UTF-8 replacement characters"
+        )));
+    }
+
+    for line in combined.lines() {
+        let trimmed = line.trim();
+        let stripped = trimmed
+            .strip_prefix("(bootloader)")
+            .map(str::trim)
+            .unwrap_or(trimmed);
+        if let Some((key_part, val_part)) = stripped.split_once(':') {
+            if key_part.trim() == var {
+                let value = val_part.trim();
+                if value.is_empty() {
+                    return Ok(None);
+                }
+                if value.chars().any(char::is_control) {
+                    return Err(ProbeError::UnparsableOutput(format!(
+                        "fastboot getvar {var} contains control characters"
+                    )));
+                }
+                let owned = value.to_string();
+                vars.insert(var.to_string(), owned.clone());
+                return Ok(Some(owned));
+            }
+        }
+    }
+
+    Ok(None)
+}
+
 pub(crate) fn scrub_secrets_in_text(text: &mut String, secrets: &[String]) -> bool {
     let mut changed = false;
     for secret in secrets {
@@ -342,6 +551,30 @@ mod tests {
                         stderr: String::new(),
                     })
                 }
+                (TransportProgram::Fastboot, ["devices"])
+                | (TransportProgram::Fastboot, ["devices", "-l"]) => Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: "USBSERIAL42\tfastboot\n".to_string(),
+                    stderr: String::new(),
+                }),
+                (TransportProgram::Fastboot, ["getvar", var])
+                | (TransportProgram::Fastboot, ["-s", _, "getvar", var]) => {
+                    if let Some(val) = self.responses.get(&format!("fb:{var}")) {
+                        Ok(CommandOutput {
+                            status_code: 0,
+                            stdout: String::new(),
+                            stderr: format!(
+                                "(bootloader) {var}: {val}\nFinished. Total time: 0.001s\n"
+                            ),
+                        })
+                    } else {
+                        Err(TransportError::NonZeroExit {
+                            program: "fastboot".to_string(),
+                            code: 1,
+                            stderr: format!("getvar:{var} FAILED (remote: 'unknown variable')"),
+                        })
+                    }
+                }
                 _ => Err(TransportError::NonZeroExit {
                     program: spec.program.binary_name().to_string(),
                     code: 1,
@@ -451,6 +684,57 @@ mod tests {
         assert!(matches!(
             super::scan_read_only(&bad_lock, TransportMode::UsbAdb),
             Err(ProbeError::UnparsableOutput(_))
+        ));
+    }
+
+    #[test]
+    fn fastboot_devices_and_read_only_probe_parse_and_redact_serials() {
+        let mut transport = StubTransport::healthy_fixture();
+        transport
+            .responses
+            .insert("fb:product".to_string(), "bluejay".to_string());
+        transport
+            .responses
+            .insert("fb:unlocked".to_string(), "yes".to_string());
+        transport
+            .responses
+            .insert("fb:current-slot".to_string(), "a".to_string());
+        transport
+            .responses
+            .insert("fb:anti".to_string(), "2".to_string());
+        transport
+            .responses
+            .insert("fb:is-userspace".to_string(), "no".to_string());
+        transport
+            .responses
+            .insert("fb:serialno".to_string(), "USBSERIAL42".to_string());
+
+        let devices = super::discover_fastboot_devices(&transport)
+            .expect("fastboot devices parser should succeed");
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].display_target, "[REDACTED]");
+        assert_eq!(devices[0].mode, super::FastbootMode::Bootloader);
+
+        let fb_report = super::probe_fastboot_read_only(&transport, Some("USBSERIAL42"))
+            .expect("fastboot read-only probe should succeed");
+        assert_eq!(fb_report.codename, "bluejay");
+        assert!(fb_report.unlocked);
+        assert_eq!(fb_report.current_slot.as_deref(), Some("a"));
+        assert_eq!(fb_report.anti_rollback_index, Some(2));
+        assert!(!fb_report.is_userspace);
+        assert!(fb_report.redacted);
+        assert_eq!(
+            fb_report.vars.get("serialno").map(String::as_str),
+            Some("[REDACTED]")
+        );
+
+        let mut missing_unlock = StubTransport::healthy_fixture();
+        missing_unlock
+            .responses
+            .insert("fb:product".to_string(), "bluejay".to_string());
+        assert!(matches!(
+            super::probe_fastboot_read_only(&missing_unlock, None),
+            Err(ProbeError::MissingRequiredField("fastboot unlocked"))
         ));
     }
 }

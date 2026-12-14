@@ -7,10 +7,13 @@ repository.workspace = true
 
 [dependencies]
 planner.workspace = true
+probe.workspace = true
+registry.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+transport.workspace = true
+vault.workspace = true
 
 [dev-dependencies]
-probe.workspace = true
 verdict.workspace = true

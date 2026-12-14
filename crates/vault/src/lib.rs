@@ -637,6 +637,7 @@ mod tests {
             roms: vec![rom.clone()],
             actions: vec![RecipeActionKind::FlashPartition],
             unlock_policy: UnlockPolicy::Allowed,
+            stock_restore: None,
         };
         let verified = Registry::from_verified_recipes(vec![recipe]);
         assert!(DownloadSpec::from_verified_rom(

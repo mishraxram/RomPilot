@@ -1,24 +1,28 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+use executor::lifeline::{execute_lifeline_restore, LifelineOutcome, LifelineRestoreConfig};
 use executor::{
     dry_run_validate, execute_plan, resume_plan, ExecutionConfig, ExecutionJournal, ExecutorError,
     ExecutorOutcome, InjectedInterruption, InterruptPoint, StepDriver, StepPhase,
 };
 use planner::{build_verified_plan, FlashPlan, PlanAction, PlanStep, ERASURE_CONSENT_STATEMENT};
 use probe::{
-    discover_devices, pair_and_connect_with_code, pair_from_qr_mdns, DeviceProfile, PairingOutcome,
+    discover_devices, discover_fastboot_devices, pair_and_connect_with_code, pair_from_qr_mdns,
+    probe_fastboot_read_only, DeviceProfile, FastbootDevice, FastbootProbeReport, PairingOutcome,
     PairingQrPayload, ProbeError, ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
 };
 use registry::{
     DeviceRecipe, EphemeralSigningKey, RecipeActionKind, Registry, RegistryError, RomEntry,
-    SignedRegistryBundle, UnlockPolicy,
+    SignedRegistryBundle, StockPartitionImage, StockRestoreSpec, UnlockPolicy,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
-use transport::{CommandOutput, CommandSpec, Transport, TransportError, TransportProgram};
+use transport::{
+    CommandOutput, CommandSpec, Transport, TransportAction, TransportError, TransportProgram,
+};
 use vault::{
     create_verified_backup, open_verified_for_flash, restore_and_verify_backup,
     resumable_download_and_verify, validate_archive_member_path, verify_stock_restore_on_disk,
@@ -544,6 +548,7 @@ pub fn build_signed_sim_oracle_bundle() -> Result<(SignedRegistryBundle, String)
                 RecipeActionKind::VerifyBoot,
             ],
             unlock_policy: UnlockPolicy::Allowed,
+            stock_restore: None,
         },
         DeviceRecipe {
             codename: "sim-blocked".to_string(),
@@ -561,6 +566,7 @@ pub fn build_signed_sim_oracle_bundle() -> Result<(SignedRegistryBundle, String)
                     "Carrier/vendor policy permanently disables bootloader unlocking on SIM-LOCKED."
                         .to_string(),
             },
+            stock_restore: None,
         },
         DeviceRecipe {
             codename: "sim-norom".to_string(),
@@ -569,6 +575,7 @@ pub fn build_signed_sim_oracle_bundle() -> Result<(SignedRegistryBundle, String)
             roms: Vec::new(),
             actions: vec![RecipeActionKind::UnlockGuidance],
             unlock_policy: UnlockPolicy::Allowed,
+            stock_restore: None,
         },
     ];
 
@@ -1388,6 +1395,579 @@ pub fn run_exhaustive_rehearsal_fault_matrix() -> Result<SimRehearsalMatrixRepor
     })
 }
 
+/// Read-only USB fastboot discovery snapshot returned by [`inspect_sim_lifeline_fastboot`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimUsbFastbootSnapshot {
+    pub devices: Vec<FastbootDevice>,
+    pub probe: Option<FastbootProbeReport>,
+    pub note: String,
+}
+
+/// Result of a single simulated v0.5 Lifeline stock-recovery run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimLifelineRunResult {
+    pub run_index: usize,
+    pub outcome_status: String,
+    pub codename: String,
+    pub redacted_target: String,
+    pub partitions_written: Vec<String>,
+    pub active_slot: Option<String>,
+    pub passed: bool,
+    pub summary: String,
+    pub journal: ExecutionJournal,
+}
+
+/// Aggregate verification report for v0.5 Lifeline (5 consecutive runs + safety gates).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SimLifelineSuiteReport {
+    pub runs_requested: usize,
+    pub consecutive_passed: usize,
+    pub dry_run_verified: bool,
+    pub consent_gate_verified: bool,
+    pub disconnect_resume_verified: bool,
+    pub all_passed: bool,
+    pub runs: Vec<SimLifelineRunResult>,
+}
+
+struct SimLifelineUsbState {
+    in_bootloader: bool,
+    current_slot: String,
+    drop_after_writes: Option<usize>,
+    writes_completed: Vec<String>,
+    commands: Vec<CommandSpec>,
+}
+
+struct SimLifelineUsbTransport {
+    codename: String,
+    model: String,
+    sku: String,
+    serial: String,
+    battery_percent: u8,
+    unlocked: bool,
+    anti_rollback: u64,
+    state: Mutex<SimLifelineUsbState>,
+}
+
+impl SimLifelineUsbTransport {
+    fn new_bluejay(in_bootloader: bool, slot: &str, drop_after_writes: Option<usize>) -> Self {
+        Self {
+            codename: "bluejay".to_string(),
+            model: "Pixel 6a".to_string(),
+            sku: "GX7AS".to_string(),
+            serial: "SIMBLUEJAYUSB01".to_string(),
+            battery_percent: 88,
+            unlocked: true,
+            anti_rollback: 2,
+            state: Mutex::new(SimLifelineUsbState {
+                in_bootloader,
+                current_slot: slot.to_string(),
+                drop_after_writes,
+                writes_completed: Vec::new(),
+                commands: Vec::new(),
+            }),
+        }
+    }
+}
+
+impl Transport for SimLifelineUsbTransport {
+    fn execute(&self, spec: &CommandSpec) -> Result<CommandOutput, TransportError> {
+        let mut guard = match self.state.lock() {
+            Ok(g) => g,
+            Err(poisoned) => poisoned.into_inner(),
+        };
+        guard.commands.push(spec.clone());
+
+        match spec.action_kind() {
+            TransportAction::AdbDevices => {
+                let stdout = if guard.in_bootloader {
+                    "List of devices attached\n".to_string()
+                } else {
+                    format!(
+                        "List of devices attached\n{}\tdevice usb:1-2 product:{} model:{} device:{}\n",
+                        self.serial, self.codename, self.codename, self.codename
+                    )
+                };
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout,
+                    stderr: String::new(),
+                })
+            }
+            TransportAction::AdbGetprop => {
+                if guard.in_bootloader {
+                    return Err(TransportError::Disconnected);
+                }
+                let key = spec.args.last().map(String::as_str).unwrap_or("");
+                let val = match key {
+                    "ro.product.device" => self.codename.clone(),
+                    "ro.product.model" => self.model.clone(),
+                    "ro.boot.hardware.sku" => self.sku.clone(),
+                    "ro.build.version.release" => "14".to_string(),
+                    "ro.build.version.security_patch" => "2026-10-05".to_string(),
+                    "ro.boot.flash.locked" => if self.unlocked { "0" } else { "1" }.to_string(),
+                    "ro.build.ab_update" => "true".to_string(),
+                    "ro.serialno" | "ro.boot.serialno" => self.serial.clone(),
+                    _ => String::new(),
+                };
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: if val.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{val}\n")
+                    },
+                    stderr: String::new(),
+                })
+            }
+            TransportAction::AdbDumpsysBattery => {
+                if guard.in_bootloader {
+                    return Err(TransportError::Disconnected);
+                }
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: format!(
+                        "Current Battery Service state:\n  AC powered: true\n  level: {}\n",
+                        self.battery_percent
+                    ),
+                    stderr: String::new(),
+                })
+            }
+            TransportAction::AdbRebootBootloader => {
+                guard.in_bootloader = true;
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: String::new(),
+                    stderr: String::new(),
+                })
+            }
+            TransportAction::FastbootDevices => {
+                let stdout = if guard.in_bootloader {
+                    format!("{}\tfastboot\n", self.serial)
+                } else {
+                    String::new()
+                };
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout,
+                    stderr: String::new(),
+                })
+            }
+            TransportAction::FastbootGetvar => {
+                if !guard.in_bootloader {
+                    return Err(TransportError::Disconnected);
+                }
+                let var = spec.fastboot_var_name().unwrap_or("");
+                let val = match var {
+                    "product" => Some(self.codename.clone()),
+                    "unlocked" => Some(if self.unlocked { "yes" } else { "no" }.to_string()),
+                    "current-slot" => Some(guard.current_slot.clone()),
+                    "anti" => Some(self.anti_rollback.to_string()),
+                    "is-userspace" => Some("no".to_string()),
+                    "max-download-size" => Some("0x10000000".to_string()),
+                    "hw-revision" => Some(self.sku.clone()),
+                    "serialno" => Some(self.serial.clone()),
+                    _ => None,
+                };
+                if let Some(v) = val {
+                    Ok(CommandOutput {
+                        status_code: 0,
+                        stdout: String::new(),
+                        stderr: format!("(bootloader) {var}: {v}\n"),
+                    })
+                } else {
+                    Err(TransportError::NonZeroExit {
+                        program: "fastboot".to_string(),
+                        code: 1,
+                        stderr: "unknown variable".to_string(),
+                    })
+                }
+            }
+            TransportAction::FastbootFlashPartition => {
+                if !guard.in_bootloader {
+                    return Err(TransportError::Disconnected);
+                }
+                if let Some(limit) = guard.drop_after_writes {
+                    if guard.writes_completed.len() >= limit {
+                        guard.drop_after_writes = None;
+                        return Err(TransportError::Disconnected);
+                    }
+                }
+                if let Some((_, part, _)) = spec.fastboot_flash_args() {
+                    guard.writes_completed.push(part.to_string());
+                }
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: String::new(),
+                    stderr: "OKAY\n".to_string(),
+                })
+            }
+            TransportAction::FastbootSetActive => {
+                if !guard.in_bootloader {
+                    return Err(TransportError::Disconnected);
+                }
+                if let Some(slot) = spec.fastboot_slot_arg() {
+                    guard.current_slot = slot.to_string();
+                }
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: String::new(),
+                    stderr: "OKAY\n".to_string(),
+                })
+            }
+            TransportAction::FastbootReboot => {
+                guard.in_bootloader = false;
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: String::new(),
+                    stderr: "Rebooting\n".to_string(),
+                })
+            }
+            _ => Err(TransportError::NonZeroExit {
+                program: spec.program.binary_name().to_string(),
+                code: 1,
+                stderr: "unsupported command in lifeline sim transport".to_string(),
+            }),
+        }
+    }
+}
+
+fn setup_sim_bluejay_stock_dir(
+    temp_dir: &std::path::Path,
+) -> Result<(Registry, StockRestoreSpec), String> {
+    let boot_bytes = b"rompilot-sim-bluejay-stock-boot-14";
+    let init_boot_bytes = b"rompilot-sim-bluejay-stock-init-boot-14";
+    let vendor_boot_bytes = b"rompilot-sim-bluejay-stock-vendor-boot-14";
+
+    std::fs::write(temp_dir.join("boot.img"), boot_bytes).map_err(|e| e.to_string())?;
+    std::fs::write(temp_dir.join("init_boot.img"), init_boot_bytes).map_err(|e| e.to_string())?;
+    std::fs::write(temp_dir.join("vendor_boot.img"), vendor_boot_bytes)
+        .map_err(|e| e.to_string())?;
+
+    let archive_payload = [boot_bytes.as_slice(), init_boot_bytes, vendor_boot_bytes].concat();
+    let stock_spec = StockRestoreSpec {
+        version: "bluejay-sim-14.0-lifeline".to_string(),
+        min_anti_rollback: Some(2),
+        archive_sha256: Sha256::digest_hex(&archive_payload),
+        archive_bytes: archive_payload.len() as u64,
+        target_slot: Some("a".to_string()),
+        partitions: vec![
+            StockPartitionImage {
+                partition: "boot".to_string(),
+                image_filename: "boot.img".to_string(),
+                sha256: Sha256::digest_hex(boot_bytes),
+                bytes: boot_bytes.len() as u64,
+                allow_critical_partition: false,
+            },
+            StockPartitionImage {
+                partition: "init_boot".to_string(),
+                image_filename: "init_boot.img".to_string(),
+                sha256: Sha256::digest_hex(init_boot_bytes),
+                bytes: init_boot_bytes.len() as u64,
+                allow_critical_partition: false,
+            },
+            StockPartitionImage {
+                partition: "vendor_boot".to_string(),
+                image_filename: "vendor_boot.img".to_string(),
+                sha256: Sha256::digest_hex(vendor_boot_bytes),
+                bytes: vendor_boot_bytes.len() as u64,
+                allow_critical_partition: false,
+            },
+        ],
+    };
+
+    let recipe = DeviceRecipe {
+        codename: "bluejay".to_string(),
+        models: vec!["Pixel 6a".to_string()],
+        skus: vec!["GX7AS".to_string()],
+        roms: Vec::new(),
+        actions: vec![
+            RecipeActionKind::RebootBootloader,
+            RecipeActionKind::FlashPartition,
+            RecipeActionKind::VerifyBoot,
+        ],
+        unlock_policy: UnlockPolicy::Allowed,
+        stock_restore: Some(stock_spec.clone()),
+    };
+
+    let signer = EphemeralSigningKey::from_seed(next_ephemeral_sim_seed());
+    let bundle = SignedRegistryBundle::sign_with(
+        "sim-lifeline-key-01",
+        "2026-12-14T12:00:00Z",
+        &[recipe],
+        &signer,
+    )
+    .map_err(|e| e.to_string())?;
+    let json = bundle.to_pretty_json().map_err(|e| e.to_string())?;
+    let registry = Registry::from_signed_bundle_json(&json, &signer.verifying_key().to_hex())
+        .map_err(|e| e.to_string())?;
+
+    Ok((registry, stock_spec))
+}
+
+/// Runs a read-only simulated USB fastboot probe for v0.5 Lifeline UI inspection.
+pub fn inspect_sim_lifeline_fastboot() -> Result<SimUsbFastbootSnapshot, ProbeError> {
+    let transport = SimLifelineUsbTransport::new_bluejay(true, "a", None);
+    let devices = discover_fastboot_devices(&transport)?;
+    let probe = if let Some(first) = devices.first() {
+        Some(probe_fastboot_read_only(&transport, Some(&first.target))?)
+    } else {
+        None
+    };
+
+    Ok(SimUsbFastbootSnapshot {
+        devices,
+        probe,
+        note: "Simulated Pixel 6a (bluejay) USB bootloader attached; zero real hardware accessed."
+            .to_string(),
+    })
+}
+
+/// Executes a single simulated v0.5 Lifeline stock-recovery workflow in an isolated temp directory.
+pub fn run_sim_lifeline_single(
+    dry_run: bool,
+    inject_usb_drop: bool,
+    erasure_consent_granted: bool,
+) -> Result<SimLifelineRunResult, String> {
+    run_sim_lifeline_indexed(
+        1,
+        dry_run,
+        inject_usb_drop,
+        erasure_consent_granted,
+        !dry_run,
+    )
+}
+
+fn run_sim_lifeline_indexed(
+    run_index: usize,
+    dry_run: bool,
+    inject_usb_drop: bool,
+    erasure_consent_granted: bool,
+    start_from_usb_adb: bool,
+) -> Result<SimLifelineRunResult, String> {
+    let seq = SIM_TOKEN_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let temp_dir = std::env::temp_dir().join(format!(
+        "rompilot-sim-lifeline-{}-{seq}",
+        std::process::id()
+    ));
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    std::fs::create_dir_all(&temp_dir).map_err(|e| e.to_string())?;
+
+    let result = run_sim_lifeline_in_dir(
+        run_index,
+        &temp_dir,
+        dry_run,
+        inject_usb_drop,
+        erasure_consent_granted,
+        start_from_usb_adb,
+    );
+    let _ = std::fs::remove_dir_all(&temp_dir);
+    result
+}
+
+fn run_sim_lifeline_in_dir(
+    run_index: usize,
+    temp_dir: &std::path::Path,
+    dry_run: bool,
+    inject_usb_drop: bool,
+    erasure_consent_granted: bool,
+    start_from_usb_adb: bool,
+) -> Result<SimLifelineRunResult, String> {
+    let (registry, _stock) = setup_sim_bluejay_stock_dir(temp_dir)?;
+    let journal_path = temp_dir.join(format!("lifeline-run-{run_index}.json"));
+    let drop_limit = if !dry_run && inject_usb_drop {
+        Some(1usize)
+    } else {
+        None
+    };
+
+    let transport = SimLifelineUsbTransport::new_bluejay(!start_from_usb_adb, "b", drop_limit);
+    let cfg = LifelineRestoreConfig {
+        erasure_consent_granted,
+        dry_run,
+        target: None,
+        allow_adb_reboot_to_bootloader: start_from_usb_adb && !dry_run,
+    };
+
+    let outcome = execute_lifeline_restore(
+        &transport,
+        &registry,
+        "bluejay",
+        "Pixel 6a",
+        Some("GX7AS"),
+        temp_dir,
+        &cfg,
+        ExecutionJournal::default(),
+        Some(&journal_path),
+    );
+
+    match outcome {
+        Err(ExecutorError::ConsentRequired) => Ok(SimLifelineRunResult {
+            run_index,
+            outcome_status: "ConsentRequired".to_string(),
+            codename: "bluejay".to_string(),
+            redacted_target: "[REDACTED]".to_string(),
+            partitions_written: Vec::new(),
+            active_slot: None,
+            passed: !dry_run && !erasure_consent_granted,
+            summary: "Refused USB Lifeline stock-recovery operation without S12 erasure consent."
+                .to_string(),
+            journal: ExecutionJournal::default(),
+        }),
+        Err(err) => Err(err.to_string()),
+        Ok(LifelineOutcome::DryRunValidated {
+            codename,
+            stock_version,
+            redacted_target,
+            partitions_planned,
+            journal,
+        }) => {
+            let zero_writes = transport
+                .state
+                .lock()
+                .map(|g| g.commands.iter().all(|c| c.read_only))
+                .unwrap_or(false);
+            Ok(SimLifelineRunResult {
+                run_index,
+                outcome_status: "DryRunValidated".to_string(),
+                codename,
+                redacted_target,
+                partitions_written: partitions_planned,
+                active_slot: Some("b".to_string()),
+                passed: dry_run && zero_writes,
+                summary: format!(
+                    "Dry-run verified {stock_version} images & read-only fastboot state with 0 writes."
+                ),
+                journal,
+            })
+        }
+        Ok(LifelineOutcome::Interrupted {
+            step_id,
+            phase: _,
+            reason,
+            journal: _,
+        }) => {
+            let reloaded =
+                ExecutionJournal::load_from_path(&journal_path).map_err(|e| e.to_string())?;
+            let resumed = execute_lifeline_restore(
+                &transport,
+                &registry,
+                "bluejay",
+                "Pixel 6a",
+                Some("GX7AS"),
+                temp_dir,
+                &cfg,
+                reloaded,
+                Some(&journal_path),
+            )
+            .map_err(|e| e.to_string())?;
+
+            match resumed {
+                LifelineOutcome::RestoredToStock {
+                    codename,
+                    stock_version,
+                    redacted_target,
+                    partitions_written,
+                    active_slot,
+                    journal,
+                } => Ok(SimLifelineRunResult {
+                    run_index,
+                    outcome_status: "ResumedAndRestored".to_string(),
+                    codename,
+                    redacted_target,
+                    partitions_written: partitions_written.clone(),
+                    active_slot,
+                    passed: partitions_written.len() == 3,
+                    summary: format!(
+                        "USB dropped at '{step_id}' ({reason}); reloaded journal and completed {stock_version} ({} partitions).",
+                        partitions_written.len()
+                    ),
+                    journal,
+                }),
+                other => Ok(SimLifelineRunResult {
+                    run_index,
+                    outcome_status: format!("{other:?}"),
+                    codename: "bluejay".to_string(),
+                    redacted_target: "[REDACTED]".to_string(),
+                    partitions_written: Vec::new(),
+                    active_slot: None,
+                    passed: false,
+                    summary: "Resume after USB disconnect failed.".to_string(),
+                    journal: ExecutionJournal::default(),
+                }),
+            }
+        }
+        Ok(LifelineOutcome::RestoredToStock {
+            codename,
+            stock_version,
+            redacted_target,
+            partitions_written,
+            active_slot,
+            journal,
+        }) => Ok(SimLifelineRunResult {
+            run_index,
+            outcome_status: "RestoredToStock".to_string(),
+            codename,
+            redacted_target,
+            partitions_written: partitions_written.clone(),
+            active_slot: active_slot.clone(),
+            passed: partitions_written.len() == 3 && active_slot.as_deref() == Some("a"),
+            summary: format!(
+                "Run #{run_index}: restored {stock_version} across {} partitions (slot {:?}, S7 bootloader kept unlocked).",
+                partitions_written.len(),
+                active_slot
+            ),
+            journal,
+        }),
+        Ok(LifelineOutcome::Refused { reason, journal }) => Ok(SimLifelineRunResult {
+            run_index,
+            outcome_status: "Refused".to_string(),
+            codename: "bluejay".to_string(),
+            redacted_target: "[REDACTED]".to_string(),
+            partitions_written: Vec::new(),
+            active_slot: None,
+            passed: false,
+            summary: format!("Refused: {reason}"),
+            journal,
+        }),
+    }
+}
+
+/// Runs the v0.5 Lifeline simulator gate: dry-run, S12 consent, USB-drop resume, and `runs` consecutive stock recoveries.
+pub fn run_sim_lifeline_consecutive_suite(runs: usize) -> Result<SimLifelineSuiteReport, String> {
+    let target_runs = if runs == 0 { 5 } else { runs.min(20) };
+
+    let dry = run_sim_lifeline_indexed(0, true, false, false, false)?;
+    let dry_run_verified = dry.outcome_status == "DryRunValidated" && dry.passed;
+
+    let consent = run_sim_lifeline_indexed(0, false, false, false, true)?;
+    let consent_gate_verified = consent.outcome_status == "ConsentRequired" && consent.passed;
+
+    let usb_drop = run_sim_lifeline_indexed(0, false, true, true, true)?;
+    let disconnect_resume_verified =
+        usb_drop.outcome_status == "ResumedAndRestored" && usb_drop.passed;
+
+    let mut suite_runs = Vec::with_capacity(target_runs);
+    for idx in 1..=target_runs {
+        suite_runs.push(run_sim_lifeline_indexed(idx, false, false, true, true)?);
+    }
+
+    let consecutive_passed = suite_runs.iter().filter(|r| r.passed).count();
+    let all_passed = dry_run_verified
+        && consent_gate_verified
+        && disconnect_resume_verified
+        && consecutive_passed == target_runs;
+
+    Ok(SimLifelineSuiteReport {
+        runs_requested: target_runs,
+        consecutive_passed,
+        dry_run_verified,
+        consent_gate_verified,
+        disconnect_resume_verified,
+        all_passed,
+        runs: suite_runs,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::{FaultMode, SimulatedPhone};
@@ -1583,5 +2163,26 @@ mod tests {
         assert_eq!(matrix.total_cases, 20);
         assert_eq!(matrix.passed_cases, 20);
         assert!(matrix.all_passed);
+    }
+
+    #[test]
+    fn lifeline_usb_probe_and_five_consecutive_sim_restores_succeed() {
+        let snapshot =
+            super::inspect_sim_lifeline_fastboot().expect("sim fastboot discovery should succeed");
+        assert_eq!(snapshot.devices.len(), 1);
+        assert_eq!(snapshot.devices[0].display_target, "[REDACTED]");
+        assert_eq!(
+            snapshot.probe.as_ref().map(|p| p.codename.as_str()),
+            Some("bluejay")
+        );
+
+        let suite = super::run_sim_lifeline_consecutive_suite(5)
+            .expect("5 consecutive simulated Lifeline restores should succeed");
+        assert!(suite.dry_run_verified);
+        assert!(suite.consent_gate_verified);
+        assert!(suite.disconnect_resume_verified);
+        assert_eq!(suite.runs_requested, 5);
+        assert_eq!(suite.consecutive_passed, 5);
+        assert!(suite.all_passed);
     }
 }
