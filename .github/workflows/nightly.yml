@@ -74,15 +74,19 @@ jobs:
           gh api --method DELETE "repos/${GH_REPO}/git/refs/tags/nightly" 2>/dev/null || true
           git tag -d nightly 2>/dev/null || true
           notes_file="${RUNNER_TEMP:-/tmp}/nightly-release-notes.md"
-          if ! RELEASE_TAG="nightly" RELEASE_TARGET="$TARGET_SHA" RELEASE_PRERELEASE="true" \
+          build_date=$(date -u +%Y-%m-%d)
+          nightly_title="RomPilot Nightly · ${build_date} (${TARGET_SHA::7})"
+          if ! RELEASE_TAG="nightly" RELEASE_NAME="$nightly_title" \
+            RELEASE_TARGET="$TARGET_SHA" RELEASE_PRERELEASE="true" \
+            MACOS_SIGNED="false" WINDOWS_SIGNED="false" HAS_CHECKSUM_SIG="false" \
             python3 .github/workflows/generate_release_notes.py \
               --checksums-file dist/SHA256SUMS \
               --output "$notes_file" \
               --no-apply; then
-            printf '%s\n' "Unstable, unsigned build of main. For testing only." > "$notes_file"
+            printf 'Unstable, unsigned Nightly build (`%s`). For testing only.\n' "${TARGET_SHA::7}" > "$notes_file"
           fi
           gh release create nightly dist/* --prerelease --latest=false --target "$TARGET_SHA" \
-            --title "Nightly ${TARGET_SHA::7}" \
+            --title "$nightly_title" \
             --notes-file "$notes_file"
       - name: Send installers to Telegram
         continue-on-error: true
