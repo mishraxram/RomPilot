@@ -25,7 +25,7 @@
 </div>
 
 > [!IMPORTANT]
-> **RomPilot is in pre-alpha (`v0.1 Scout` in progress). There is no installable release yet.** Read-only wireless ADB pairing, discovery, redacted Scout reporting, and simulator checks exist on `dev`; physical multi-phone hardware validation and flashing milestones remain ahead.
+> **RomPilot is in pre-alpha (`v0.1`–`v0.5` software/simulator ready on `pvt`). There is no installable release yet.** Read-only wireless ADB pairing, discovery, redacted Scout reporting, offline Ed25519 signed-registry verification, fail-closed verdicts, SHA-256 artifact/backup verification, simulator fault-injection rehearsal, and USB Lifeline stock-recovery software + recovery guide exist; physical multi-phone hardware validation, production signed recipes, and 5/5 hardware stock-restore sign-off remain ahead.
 
 ## What is RomPilot?
 
@@ -116,16 +116,16 @@ The full set (S1 to S12) is in [`roadmap.md`](roadmap.md#2-safety-invariants-nev
 
 ## Roadmap
 
-**Current focus:** `v0.1 Scout`. **First useful release:** `v0.1` and `v0.2`, a scanner and verdict tool that cannot brick anything.
+**Current focus:** `v0.5 Lifeline` (USB fastboot transport, journaled stock-recovery engine, 5/5 simulator restore suite, and recovery guide [`docs/guides/v0.5-lifeline-recovery.md`](docs/guides/v0.5-lifeline-recovery.md) ready on `pvt`; physical reference hardware gate pending). **First useful release:** `v0.1` and `v0.2`, a scanner and verdict tool that cannot brick anything.
 
 | Version | Name | Delivers | State |
 |---|---|---|---|
 | v0.0 | Bedrock | Workspace, CI, simulator | Done (`PR #1`) |
-| v0.1 | Scout | Wireless pairing and read-only scan | In progress (software + simulator ready; hardware pending) |
-| v0.2 | Oracle | Signed registry and verdict engine | Planned |
-| v0.3 | Vault | Verified downloads and file backup | Planned |
-| v0.4 | Rehearsal | Flash planner tested with fault injection | Planned |
-| v0.5 | Lifeline | Restore to stock on one reference phone | Planned |
+| v0.1 | Scout | Wireless pairing and read-only scan | Software + simulator ready; 10-phone hardware gate pending |
+| v0.2 | Oracle | Signed registry and verdict engine | Software, golden fixtures, and "Why" UI ready (`dev`); production recipes pending |
+| v0.3 | Vault | Verified downloads and file backup | Software, SHA-256/archive checks, and simulator UI ready (`dev`); live HTTPS/hardware pending |
+| v0.4 | Rehearsal | Flash planner tested with fault injection | Simulator matrix (20/20), persistent journal, and UI ready (`pvt`) |
+| v0.5 | Lifeline | Restore to stock on one reference phone | Software, 5/5 simulator suite, USB probe, & recovery guide ready (`pvt`); 0/5 physical restores pending |
 | v0.6 | First Flight | First real custom ROM install | Planned |
 
 <details>

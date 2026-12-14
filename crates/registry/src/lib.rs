@@ -1,7 +1,14 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod crypto;
+
+pub use crypto::{CryptoError, EphemeralSigningKey, VerifyingKey};
 use serde::{Deserialize, Serialize};
+use std::collections::BTreeSet;
 use thiserror::Error;
+
+/// Schema version required for signed registry bundles.
+pub const REGISTRY_BUNDLE_SCHEMA_VERSION: &str = "rompilot.registry.v1";
 
 /// Cryptographic verification status of a loaded device recipe registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -19,6 +26,20 @@ pub enum RecipeActionKind {
     VerifyBoot,
 }
 
+/// Vendor or carrier bootloader unlock policy recorded for a device recipe.
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum UnlockPolicy {
+    #[default]
+    Allowed,
+    RequiresVendorApproval {
+        reason: String,
+    },
+    Blocked {
+        reason: String,
+    },
+}
+
 /// Signed ROM artifact metadata bound to a [`DeviceRecipe`].
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RomEntry {
@@ -26,6 +47,29 @@ pub struct RomEntry {
     pub version: String,
     pub sha256: String,
     pub min_anti_rollback: Option<u64>,
+}
+
+/// Signed stock partition image descriptor used by v0.5 Lifeline restore plans (S3, S4, S8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StockPartitionImage {
+    pub partition: String,
+    pub image_filename: String,
+    pub sha256: String,
+    pub bytes: u64,
+    #[serde(default)]
+    pub allow_critical_partition: bool,
+}
+
+/// Verified stock firmware bundle specification bound to a [`DeviceRecipe`] (S3, S4, S6, S8).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StockRestoreSpec {
+    pub version: String,
+    pub min_anti_rollback: Option<u64>,
+    pub archive_sha256: String,
+    pub archive_bytes: u64,
+    #[serde(default)]
+    pub target_slot: Option<String>,
+    pub partitions: Vec<StockPartitionImage>,
 }
 
 /// Curated, typed recipe describing compatible models, ROM entries, and actions.
@@ -36,6 +80,20 @@ pub struct DeviceRecipe {
     pub skus: Vec<String>,
     pub roms: Vec<RomEntry>,
     pub actions: Vec<RecipeActionKind>,
+    #[serde(default)]
+    pub unlock_policy: UnlockPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stock_restore: Option<StockRestoreSpec>,
+}
+
+/// Offline-signed registry bundle verified before parsing untrusted recipe JSON.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedRegistryBundle {
+    pub schema_version: String,
+    pub key_id: String,
+    pub issued_at: String,
+    pub recipes_json: String,
+    pub signature_hex: String,
 }
 
 /// Validation or trust errors when inspecting registry data.
@@ -43,6 +101,8 @@ pub struct DeviceRecipe {
 pub enum RegistryError {
     #[error("registry signature is unverified")]
     UnverifiedSignature,
+    #[error("invalid registry bundle: {0}")]
+    InvalidBundle(String),
     #[error("invalid device recipe: {0}")]
     InvalidRecipe(String),
 }
@@ -50,14 +110,19 @@ pub enum RegistryError {
 impl DeviceRecipe {
     /// Validates structural invariants for a device recipe before evaluation.
     pub fn validate(&self) -> Result<(), RegistryError> {
-        if self.codename.trim().is_empty() {
+        if !is_valid_codename(&self.codename) {
             return Err(RegistryError::InvalidRecipe(
-                "codename must not be empty".to_string(),
+                "codename must be non-empty and match [A-Za-z0-9._-]+".to_string(),
             ));
         }
         if self.models.is_empty() || self.models.iter().any(|m| m.trim().is_empty()) {
             return Err(RegistryError::InvalidRecipe(
                 "models must contain at least one non-empty entry".to_string(),
+            ));
+        }
+        if self.skus.iter().any(|s| s.trim().is_empty()) {
+            return Err(RegistryError::InvalidRecipe(
+                "skus must not contain empty entries".to_string(),
             ));
         }
         for rom in &self.roms {
@@ -73,7 +138,143 @@ impl DeviceRecipe {
                 )));
             }
         }
+        match &self.unlock_policy {
+            UnlockPolicy::Allowed => {}
+            UnlockPolicy::RequiresVendorApproval { reason } | UnlockPolicy::Blocked { reason } => {
+                if reason.trim().is_empty() {
+                    return Err(RegistryError::InvalidRecipe(
+                        "unlock_policy reason must not be empty".to_string(),
+                    ));
+                }
+            }
+        }
+        if let Some(stock) = &self.stock_restore {
+            stock.validate()?;
+        }
         Ok(())
+    }
+}
+
+impl StockRestoreSpec {
+    /// Validates stock firmware metadata, partition identifiers, S8 critical flags, and SHA-256 digests.
+    pub fn validate(&self) -> Result<(), RegistryError> {
+        if self.version.trim().is_empty() {
+            return Err(RegistryError::InvalidRecipe(
+                "stock_restore version must not be empty".to_string(),
+            ));
+        }
+        if !is_valid_sha256_hex(&self.archive_sha256) {
+            return Err(RegistryError::InvalidRecipe(
+                "stock_restore archive_sha256 must be 64 lowercase hex chars".to_string(),
+            ));
+        }
+        if self.archive_bytes == 0 {
+            return Err(RegistryError::InvalidRecipe(
+                "stock_restore archive_bytes must be non-zero".to_string(),
+            ));
+        }
+        if let Some(slot) = &self.target_slot {
+            if slot != "a" && slot != "b" {
+                return Err(RegistryError::InvalidRecipe(format!(
+                    "stock_restore target_slot must be 'a' or 'b', got '{slot}'"
+                )));
+            }
+        }
+        if self.partitions.is_empty() {
+            return Err(RegistryError::InvalidRecipe(
+                "stock_restore partitions must not be empty".to_string(),
+            ));
+        }
+
+        let mut seen_parts = BTreeSet::new();
+        for part in &self.partitions {
+            if !is_valid_partition_ident(&part.partition) {
+                return Err(RegistryError::InvalidRecipe(format!(
+                    "invalid stock_restore partition '{}'",
+                    part.partition
+                )));
+            }
+            if !seen_parts.insert(part.partition.as_str()) {
+                return Err(RegistryError::InvalidRecipe(format!(
+                    "duplicate stock_restore partition '{}'",
+                    part.partition
+                )));
+            }
+            if !is_safe_image_filename(&part.image_filename) {
+                return Err(RegistryError::InvalidRecipe(format!(
+                    "invalid stock_restore image_filename '{}'",
+                    part.image_filename
+                )));
+            }
+            if !is_valid_sha256_hex(&part.sha256) {
+                return Err(RegistryError::InvalidRecipe(format!(
+                    "stock_restore partition '{}' has invalid sha256",
+                    part.partition
+                )));
+            }
+            if part.bytes == 0 {
+                return Err(RegistryError::InvalidRecipe(format!(
+                    "stock_restore partition '{}' bytes must be non-zero",
+                    part.partition
+                )));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl SignedRegistryBundle {
+    /// Returns the domain-separated byte payload covered by `signature_hex`.
+    pub fn signing_payload(&self) -> Vec<u8> {
+        format!(
+            "{}\n{}\n{}\n{}",
+            self.schema_version, self.key_id, self.issued_at, self.recipes_json
+        )
+        .into_bytes()
+    }
+
+    /// Deserializes a JSON-encoded signed registry bundle.
+    pub fn from_json(bundle_json: &str) -> Result<Self, RegistryError> {
+        serde_json::from_str(bundle_json)
+            .map_err(|err| RegistryError::InvalidBundle(format!("invalid bundle JSON: {err}")))
+    }
+
+    /// Serializes this bundle as pretty-printed JSON.
+    pub fn to_pretty_json(&self) -> Result<String, RegistryError> {
+        serde_json::to_string_pretty(self).map_err(|err| {
+            RegistryError::InvalidBundle(format!("failed to serialize bundle: {err}"))
+        })
+    }
+
+    /// Validates `recipes`, serializes them canonically, and signs the bundle offline.
+    pub fn sign_with(
+        key_id: impl Into<String>,
+        issued_at: impl Into<String>,
+        recipes: &[DeviceRecipe],
+        signer: &EphemeralSigningKey,
+    ) -> Result<Self, RegistryError> {
+        let key_id = key_id.into();
+        let issued_at = issued_at.into();
+        if key_id.trim().is_empty() || issued_at.trim().is_empty() {
+            return Err(RegistryError::InvalidBundle(
+                "key_id and issued_at must not be empty".to_string(),
+            ));
+        }
+        validate_recipe_collection(recipes)?;
+        let recipes_json = serde_json::to_string(recipes).map_err(|err| {
+            RegistryError::InvalidBundle(format!("failed to serialize recipes: {err}"))
+        })?;
+
+        let mut bundle = Self {
+            schema_version: REGISTRY_BUNDLE_SCHEMA_VERSION.to_string(),
+            key_id,
+            issued_at,
+            recipes_json,
+            signature_hex: String::new(),
+        };
+        let payload = bundle.signing_payload();
+        bundle.signature_hex = signer.sign_hex(&payload);
+        Ok(bundle)
     }
 }
 
@@ -81,6 +282,8 @@ impl DeviceRecipe {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Registry {
     signature_status: SignatureStatus,
+    key_id: Option<String>,
+    issued_at: Option<String>,
     recipes: Vec<DeviceRecipe>,
 }
 
@@ -95,6 +298,8 @@ impl Registry {
     pub fn empty() -> Self {
         Self {
             signature_status: SignatureStatus::Unverified,
+            key_id: None,
+            issued_at: None,
             recipes: Vec::new(),
         }
     }
@@ -103,13 +308,78 @@ impl Registry {
     pub fn from_verified_recipes(recipes: Vec<DeviceRecipe>) -> Self {
         Self {
             signature_status: SignatureStatus::Verified,
+            key_id: None,
+            issued_at: None,
             recipes,
         }
+    }
+
+    /// Verifies `bundle`'s Ed25519 signature against `verifying_key` BEFORE parsing recipes.
+    ///
+    /// Never downgrades to unsigned: any signature, JSON, or schema failure returns `Err`.
+    pub fn from_signed_bundle(
+        bundle: &SignedRegistryBundle,
+        verifying_key: &VerifyingKey,
+    ) -> Result<Self, RegistryError> {
+        if bundle.schema_version != REGISTRY_BUNDLE_SCHEMA_VERSION {
+            return Err(RegistryError::InvalidBundle(format!(
+                "unsupported schema_version '{}'",
+                bundle.schema_version
+            )));
+        }
+        if bundle.key_id.trim().is_empty() || bundle.issued_at.trim().is_empty() {
+            return Err(RegistryError::InvalidBundle(
+                "bundle key_id and issued_at must not be empty".to_string(),
+            ));
+        }
+
+        // Verify signature on raw untrusted payload BEFORE deserializing recipes_json.
+        let payload = bundle.signing_payload();
+        verifying_key
+            .verify_hex(&payload, &bundle.signature_hex)
+            .map_err(|_| RegistryError::UnverifiedSignature)?;
+
+        let recipes: Vec<DeviceRecipe> = serde_json::from_str(&bundle.recipes_json)
+            .map_err(|err| RegistryError::InvalidRecipe(format!("invalid recipes JSON: {err}")))?;
+        validate_recipe_collection(&recipes)?;
+
+        Ok(Self {
+            signature_status: SignatureStatus::Verified,
+            key_id: Some(bundle.key_id.clone()),
+            issued_at: Some(bundle.issued_at.clone()),
+            recipes,
+        })
+    }
+
+    /// Parses and verifies a JSON-encoded [`SignedRegistryBundle`] using a hex verifying key.
+    pub fn from_signed_bundle_json(
+        bundle_json: &str,
+        verifying_key_hex: &str,
+    ) -> Result<Self, RegistryError> {
+        let vk = VerifyingKey::from_hex(verifying_key_hex.trim())
+            .map_err(|_| RegistryError::UnverifiedSignature)?;
+        let bundle = SignedRegistryBundle::from_json(bundle_json)?;
+        Self::from_signed_bundle(&bundle, &vk)
     }
 
     /// Returns the trust status of this registry instance.
     pub fn signature_status(&self) -> SignatureStatus {
         self.signature_status
+    }
+
+    /// Returns the signing key identifier if loaded from a signed bundle.
+    pub fn key_id(&self) -> Option<&str> {
+        self.key_id.as_deref()
+    }
+
+    /// Returns the bundle issuance timestamp if loaded from a signed bundle.
+    pub fn issued_at(&self) -> Option<&str> {
+        self.issued_at.as_deref()
+    }
+
+    /// Returns the loaded recipes slice (empty unless verified).
+    pub fn recipes(&self) -> &[DeviceRecipe] {
+        &self.recipes
     }
 
     /// Finds an exact recipe match for `codename`, `model`, and optional `sku`.
@@ -136,6 +406,20 @@ impl Registry {
     }
 }
 
+fn validate_recipe_collection(recipes: &[DeviceRecipe]) -> Result<(), RegistryError> {
+    let mut seen_codenames = BTreeSet::new();
+    for recipe in recipes {
+        recipe.validate()?;
+        if !seen_codenames.insert(recipe.codename.as_str()) {
+            return Err(RegistryError::InvalidRecipe(format!(
+                "duplicate recipe codename '{}'",
+                recipe.codename
+            )));
+        }
+    }
+    Ok(())
+}
+
 fn sku_matches(allowed_skus: &[String], device_sku: Option<&str>) -> bool {
     if allowed_skus.is_empty() {
         return true;
@@ -146,6 +430,13 @@ fn sku_matches(allowed_skus: &[String], device_sku: Option<&str>) -> bool {
     }
 }
 
+fn is_valid_codename(codename: &str) -> bool {
+    !codename.is_empty()
+        && codename
+            .bytes()
+            .all(|b| matches!(b, b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'.' | b'_' | b'-'))
+}
+
 fn is_valid_sha256_hex(digest: &str) -> bool {
     digest.len() == 64
         && digest
@@ -153,10 +444,44 @@ fn is_valid_sha256_hex(digest: &str) -> bool {
             .all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f'))
 }
 
+fn is_valid_partition_ident(partition: &str) -> bool {
+    !partition.is_empty()
+        && partition.len() <= 32
+        && partition
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+}
+
+fn is_safe_image_filename(name: &str) -> bool {
+    !name.is_empty()
+        && !name.starts_with('-')
+        && !name.contains("..")
+        && !name.contains('/')
+        && !name.contains('\\')
+        && name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{DeviceRecipe, RecipeActionKind, Registry};
-    use super::{RegistryError, RomEntry, SignatureStatus};
+    use super::{
+        DeviceRecipe, EphemeralSigningKey, RecipeActionKind, Registry, RegistryError, RomEntry,
+        SignatureStatus, SignedRegistryBundle, StockPartitionImage, StockRestoreSpec, UnlockPolicy,
+    };
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    fn ephemeral_test_signer(offset: u8) -> EphemeralSigningKey {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.subsec_nanos())
+            .unwrap_or(1);
+        let mut buf = [0u8; 32];
+        for (idx, byte) in buf.iter_mut().enumerate() {
+            *byte = ((nanos as usize + idx * 13 + usize::from(offset)) & 0xff) as u8;
+        }
+        EphemeralSigningKey::from_seed(buf)
+    }
 
     fn synthetic_recipe() -> DeviceRecipe {
         DeviceRecipe {
@@ -174,6 +499,8 @@ mod tests {
                 RecipeActionKind::FlashPartition,
                 RecipeActionKind::VerifyBoot,
             ],
+            unlock_policy: UnlockPolicy::Allowed,
+            stock_restore: None,
         }
     }
 
@@ -209,11 +536,130 @@ mod tests {
     }
 
     #[test]
-    fn recipe_validation_rejects_bad_sha256() {
+    fn recipe_validation_rejects_bad_sha256_and_invalid_codename() {
         let mut bad = synthetic_recipe();
         bad.roms[0].sha256 = "not-a-hash".to_string();
         assert!(matches!(
             bad.validate(),
+            Err(RegistryError::InvalidRecipe(_))
+        ));
+
+        let mut bad_name = synthetic_recipe();
+        bad_name.codename = "bad codename/!".to_string();
+        assert!(matches!(
+            bad_name.validate(),
+            Err(RegistryError::InvalidRecipe(_))
+        ));
+    }
+
+    #[test]
+    fn signed_bundle_verifies_valid_signature_and_refuses_tampering_or_wrong_key() {
+        let signer = ephemeral_test_signer(1);
+        let other_signer = ephemeral_test_signer(99);
+        let bundle = SignedRegistryBundle::sign_with(
+            "sim-key-01",
+            "2026-12-14T12:00:00Z",
+            &[synthetic_recipe()],
+            &signer,
+        )
+        .expect("signing valid recipe succeeds");
+
+        let json = bundle.to_pretty_json().expect("bundle serializes");
+        let verified = Registry::from_signed_bundle_json(&json, &signer.verifying_key().to_hex())
+            .expect("signed bundle verifies");
+        assert_eq!(verified.signature_status(), SignatureStatus::Verified);
+        assert_eq!(verified.key_id(), Some("sim-key-01"));
+        assert_eq!(verified.recipes().len(), 1);
+
+        // Wrong verifying key must fail closed.
+        assert!(matches!(
+            Registry::from_signed_bundle(&bundle, &other_signer.verifying_key()),
+            Err(RegistryError::UnverifiedSignature)
+        ));
+
+        // Tampered recipes_json (even valid JSON) must fail closed before parsing.
+        let mut tampered = bundle.clone();
+        tampered.recipes_json = "[]".to_string();
+        assert!(matches!(
+            Registry::from_signed_bundle(&tampered, &signer.verifying_key()),
+            Err(RegistryError::UnverifiedSignature)
+        ));
+
+        // Tampered metadata (issued_at) must fail closed.
+        let mut tampered_meta = bundle;
+        tampered_meta.issued_at = "2026-12-15T00:00:00Z".to_string();
+        assert!(matches!(
+            Registry::from_signed_bundle(&tampered_meta, &signer.verifying_key()),
+            Err(RegistryError::UnverifiedSignature)
+        ));
+    }
+
+    #[test]
+    fn signed_bundle_refuses_invalid_schema_even_if_signature_check_precedes_parse() {
+        let signer = ephemeral_test_signer(3);
+        let mut bundle = SignedRegistryBundle::sign_with(
+            "sim-key-02",
+            "2026-12-14T12:00:00Z",
+            &[synthetic_recipe()],
+            &signer,
+        )
+        .expect("valid recipe signs");
+        // Re-sign an invalid schema payload to verify post-signature validation still refuses.
+        bundle.recipes_json =
+            r#"[{"codename":"bad name","models":["m"],"skus":[],"roms":[],"actions":[]}]"#
+                .to_string();
+        let payload = bundle.signing_payload();
+        bundle.signature_hex = signer.sign_hex(&payload);
+
+        assert!(matches!(
+            Registry::from_signed_bundle(&bundle, &signer.verifying_key()),
+            Err(RegistryError::InvalidRecipe(_))
+        ));
+    }
+
+    #[test]
+    fn stock_restore_spec_validation_enforces_hashes_slots_and_partition_names() {
+        let mut recipe = synthetic_recipe();
+        recipe.stock_restore = Some(StockRestoreSpec {
+            version: "bluejay-stock-14".to_string(),
+            min_anti_rollback: Some(2),
+            archive_sha256: "e".repeat(64),
+            archive_bytes: 1024,
+            target_slot: Some("a".to_string()),
+            partitions: vec![
+                StockPartitionImage {
+                    partition: "boot".to_string(),
+                    image_filename: "boot.img".to_string(),
+                    sha256: "f".repeat(64),
+                    bytes: 512,
+                    allow_critical_partition: false,
+                },
+                StockPartitionImage {
+                    partition: "vendor_boot".to_string(),
+                    image_filename: "vendor_boot.img".to_string(),
+                    sha256: "1".repeat(64),
+                    bytes: 512,
+                    allow_critical_partition: false,
+                },
+            ],
+        });
+        assert!(recipe.validate().is_ok());
+
+        let mut bad_slot = recipe.clone();
+        if let Some(stock) = &mut bad_slot.stock_restore {
+            stock.target_slot = Some("c".to_string());
+        }
+        assert!(matches!(
+            bad_slot.validate(),
+            Err(RegistryError::InvalidRecipe(_))
+        ));
+
+        let mut bad_file = recipe;
+        if let Some(stock) = &mut bad_file.stock_restore {
+            stock.partitions[0].image_filename = "../boot.img".to_string();
+        }
+        assert!(matches!(
+            bad_file.validate(),
             Err(RegistryError::InvalidRecipe(_))
         ));
     }

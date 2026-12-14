@@ -1,7 +1,12 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
-use planner::FlashPlan;
+pub mod lifeline;
+
+use planner::{validate_plan_invariants, FlashPlan, PlanAction, PlanStep, PlannerError};
 use serde::{Deserialize, Serialize};
+use std::fs::{self, File};
+use std::io::Write;
+use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 /// Lifecycle phase recorded in an [`ExecutionJournal`] for each step.
@@ -12,6 +17,7 @@ pub enum StepPhase {
     Applied,
     PostVerified,
     Failed,
+    Recovered,
 }
 
 /// Append-only journal record for a single plan step transition.
@@ -29,12 +35,110 @@ pub enum ExecutorError {
     EmptyPlan,
     #[error("step '{0}' cannot proceed without complete dry-run safety invariants")]
     DestructiveStepRequiresDryRun(String),
+    #[error("explicit plain-language data erasure consent is required before execution (S12)")]
+    ConsentRequired,
+    #[error("plan safety invariant failed: {0}")]
+    PlanInvariant(#[from] PlannerError),
+    #[error("journal persistence error: {0}")]
+    JournalIo(#[from] std::io::Error),
+    #[error("journal serialization error: {0}")]
+    JournalSerialization(#[from] serde_json::Error),
 }
 
 /// Ordered audit trail of step validations and transitions.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ExecutionJournal {
     pub entries: Vec<JournalEntry>,
+}
+
+impl ExecutionJournal {
+    /// Returns the most recent [`StepPhase`] logged for `step_id`, if any.
+    pub fn latest_phase(&self, step_id: &str) -> Option<StepPhase> {
+        self.entries
+            .iter()
+            .rev()
+            .find(|entry| entry.step_id == step_id)
+            .map(|entry| entry.phase)
+    }
+
+    /// Atomically persists the journal to `path` via `<path>.tmp`, `sync_all`, and rename.
+    pub fn save_atomic(&self, path: &Path) -> Result<(), ExecutorError> {
+        if let Some(parent) = path.parent() {
+            fs::create_dir_all(parent)?;
+        }
+        let tmp_path = temp_journal_path(path);
+        let json = serde_json::to_string_pretty(self)?;
+        {
+            let mut file = File::create(&tmp_path)?;
+            file.write_all(json.as_bytes())?;
+            file.sync_all()?;
+        }
+        fs::rename(&tmp_path, path)?;
+        Ok(())
+    }
+
+    /// Loads an [`ExecutionJournal`] from disk.
+    pub fn load_from_path(path: &Path) -> Result<Self, ExecutorError> {
+        let raw = fs::read_to_string(path)?;
+        Ok(serde_json::from_str(&raw)?)
+    }
+}
+
+/// Driver implementing concrete or simulated execution for each typed [`PlanStep`].
+pub trait StepDriver {
+    fn check_preconditions(&mut self, step: &PlanStep) -> Result<(), String>;
+    fn apply_step(&mut self, step: &PlanStep) -> Result<(), String>;
+    fn verify_postcondition(&mut self, step: &PlanStep) -> Result<(), String>;
+    fn recover_to_stock(&mut self, failed_step: &PlanStep, reason: &str) -> Result<(), String>;
+}
+
+/// Simulated interruption / fault hook for v0.4 Rehearsal testing.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum InterruptPoint {
+    BeforeApply,
+    AfterApplyBeforePostVerify,
+    ApplyFails,
+    PostVerifyFails,
+}
+
+/// Optional deterministic interruption target injected into [`execute_plan`] or [`resume_plan`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct InjectedInterruption {
+    pub step_id: String,
+    pub point: InterruptPoint,
+}
+
+/// Runtime safety configuration gating plan execution.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExecutionConfig {
+    pub erasure_consent_granted: bool,
+    pub inject: Option<InjectedInterruption>,
+}
+
+/// Outcome of running or resuming a [`FlashPlan`] under the journaled state machine.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "outcome", rename_all = "snake_case")]
+pub enum ExecutorOutcome {
+    Completed {
+        steps_verified: usize,
+        journal: ExecutionJournal,
+    },
+    Interrupted {
+        step_id: String,
+        phase: StepPhase,
+        journal: ExecutionJournal,
+    },
+    AbortedCleanly {
+        step_id: String,
+        reason: String,
+        journal: ExecutionJournal,
+    },
+    RecoveredToStock {
+        step_id: String,
+        reason: String,
+        journal: ExecutionJournal,
+    },
 }
 
 /// Validates every step's safety invariants and records pre/post entries in dry-run mode.
@@ -79,25 +183,365 @@ pub fn dry_run_validate(plan: &FlashPlan) -> Result<ExecutionJournal, ExecutorEr
         });
     }
 
+    validate_plan_invariants(plan)?;
     Ok(ExecutionJournal { entries })
+}
+
+/// Executes `plan` from the beginning with a fresh [`ExecutionJournal`].
+pub fn execute_plan(
+    plan: &FlashPlan,
+    driver: &mut dyn StepDriver,
+    config: &ExecutionConfig,
+    journal_path: Option<&Path>,
+) -> Result<ExecutorOutcome, ExecutorError> {
+    resume_plan(
+        plan,
+        driver,
+        ExecutionJournal::default(),
+        config,
+        journal_path,
+    )
+}
+
+/// Resumes `plan` from an existing [`ExecutionJournal`], skipping `PostVerified` steps and
+/// recovering to stock if a destructive post-flash step fails or cannot verify.
+pub fn resume_plan(
+    plan: &FlashPlan,
+    driver: &mut dyn StepDriver,
+    mut journal: ExecutionJournal,
+    config: &ExecutionConfig,
+    journal_path: Option<&Path>,
+) -> Result<ExecutorOutcome, ExecutorError> {
+    let _dry_run = dry_run_validate(plan)?;
+    let has_destructive = plan.steps.iter().any(|s| s.destructive);
+    if has_destructive && !config.erasure_consent_granted {
+        return Err(ExecutorError::ConsentRequired);
+    }
+
+    let mut steps_verified = 0usize;
+    let mut flash_started_previously = plan.steps.iter().any(|s| {
+        s.action == PlanAction::FlashVerifiedRom
+            && matches!(
+                journal.latest_phase(&s.id),
+                Some(StepPhase::Applied | StepPhase::PostVerified | StepPhase::Failed)
+            )
+    });
+
+    for step in &plan.steps {
+        match journal.latest_phase(&step.id) {
+            Some(StepPhase::PostVerified) => {
+                steps_verified += 1;
+                continue;
+            }
+            Some(StepPhase::Recovered) => {
+                return Ok(ExecutorOutcome::RecoveredToStock {
+                    step_id: step.id.clone(),
+                    reason: "Prior run already recovered this step to stock.".to_string(),
+                    journal,
+                });
+            }
+            Some(StepPhase::Applied) => {
+                // Interrupted after apply before post-verification: verify or recover cleanly.
+                if is_injected(config, &step.id, InterruptPoint::PostVerifyFails) {
+                    return handle_step_failure(
+                        step,
+                        "Simulated post-verification failure after interruption.",
+                        flash_started_previously || step.action == PlanAction::FlashVerifiedRom,
+                        driver,
+                        &mut journal,
+                        journal_path,
+                    );
+                }
+
+                match driver.verify_postcondition(step) {
+                    Ok(()) => {
+                        record_phase(
+                            &mut journal,
+                            &step.id,
+                            StepPhase::PostVerified,
+                            format!("Resumed and verified postcondition: {}", step.postcondition),
+                            journal_path,
+                        )?;
+                        steps_verified += 1;
+                        continue;
+                    }
+                    Err(err) => {
+                        return handle_step_failure(
+                            step,
+                            &err,
+                            flash_started_previously || step.action == PlanAction::FlashVerifiedRom,
+                            driver,
+                            &mut journal,
+                            journal_path,
+                        );
+                    }
+                }
+            }
+            None | Some(StepPhase::Pending | StepPhase::PreLogged | StepPhase::Failed) => {}
+        }
+
+        if let Err(err) = driver.check_preconditions(step) {
+            return handle_step_failure(
+                step,
+                &err,
+                flash_started_previously,
+                driver,
+                &mut journal,
+                journal_path,
+            );
+        }
+
+        record_phase(
+            &mut journal,
+            &step.id,
+            StepPhase::PreLogged,
+            format!("Preconditions checked for {:?}", step.action),
+            journal_path,
+        )?;
+
+        if is_injected(config, &step.id, InterruptPoint::BeforeApply) {
+            return Ok(ExecutorOutcome::Interrupted {
+                step_id: step.id.clone(),
+                phase: StepPhase::PreLogged,
+                journal,
+            });
+        }
+
+        if is_injected(config, &step.id, InterruptPoint::ApplyFails) {
+            let triggered_flash =
+                flash_started_previously || step.action == PlanAction::FlashVerifiedRom;
+            return handle_step_failure(
+                step,
+                "Simulated fault during step execution.",
+                triggered_flash,
+                driver,
+                &mut journal,
+                journal_path,
+            );
+        }
+
+        if let Err(err) = driver.apply_step(step) {
+            let triggered_flash =
+                flash_started_previously || step.action == PlanAction::FlashVerifiedRom;
+            return handle_step_failure(
+                step,
+                &err,
+                triggered_flash,
+                driver,
+                &mut journal,
+                journal_path,
+            );
+        }
+
+        if step.action == PlanAction::FlashVerifiedRom {
+            flash_started_previously = true;
+        }
+
+        record_phase(
+            &mut journal,
+            &step.id,
+            StepPhase::Applied,
+            format!("Applied {:?}", step.action),
+            journal_path,
+        )?;
+
+        if is_injected(config, &step.id, InterruptPoint::AfterApplyBeforePostVerify) {
+            return Ok(ExecutorOutcome::Interrupted {
+                step_id: step.id.clone(),
+                phase: StepPhase::Applied,
+                journal,
+            });
+        }
+
+        if is_injected(config, &step.id, InterruptPoint::PostVerifyFails) {
+            return handle_step_failure(
+                step,
+                "Simulated post-verification failure.",
+                flash_started_previously,
+                driver,
+                &mut journal,
+                journal_path,
+            );
+        }
+
+        if let Err(err) = driver.verify_postcondition(step) {
+            return handle_step_failure(
+                step,
+                &err,
+                flash_started_previously,
+                driver,
+                &mut journal,
+                journal_path,
+            );
+        }
+
+        record_phase(
+            &mut journal,
+            &step.id,
+            StepPhase::PostVerified,
+            format!("Verified postcondition: {}", step.postcondition),
+            journal_path,
+        )?;
+        steps_verified += 1;
+    }
+
+    Ok(ExecutorOutcome::Completed {
+        steps_verified,
+        journal,
+    })
+}
+
+fn handle_step_failure(
+    step: &PlanStep,
+    reason: &str,
+    needs_stock_recovery: bool,
+    driver: &mut dyn StepDriver,
+    journal: &mut ExecutionJournal,
+    journal_path: Option<&Path>,
+) -> Result<ExecutorOutcome, ExecutorError> {
+    record_phase(
+        journal,
+        &step.id,
+        StepPhase::Failed,
+        reason.to_string(),
+        journal_path,
+    )?;
+
+    if needs_stock_recovery || step.action == PlanAction::VerifyBoot {
+        match driver.recover_to_stock(step, reason) {
+            Ok(()) => {
+                record_phase(
+                    journal,
+                    &step.id,
+                    StepPhase::Recovered,
+                    format!(
+                        "Recovered device to verified stock image after failure in '{}'",
+                        step.id
+                    ),
+                    journal_path,
+                )?;
+                return Ok(ExecutorOutcome::RecoveredToStock {
+                    step_id: step.id.clone(),
+                    reason: reason.to_string(),
+                    journal: journal.clone(),
+                });
+            }
+            Err(rec_err) => {
+                return Ok(ExecutorOutcome::AbortedCleanly {
+                    step_id: step.id.clone(),
+                    reason: format!("{reason}; stock recovery reported: {rec_err}"),
+                    journal: journal.clone(),
+                });
+            }
+        }
+    }
+
+    Ok(ExecutorOutcome::AbortedCleanly {
+        step_id: step.id.clone(),
+        reason: reason.to_string(),
+        journal: journal.clone(),
+    })
+}
+
+fn record_phase(
+    journal: &mut ExecutionJournal,
+    step_id: &str,
+    phase: StepPhase,
+    detail: String,
+    journal_path: Option<&Path>,
+) -> Result<(), ExecutorError> {
+    journal.entries.push(JournalEntry {
+        step_id: step_id.to_string(),
+        phase,
+        detail,
+    });
+    if let Some(path) = journal_path {
+        journal.save_atomic(path)?;
+    }
+    Ok(())
+}
+
+fn is_injected(config: &ExecutionConfig, step_id: &str, point: InterruptPoint) -> bool {
+    matches!(
+        &config.inject,
+        Some(inj) if inj.step_id == step_id && inj.point == point
+    )
+}
+
+fn temp_journal_path(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".tmp");
+    PathBuf::from(os)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{ExecutorError, StepPhase};
+    use super::{
+        execute_plan, resume_plan, ExecutionConfig, ExecutionJournal, ExecutorError,
+        ExecutorOutcome, InjectedInterruption, InterruptPoint, StepDriver, StepPhase,
+    };
     use planner::{build_plan, FlashPlan, PlanAction, PlanStep};
     use probe::{DeviceProfile, TransportMode};
     use std::collections::BTreeMap;
     use verdict::Verdict;
 
-    fn supported_plan() -> FlashPlan {
+    #[derive(Default)]
+    struct MockDriver {
+        unlocked: bool,
+        rom_flashed: bool,
+        recovered: bool,
+        fail_post_verify_for: Option<String>,
+    }
+
+    impl StepDriver for MockDriver {
+        fn check_preconditions(&mut self, _step: &PlanStep) -> Result<(), String> {
+            Ok(())
+        }
+
+        fn apply_step(&mut self, step: &PlanStep) -> Result<(), String> {
+            match step.action {
+                PlanAction::RequireUserUnlockConfirm => self.unlocked = true,
+                PlanAction::FlashVerifiedRom => self.rom_flashed = true,
+                PlanAction::VerifyPreflight
+                | PlanAction::VerifyStockRestore
+                | PlanAction::VerifyBoot => {}
+            }
+            Ok(())
+        }
+
+        fn verify_postcondition(&mut self, step: &PlanStep) -> Result<(), String> {
+            if self.fail_post_verify_for.as_deref() == Some(step.id.as_str()) {
+                return Err("injected postcondition failure".to_string());
+            }
+            match step.action {
+                PlanAction::RequireUserUnlockConfirm if !self.unlocked => {
+                    Err("bootloader still locked".to_string())
+                }
+                PlanAction::FlashVerifiedRom if !self.rom_flashed => {
+                    Err("ROM checksum unverified".to_string())
+                }
+                _ => Ok(()),
+            }
+        }
+
+        fn recover_to_stock(
+            &mut self,
+            _failed_step: &PlanStep,
+            _reason: &str,
+        ) -> Result<(), String> {
+            self.recovered = true;
+            Ok(())
+        }
+    }
+
+    fn supported_plan(unlocked: bool) -> FlashPlan {
         let profile = DeviceProfile {
             codename: "sim-device".to_string(),
             model: "RomPilot Sim Phone".to_string(),
             sku: Some("SIM-01".to_string()),
             android_version: Some("16".to_string()),
             security_patch: Some("2026-10-05".to_string()),
-            bootloader_unlocked: Some(true),
+            bootloader_unlocked: Some(unlocked),
             battery_percent: Some(85),
             ab_slots: Some(true),
             anti_rollback_index: Some(1),
@@ -146,7 +590,7 @@ mod tests {
 
     #[test]
     fn dry_run_validate_records_pre_and_post_without_executing() {
-        let plan = supported_plan();
+        let plan = supported_plan(true);
         let journal = super::dry_run_validate(&plan).expect("valid plan should pass dry-run");
         assert_eq!(journal.entries.len(), plan.steps.len() * 2);
         assert!(journal
@@ -155,5 +599,83 @@ mod tests {
             .all(|entry| entry.phase != StepPhase::Applied));
         assert_eq!(journal.entries[0].phase, StepPhase::PreLogged);
         assert_eq!(journal.entries[1].phase, StepPhase::PostVerified);
+    }
+
+    #[test]
+    fn executor_requires_erasure_consent_and_persists_resumable_journal() {
+        let plan = supported_plan(false);
+        let mut driver = MockDriver::default();
+
+        // S12: refuse destructive plan without consent.
+        assert!(matches!(
+            execute_plan(&plan, &mut driver, &ExecutionConfig::default(), None),
+            Err(ExecutorError::ConsentRequired)
+        ));
+
+        let journal_path =
+            std::env::temp_dir().join(format!("rompilot-exec-journal-{}.json", std::process::id()));
+        let _ = std::fs::remove_file(&journal_path);
+
+        // Interrupt mid-flash (after Applied, before PostVerified) and persist journal.
+        let interrupt_cfg = ExecutionConfig {
+            erasure_consent_granted: true,
+            inject: Some(InjectedInterruption {
+                step_id: "flash-verified-rom".to_string(),
+                point: InterruptPoint::AfterApplyBeforePostVerify,
+            }),
+        };
+        let interrupted = execute_plan(&plan, &mut driver, &interrupt_cfg, Some(&journal_path))
+            .expect("interruption returns Interrupted outcome");
+        assert!(matches!(
+            interrupted,
+            ExecutorOutcome::Interrupted {
+                ref step_id,
+                phase: StepPhase::Applied,
+                ..
+            } if step_id == "flash-verified-rom"
+        ));
+
+        let loaded = ExecutionJournal::load_from_path(&journal_path).expect("journal loads");
+        let resumed = resume_plan(
+            &plan,
+            &mut driver,
+            loaded,
+            &ExecutionConfig {
+                erasure_consent_granted: true,
+                inject: None,
+            },
+            Some(&journal_path),
+        )
+        .expect("resume completes cleanly");
+        assert!(matches!(
+            resumed,
+            ExecutorOutcome::Completed {
+                steps_verified: 5,
+                ..
+            }
+        ));
+
+        // Simulate post-verify failure on flash -> must recover to stock.
+        let mut recover_driver = MockDriver {
+            fail_post_verify_for: Some("flash-verified-rom".to_string()),
+            ..MockDriver::default()
+        };
+        let recovered = execute_plan(
+            &plan,
+            &mut recover_driver,
+            &ExecutionConfig {
+                erasure_consent_granted: true,
+                inject: None,
+            },
+            None,
+        )
+        .expect("failure during flash recovers to stock");
+        assert!(matches!(
+            recovered,
+            ExecutorOutcome::RecoveredToStock { ref step_id, .. } if step_id == "flash-verified-rom"
+        ));
+        assert!(recover_driver.recovered);
+
+        let _ = std::fs::remove_file(&journal_path);
     }
 }

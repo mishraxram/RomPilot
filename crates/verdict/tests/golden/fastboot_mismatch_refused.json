@@ -1,0 +1,47 @@
+{
+  "UnknownDevice": {
+    "reason": "Fastboot product 'mismatched-board' disagrees with Android codename 'sim-golden-01'; failing closed (S2).",
+    "evidence": [
+      {
+        "source": "registry",
+        "key": "signature_status",
+        "value": "Verified"
+      },
+      {
+        "source": "probe",
+        "key": "codename",
+        "value": "sim-golden-01"
+      },
+      {
+        "source": "probe",
+        "key": "model",
+        "value": "RomPilot Golden Fixture"
+      },
+      {
+        "source": "probe",
+        "key": "sku",
+        "value": "SIM-GOLD"
+      },
+      {
+        "source": "probe",
+        "key": "battery_percent",
+        "value": "85"
+      },
+      {
+        "source": "probe",
+        "key": "bootloader_unlocked",
+        "value": "false"
+      },
+      {
+        "source": "registry",
+        "key": "key_id",
+        "value": "golden-test-key"
+      },
+      {
+        "source": "fastboot",
+        "key": "product",
+        "value": "mismatched-board"
+      }
+    ]
+  }
+}

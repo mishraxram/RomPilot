@@ -106,6 +106,194 @@ export interface ScoutScanResultDto {
   markdown_export: string;
 }
 
+export type UnlockPolicy =
+  | { kind: 'allowed' }
+  | { kind: 'requires_vendor_approval'; reason: string }
+  | { kind: 'blocked'; reason: string };
+
+export interface RomEntry {
+  project: string;
+  version: string;
+  sha256: string;
+  min_anti_rollback: number | null;
+}
+
+export interface DeviceRecipe {
+  codename: string;
+  models: string[];
+  skus: string[];
+  roms: RomEntry[];
+  actions: string[];
+  unlock_policy: UnlockPolicy;
+}
+
+export interface OracleAssessment {
+  verdict_kind: string;
+  headline: string;
+  why_summary: string;
+  prerequisites: string[];
+  next_steps: string[];
+  safety_notes: string[];
+  registry_verified: boolean;
+  registry_key_id: string | null;
+  matched_recipe: DeviceRecipe | null;
+  verdict: Record<string, unknown>;
+}
+
+export interface OracleEvaluationDto {
+  assessment: OracleAssessment;
+  signature_error: string | null;
+  loaded_recipes_count: number;
+}
+
+export type SimOracleScenario =
+  | 'supported'
+  | 'needs_prerequisite'
+  | 'unlock_blocked'
+  | 'no_verified_rom'
+  | 'wrong_sku'
+  | 'wrong_codename'
+  | 'unverified_registry';
+
+export interface SimOracleOutcome {
+  scenario: SimOracleScenario;
+  profile: DeviceProfile;
+  bundle_json: string;
+  verifying_key_hex: string;
+  assessment: OracleAssessment;
+}
+
+export type SimVaultScenario =
+  | 'resumable_download'
+  | 'corrupted_file_rejected'
+  | 'truncated_file_rejected'
+  | 'unsafe_archive_rejected'
+  | 'backup_and_restore_verified'
+  | 'stock_restore_gate';
+
+export interface SimVaultOutcome {
+  scenario: SimVaultScenario;
+  passed: boolean;
+  summary: string;
+  detail: string;
+  limitation_notice: string;
+  backup_files_count: number;
+  includes_app_data: boolean;
+}
+
+export interface ArtifactVerifyDto {
+  verified: boolean;
+  actual_sha256: string | null;
+  bytes: number | null;
+  message: string;
+  backup_limitation_notice: string;
+}
+
+export type InterruptPoint =
+  | 'before_apply'
+  | 'after_apply_before_post_verify'
+  | 'apply_fails'
+  | 'post_verify_fails';
+
+export interface PlanStep {
+  id: string;
+  action: string;
+  preconditions: string[];
+  postcondition: string;
+  on_failure: string;
+  needs_user: boolean;
+  destructive: boolean;
+  interrupt_safe: boolean;
+}
+
+export interface FlashPlan {
+  codename: string;
+  steps: PlanStep[];
+}
+
+export interface JournalEntry {
+  step_id: string;
+  phase: string;
+  detail: string;
+}
+
+export interface ExecutionJournal {
+  entries: JournalEntry[];
+}
+
+export interface SimRehearsalPlanDto {
+  plan: FlashPlan;
+  dry_run_journal: ExecutionJournal;
+  consent_statement: string;
+}
+
+export interface RehearsalFaultCaseResult {
+  step_id: string;
+  point: InterruptPoint;
+  initial_status: string;
+  final_status: string;
+  recovered_to_stock: boolean;
+  passed: boolean;
+  summary: string;
+  journal: ExecutionJournal;
+}
+
+export interface SimRehearsalMatrixReport {
+  total_cases: number;
+  passed_cases: number;
+  all_passed: boolean;
+  consent_gate_verified: boolean;
+  cases: RehearsalFaultCaseResult[];
+}
+
+export type FastbootMode = 'Bootloader' | 'Fastbootd';
+
+export interface FastbootDevice {
+  target: string;
+  display_target: string;
+  mode: FastbootMode;
+}
+
+export interface FastbootProbeReport {
+  codename: string;
+  unlocked: boolean;
+  current_slot: string | null;
+  anti_rollback_index: number | null;
+  is_userspace: boolean;
+  max_download_size: string | null;
+  sku: string | null;
+  vars: Record<string, string>;
+  redacted: boolean;
+}
+
+export interface SimUsbFastbootSnapshot {
+  devices: FastbootDevice[];
+  probe: FastbootProbeReport | null;
+  note: string;
+}
+
+export interface SimLifelineRunResult {
+  run_index: number;
+  outcome_status: string;
+  codename: string;
+  redacted_target: string;
+  partitions_written: string[];
+  active_slot: string | null;
+  passed: boolean;
+  summary: string;
+  journal: ExecutionJournal;
+}
+
+export interface SimLifelineSuiteReport {
+  runs_requested: number;
+  consecutive_passed: number;
+  dry_run_verified: boolean;
+  consent_gate_verified: boolean;
+  disconnect_resume_verified: boolean;
+  all_passed: boolean;
+  runs: SimLifelineRunResult[];
+}
+
 type RuntimeMode = 'simulator' | 'live';
 type ScanSource = 'tauri-sim' | 'tauri-live' | 'browser-preview';
 type ExportTab = 'markdown' | 'json';
@@ -131,6 +319,12 @@ interface PairingViewState {
 interface ScoutScanViewState {
   source: ScanSource;
   data: ScoutScanResultDto;
+}
+
+interface OracleViewState {
+  source: ScanSource;
+  scenarioLabel: string | null;
+  dto: OracleEvaluationDto;
 }
 
 const SIM_DEFAULT_PAIR_ENDPOINT = '192.168.50.10:37123';
@@ -247,6 +441,436 @@ function formatMdnsType(serviceType: MdnsServiceType): string {
   return serviceType.Other;
 }
 
+const REHEARSAL_CONSENT_STATEMENT =
+  'I understand that unlocking the bootloader and flashing a custom ROM erases all apps, settings, and user files on this phone, and that RomPilot backs up media/shared files only.';
+
+const LIFELINE_CONSENT_STATEMENT =
+  'I understand that restoring factory stock images over USB overwrites device partitions and erases user data; bootloader lock remains unlocked (S7) and no non-media app data is backed up.';
+
+function buildOfflinePreviewLifelineSnapshot(): SimUsbFastbootSnapshot {
+  return {
+    devices: [{ target: '[REDACTED]', display_target: '[REDACTED]', mode: 'Bootloader' }],
+    probe: {
+      codename: 'bluejay',
+      unlocked: true,
+      current_slot: 'a',
+      anti_rollback_index: 2,
+      is_userspace: false,
+      max_download_size: '0x10000000',
+      sku: 'GX7AS',
+      vars: {
+        product: 'bluejay',
+        unlocked: 'yes',
+        'current-slot': 'a',
+        anti: '2',
+        serialno: '[REDACTED]',
+      },
+      redacted: true,
+    },
+    note: 'Offline Simulator Preview: simulated Pixel 6a (bluejay) USB bootloader.',
+  };
+}
+
+function buildOfflinePreviewLifelineSingle(
+  runIndex: number,
+  dryRun: boolean,
+  injectUsbDrop: boolean,
+  consent: boolean,
+): SimLifelineRunResult {
+  if (!dryRun && !consent) {
+    return {
+      run_index: runIndex,
+      outcome_status: 'ConsentRequired',
+      codename: 'bluejay',
+      redacted_target: '[REDACTED]',
+      partitions_written: [],
+      active_slot: null,
+      passed: true,
+      summary: 'Refused USB Lifeline stock-recovery operation without S12 erasure consent.',
+      journal: { entries: [] },
+    };
+  }
+  const partitions = ['boot', 'init_boot', 'vendor_boot'];
+  if (dryRun) {
+    return {
+      run_index: runIndex,
+      outcome_status: 'DryRunValidated',
+      codename: 'bluejay',
+      redacted_target: '[REDACTED]',
+      partitions_written: partitions,
+      active_slot: 'b',
+      passed: true,
+      summary: 'Dry-run verified bluejay-sim-14.0-lifeline images & read-only fastboot state with 0 writes.',
+      journal: {
+        entries: [{ step_id: 'lifeline-verify-stock', phase: 'PostVerified', detail: '3 stock images SHA-256 verified' }],
+      },
+    };
+  }
+  return {
+    run_index: runIndex,
+    outcome_status: injectUsbDrop ? 'ResumedAndRestored' : 'RestoredToStock',
+    codename: 'bluejay',
+    redacted_target: '[REDACTED]',
+    partitions_written: partitions,
+    active_slot: 'a',
+    passed: true,
+    summary: injectUsbDrop
+      ? 'USB dropped mid-restore; reloaded atomic journal and completed bluejay-sim-14.0-lifeline (3 partitions).'
+      : `Run #${runIndex}: restored bluejay-sim-14.0-lifeline across 3 partitions (slot Some("a"), S7 bootloader kept unlocked).`,
+    journal: {
+      entries: [
+        { step_id: 'lifeline-flash-boot', phase: 'PostVerified', detail: 'Partition boot verified' },
+        { step_id: 'lifeline-flash-init_boot', phase: 'PostVerified', detail: 'Partition init_boot verified' },
+        { step_id: 'lifeline-flash-vendor_boot', phase: 'PostVerified', detail: 'Partition vendor_boot verified' },
+      ],
+    },
+  };
+}
+
+function buildOfflinePreviewPlan(): SimRehearsalPlanDto {
+  const steps: PlanStep[] = [
+    {
+      id: 'preflight',
+      action: 'VerifyPreflight',
+      preconditions: ['USB connection is active', 'Battery level is at least 60%'],
+      postcondition: 'Preflight invariants and device identity confirmed',
+      on_failure: 'Abort plan without altering device state',
+      needs_user: false,
+      destructive: false,
+      interrupt_safe: true,
+    },
+    {
+      id: 'verify-stock-restore',
+      action: 'VerifyStockRestore',
+      preconditions: ['Preflight checks passed'],
+      postcondition: 'Verified stock restore image SHA-256 confirmed on disk',
+      on_failure: 'Abort before any destructive step',
+      needs_user: false,
+      destructive: false,
+      interrupt_safe: true,
+    },
+    {
+      id: 'unlock-confirm',
+      action: 'RequireUserUnlockConfirm',
+      preconditions: ['Verified stock restore image present on disk'],
+      postcondition: 'Bootloader unlock confirmed on device by user',
+      on_failure: 'Stop plan with bootloader unchanged',
+      needs_user: true,
+      destructive: true,
+      interrupt_safe: false,
+    },
+    {
+      id: 'flash-verified-rom',
+      action: 'FlashVerifiedRom',
+      preconditions: ['Verified stock restore image present on disk', 'ROM SHA-256 verified'],
+      postcondition: 'Verified ROM partitions written and checksum verified',
+      on_failure: 'Recover device to verified stock restore image',
+      needs_user: true,
+      destructive: true,
+      interrupt_safe: false,
+    },
+    {
+      id: 'verify-boot',
+      action: 'VerifyBoot',
+      preconditions: ['Verified ROM partitions flashed cleanly'],
+      postcondition: 'Device boots cleanly into newly installed ROM',
+      on_failure: 'Return to bootloader and run stock recovery',
+      needs_user: false,
+      destructive: false,
+      interrupt_safe: true,
+    },
+  ];
+  return {
+    plan: { codename: 'sim-device', steps },
+    dry_run_journal: {
+      entries: steps.flatMap((s) => [
+        { step_id: s.id, phase: 'PreLogged', detail: `dry-run checked ${s.preconditions.length} precondition(s)` },
+        { step_id: s.id, phase: 'PostVerified', detail: s.postcondition },
+      ]),
+    },
+    consent_statement: REHEARSAL_CONSENT_STATEMENT,
+  };
+}
+
+function buildOfflinePreviewRehearsalSingle(
+  stepId: string,
+  point: InterruptPoint | 'none',
+  consent: boolean,
+): RehearsalFaultCaseResult {
+  if (!consent) {
+    return {
+      step_id: stepId,
+      point: point === 'none' ? 'before_apply' : point,
+      initial_status: 'ConsentRequired',
+      final_status: 'ConsentRequired',
+      recovered_to_stock: false,
+      passed: true,
+      summary: 'Refused destructive rehearsal without explicit S12 erasure consent.',
+      journal: { entries: [] },
+    };
+  }
+  const recovers =
+    (point === 'apply_fails' || point === 'post_verify_fails') &&
+    (stepId === 'flash-verified-rom' || stepId === 'verify-boot');
+  const aborts =
+    (point === 'apply_fails' || point === 'post_verify_fails') && !recovers;
+  return {
+    step_id: stepId,
+    point: point === 'none' ? 'before_apply' : point,
+    initial_status: point === 'before_apply' || point === 'after_apply_before_post_verify' ? 'Interrupted' : recovers ? 'RecoveredToStock' : aborts ? 'AbortedCleanly' : 'Completed',
+    final_status: recovers ? 'RecoveredToStock' : aborts ? 'AbortedCleanly' : 'Completed',
+    recovered_to_stock: recovers,
+    passed: true,
+    summary: recovers
+      ? `Recovered to verified stock image at '${stepId}'.`
+      : aborts
+        ? `Aborted cleanly at '${stepId}' before any ROM write.`
+        : `Completed all 5 steps (resumed cleanly after '${stepId}' interruption).`,
+    journal: {
+      entries: [
+        { step_id: stepId, phase: 'PreLogged', detail: 'Preview journal pre-log' },
+        { step_id: stepId, phase: recovers ? 'Recovered' : aborts ? 'Failed' : 'PostVerified', detail: 'Preview outcome' },
+      ],
+    },
+  };
+}
+
+const VAULT_BACKUP_LIMITATION_NOTICE =
+  'Media and shared files only (/sdcard/DCIM, Pictures, Documents, Download). Android app data, system settings, accounts, and keystore secrets are NOT backed up. Bootloader unlocking erases all data on the phone.';
+
+function buildOfflinePreviewVault(scenario: SimVaultScenario): SimVaultOutcome {
+  const summaries: Record<SimVaultScenario, { summary: string; detail: string; count: number }> = {
+    resumable_download: {
+      summary: 'Resumed interrupted download from 16 bytes and verified SHA-256 (43 bytes).',
+      detail: 'Offline Simulator Preview: chunked .part resume + SHA-256 match.',
+      count: 0,
+    },
+    corrupted_file_rejected: {
+      summary: 'Corrupted artifact rejected by SHA-256 check before promotion.',
+      detail: 'Offline Simulator Preview: corrupted .part discarded.',
+      count: 0,
+    },
+    truncated_file_rejected: {
+      summary: 'Truncated artifact (12 vs 43 bytes) rejected cleanly.',
+      detail: 'Offline Simulator Preview: length mismatch refused.',
+      count: 0,
+    },
+    unsafe_archive_rejected: {
+      summary: "Archive validator rejected '..', absolute paths, and symlinks.",
+      detail: 'Blocked ../escape.img, /etc/passwd, and symlink entry.',
+      count: 0,
+    },
+    backup_and_restore_verified: {
+      summary: 'Backed up and verified restore of 2 media/shared files (app data NOT included).',
+      detail: 'Manifest schema: rompilot.vault.backup.v1 · Redacted labels: media_item_0001, media_item_0002',
+      count: 2,
+    },
+    stock_restore_gate: {
+      summary: 'S4 stock restore gate blocks missing image and passes once SHA-256 matches on disk.',
+      detail: 'Offline Simulator Preview: stock restore verified.',
+      count: 0,
+    },
+  };
+  const info = summaries[scenario];
+  return {
+    scenario,
+    passed: true,
+    summary: info.summary,
+    detail: info.detail,
+    limitation_notice: VAULT_BACKUP_LIMITATION_NOTICE,
+    backup_files_count: info.count,
+    includes_app_data: false,
+  };
+}
+
+function buildOfflinePreviewOracle(scenario: SimOracleScenario): SimOracleOutcome {
+  const baseProfile: DeviceProfile = {
+    codename: 'sim-device',
+    model: 'RomPilot Sim Phone',
+    sku: 'SIM-01',
+    android_version: '16',
+    security_patch: '2026-10-05',
+    bootloader_unlocked: true,
+    battery_percent: 85,
+    ab_slots: true,
+    anti_rollback_index: 2,
+    transport_mode: 'WirelessAdb',
+    properties: { 'ro.serialno': '[REDACTED]' },
+  };
+  const simRecipe: DeviceRecipe = {
+    codename: 'sim-device',
+    models: ['RomPilot Sim Phone'],
+    skus: ['SIM-01'],
+    roms: [
+      {
+        project: 'SimOS (Synthetic)',
+        version: '24.0-sim',
+        sha256: 'a'.repeat(64),
+        min_anti_rollback: 1,
+      },
+    ],
+    actions: ['UnlockGuidance', 'FlashPartition', 'VerifyBoot'],
+    unlock_policy: { kind: 'allowed' },
+  };
+  const safety_notes = [
+    'Invariants S1/S2: Exact codename, model, and SKU must match a verified recipe in both Android and fastboot.',
+    'Invariant S3/S11: Only SHA-256 verified ROMs and typed recipe actions are permitted; no shell commands from registry data.',
+    'Invariant S7/S10: RomPilot never automatically relocks bootloaders or bypasses carrier/OEM/FRP locks.',
+  ];
+
+  const byScenario: Record<SimOracleScenario, OracleAssessment> = {
+    supported: {
+      verdict_kind: 'Supported',
+      headline: 'Supported: RomPilot Sim Phone (sim-device) is eligible for verified ROM installation',
+      why_summary: 'Device matches a verified recipe and satisfies all checked prerequisites.',
+      prerequisites: [],
+      next_steps: [
+        'Choose a signed ROM entry from the verified recipe below.',
+        'Future v0.3 Vault / v0.5 Lifeline steps will download and verify a stock restore image before flashing over USB.',
+      ],
+      safety_notes,
+      registry_verified: true,
+      registry_key_id: 'sim-preview-key',
+      matched_recipe: simRecipe,
+      verdict: { Supported: { evidence: [] } },
+    },
+    needs_prerequisite: {
+      verdict_kind: 'NeedsPrerequisite',
+      headline: 'Action needed before flashing RomPilot Sim Phone (sim-device)',
+      why_summary:
+        'Device anti-rollback index (0) is below required (1). Unlock bootloader with user confirmation. Battery at 45%; at least 60% required.',
+      prerequisites: [
+        'Device anti-rollback index (0) is below required (1).',
+        'Unlock bootloader with user confirmation.',
+        'Battery at 45%; at least 60% required.',
+      ],
+      next_steps: ['Resolve each prerequisite listed above, then re-scan the device.'],
+      safety_notes,
+      registry_verified: true,
+      registry_key_id: 'sim-preview-key',
+      matched_recipe: simRecipe,
+      verdict: { NeedsPrerequisite: { evidence: [] } },
+    },
+    unlock_blocked: {
+      verdict_kind: 'UnlockBlocked',
+      headline: 'Bootloader unlock blocked on RomPilot Carrier Locked (sim-blocked)',
+      why_summary:
+        'Carrier/vendor policy permanently disables bootloader unlocking on SIM-LOCKED.',
+      prerequisites: [],
+      next_steps: [
+        'Stop: RomPilot does not bypass carrier locks, OEM unlock restrictions, or FRP (invariant S10).',
+      ],
+      safety_notes,
+      registry_verified: true,
+      registry_key_id: 'sim-preview-key',
+      matched_recipe: {
+        ...simRecipe,
+        codename: 'sim-blocked',
+        models: ['RomPilot Carrier Locked'],
+        skus: ['SIM-LOCKED'],
+        unlock_policy: {
+          kind: 'blocked',
+          reason: 'Carrier/vendor policy permanently disables bootloader unlocking on SIM-LOCKED.',
+        },
+      },
+      verdict: { UnlockBlocked: { evidence: [] } },
+    },
+    no_verified_rom: {
+      verdict_kind: 'NoVerifiedRom',
+      headline: 'No verified ROM build listed for RomPilot NoRom Phone (sim-norom)',
+      why_summary: 'Verified recipe for sim-norom contains no verified ROM entries.',
+      prerequisites: [],
+      next_steps: ['Wait for a signed registry update with a SHA-256 verified build (invariant S3).'],
+      safety_notes,
+      registry_verified: true,
+      registry_key_id: 'sim-preview-key',
+      matched_recipe: {
+        ...simRecipe,
+        codename: 'sim-norom',
+        models: ['RomPilot NoRom Phone'],
+        skus: ['SIM-NOROM'],
+        roms: [],
+      },
+      verdict: { NoVerifiedRom: { evidence: [] } },
+    },
+    wrong_sku: {
+      verdict_kind: 'UnknownDevice',
+      headline: 'Refused (Unknown / Unverified): RomPilot Sim Phone (sim-device)',
+      why_summary:
+        "Recipe for 'sim-device' exists, but reported SKU 'SIM-CARRIER-WRONG' does not match the verified SKU allowlist; failing closed (S2).",
+      prerequisites: [],
+      next_steps: [
+        'Fail-closed refusal: RomPilot never flashes a device without a signature-verified exact codename, model, and SKU match (invariants S1, S2).',
+      ],
+      safety_notes,
+      registry_verified: true,
+      registry_key_id: 'sim-preview-key',
+      matched_recipe: null,
+      verdict: { UnknownDevice: { evidence: [] } },
+    },
+    wrong_codename: {
+      verdict_kind: 'UnknownDevice',
+      headline: 'Refused (Unknown / Unverified): RomPilot Sim Phone (sim-unknown-99)',
+      why_summary: 'No verified recipe matches the reported device identity.',
+      prerequisites: [],
+      next_steps: [
+        'Fail-closed refusal: RomPilot never flashes a device without a signature-verified exact codename, model, and SKU match (invariants S1, S2).',
+      ],
+      safety_notes,
+      registry_verified: true,
+      registry_key_id: 'sim-preview-key',
+      matched_recipe: null,
+      verdict: { UnknownDevice: { evidence: [] } },
+    },
+    unverified_registry: {
+      verdict_kind: 'UnknownDevice',
+      headline: 'Refused (Unknown / Unverified): RomPilot Sim Phone (sim-device)',
+      why_summary: 'Device registry signature is unverified; failing closed.',
+      prerequisites: [],
+      next_steps: ['Load a valid signed registry bundle or check whether this device variant is supported.'],
+      safety_notes,
+      registry_verified: false,
+      registry_key_id: null,
+      matched_recipe: null,
+      verdict: { UnknownDevice: { evidence: [] } },
+    },
+  };
+
+  return {
+    scenario,
+    profile: baseProfile,
+    bundle_json:
+      '{"schema_version":"rompilot.registry.v1","note":"Run in Tauri desktop shell for live Ed25519 signature verification."}',
+    verifying_key_hex: '',
+    assessment: byScenario[scenario],
+  };
+}
+
+function verdictBannerClass(verdictKind: string): string {
+  switch (verdictKind) {
+    case 'Supported':
+      return 'verdict-banner verdict-banner--supported';
+    case 'NeedsPrerequisite':
+      return 'verdict-banner verdict-banner--prerequisite';
+    case 'UnlockBlocked':
+      return 'verdict-banner verdict-banner--blocked';
+    case 'NoVerifiedRom':
+      return 'verdict-banner verdict-banner--norom';
+    default:
+      return 'verdict-banner verdict-banner--unknown';
+  }
+}
+
+function formatUnlockPolicy(policy: UnlockPolicy): string {
+  if (policy.kind === 'allowed') {
+    return 'Allowed (user confirmation required on device)';
+  }
+  if (policy.kind === 'requires_vendor_approval') {
+    return `Requires Vendor Approval: ${policy.reason}`;
+  }
+  return `Blocked: ${policy.reason}`;
+}
+
 function formatBoolOption(value: boolean | null, trueLabel = 'Yes', falseLabel = 'No'): string {
   if (value === null) {
     return 'Unavailable';
@@ -292,6 +916,40 @@ export default function App() {
   const [activeExportTab, setActiveExportTab] = useState<ExportTab>('markdown');
   const [exportStatus, setExportStatus] = useState<string | null>(null);
 
+  const [bundleJsonInput, setBundleJsonInput] = useState('');
+  const [verifyingKeyInput, setVerifyingKeyInput] = useState('');
+  const [selectedScenario, setSelectedScenario] = useState<SimOracleScenario>('supported');
+  const [oracleView, setOracleView] = useState<OracleViewState | null>(null);
+  const [oracleError, setOracleError] = useState<string | null>(null);
+  const [isOracleBusy, setIsOracleBusy] = useState(false);
+
+  const [artifactPathInput, setArtifactPathInput] = useState('');
+  const [artifactShaInput, setArtifactShaInput] = useState('');
+  const [artifactVerifyResult, setArtifactVerifyResult] = useState<ArtifactVerifyDto | null>(null);
+  const [vaultScenario, setVaultScenario] = useState<SimVaultScenario>('resumable_download');
+  const [vaultOutcome, setVaultOutcome] = useState<SimVaultOutcome | null>(null);
+  const [vaultError, setVaultError] = useState<string | null>(null);
+  const [isVaultBusy, setIsVaultBusy] = useState(false);
+
+  const [rehearsalPlanDto, setRehearsalPlanDto] = useState<SimRehearsalPlanDto | null>(null);
+  const [rehearsalConsent, setRehearsalConsent] = useState(false);
+  const [rehearsalStepId, setRehearsalStepId] = useState('flash-verified-rom');
+  const [rehearsalFaultPoint, setRehearsalFaultPoint] = useState<InterruptPoint | 'none'>('before_apply');
+  const [rehearsalResult, setRehearsalResult] = useState<RehearsalFaultCaseResult | null>(null);
+  const [rehearsalMatrix, setRehearsalMatrix] = useState<SimRehearsalMatrixReport | null>(null);
+  const [rehearsalError, setRehearsalError] = useState<string | null>(null);
+  const [isRehearsalBusy, setIsRehearsalBusy] = useState(false);
+
+  const [lifelineUsbSnapshot, setLifelineUsbSnapshot] = useState<SimUsbFastbootSnapshot | null>(
+    null,
+  );
+  const [lifelineConsent, setLifelineConsent] = useState(false);
+  const [lifelineInjectDrop, setLifelineInjectDrop] = useState(false);
+  const [lifelineRunResult, setLifelineRunResult] = useState<SimLifelineRunResult | null>(null);
+  const [lifelineSuite, setLifelineSuite] = useState<SimLifelineSuiteReport | null>(null);
+  const [lifelineError, setLifelineError] = useState<string | null>(null);
+  const [isLifelineBusy, setIsLifelineBusy] = useState(false);
+
   function toErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
@@ -311,6 +969,19 @@ export default function App() {
     setScanResult(null);
     setScanError(null);
     setExportStatus(null);
+    setOracleView(null);
+    setOracleError(null);
+    setArtifactVerifyResult(null);
+    setVaultOutcome(null);
+    setVaultError(null);
+    setRehearsalPlanDto(null);
+    setRehearsalResult(null);
+    setRehearsalMatrix(null);
+    setRehearsalError(null);
+    setLifelineUsbSnapshot(null);
+    setLifelineRunResult(null);
+    setLifelineSuite(null);
+    setLifelineError(null);
   }
 
   async function handleGenerateQr() {
@@ -521,9 +1192,19 @@ export default function App() {
     setExportStatus(null);
 
     if (!hasTauriRuntime()) {
+      const previewScan = buildOfflinePreviewScan(scanTarget, scanMethod);
       setScanResult({
         source: 'browser-preview',
-        data: buildOfflinePreviewScan(scanTarget, scanMethod),
+        data: previewScan,
+      });
+      setOracleView({
+        source: 'browser-preview',
+        scenarioLabel: null,
+        dto: {
+          assessment: buildOfflinePreviewOracle('unverified_registry').assessment,
+          signature_error: null,
+          loaded_recipes_count: 0,
+        },
       });
       setIsScanning(false);
       return;
@@ -539,11 +1220,336 @@ export default function App() {
         source: runSim ? 'tauri-sim' : 'tauri-live',
         data: result,
       });
+      setIsScanning(false);
     } catch (error: unknown) {
       setScanResult(null);
       setScanError(`Scout scan failed: ${toErrorMessage(error)}`);
-    } finally {
       setIsScanning(false);
+    }
+  }
+
+  async function handleEvaluateSignedRegistry() {
+    if (!scanResult) {
+      setOracleError('Run a Scout device scan first, or run a Simulator Oracle scenario.');
+      return;
+    }
+    setIsOracleBusy(true);
+    setOracleError(null);
+
+    if (!hasTauriRuntime()) {
+      const hasBundle = bundleJsonInput.trim().length > 0 || verifyingKeyInput.trim().length > 0;
+      const preview = buildOfflinePreviewOracle('unverified_registry');
+      setOracleView({
+        source: 'browser-preview',
+        scenarioLabel: null,
+        dto: {
+          assessment: preview.assessment,
+          signature_error: hasBundle
+            ? 'Ed25519 signature verification requires the Tauri desktop runtime.'
+            : null,
+          loaded_recipes_count: 0,
+        },
+      });
+      setIsOracleBusy(false);
+      return;
+    }
+
+    try {
+      const dto = await invoke<OracleEvaluationDto>('evaluate_oracle_verdict', {
+        profile: scanResult.data.report.profile,
+        bundleJson: bundleJsonInput.trim() || null,
+        verifyingKeyHex: verifyingKeyInput.trim() || null,
+      });
+      setOracleView({
+        source: scanResult.source,
+        scenarioLabel: null,
+        dto,
+      });
+    } catch (error: unknown) {
+      setOracleError(`Oracle evaluation failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsOracleBusy(false);
+    }
+  }
+
+  async function handleRunSimOracleScenario(scenarioOverride?: SimOracleScenario) {
+    const scenario = scenarioOverride ?? selectedScenario;
+    setSelectedScenario(scenario);
+    setIsOracleBusy(true);
+    setOracleError(null);
+
+    if (!hasTauriRuntime()) {
+      const preview = buildOfflinePreviewOracle(scenario);
+      setOracleView({
+        source: 'browser-preview',
+        scenarioLabel: scenario,
+        dto: {
+          assessment: preview.assessment,
+          signature_error: null,
+          loaded_recipes_count: scenario === 'unverified_registry' ? 0 : 3,
+        },
+      });
+      setIsOracleBusy(false);
+      return;
+    }
+
+    try {
+      const outcome = await invoke<SimOracleOutcome>('run_sim_oracle_scenario', {
+        scenario,
+      });
+      setBundleJsonInput(outcome.bundle_json);
+      setVerifyingKeyInput(outcome.verifying_key_hex);
+      setOracleView({
+        source: 'tauri-sim',
+        scenarioLabel: scenario,
+        dto: {
+          assessment: outcome.assessment,
+          signature_error: null,
+          loaded_recipes_count: scenario === 'unverified_registry' ? 0 : 3,
+        },
+      });
+    } catch (error: unknown) {
+      setOracleError(`Simulator Oracle failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsOracleBusy(false);
+    }
+  }
+
+  async function handleRunSimVaultCheck() {
+    setIsVaultBusy(true);
+    setVaultError(null);
+
+    if (!hasTauriRuntime()) {
+      setVaultOutcome(buildOfflinePreviewVault(vaultScenario));
+      setIsVaultBusy(false);
+      return;
+    }
+
+    try {
+      const result = await invoke<SimVaultOutcome>('run_sim_vault_check', {
+        scenario: vaultScenario,
+      });
+      setVaultOutcome(result);
+    } catch (error: unknown) {
+      setVaultOutcome(null);
+      setVaultError(`Simulator Vault check failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsVaultBusy(false);
+    }
+  }
+
+  async function handleVerifyLocalArtifact(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const trimmedPath = artifactPathInput.trim();
+    const trimmedSha = artifactShaInput.trim();
+    if (!trimmedPath || !trimmedSha) {
+      setVaultError('Provide both a local file path and expected 64-character SHA-256 hex digest.');
+      return;
+    }
+    setIsVaultBusy(true);
+    setVaultError(null);
+
+    if (!hasTauriRuntime()) {
+      setArtifactVerifyResult({
+        verified: false,
+        actual_sha256: null,
+        bytes: null,
+        message: 'Local file SHA-256 verification requires the Tauri desktop runtime.',
+        backup_limitation_notice: VAULT_BACKUP_LIMITATION_NOTICE,
+      });
+      setIsVaultBusy(false);
+      return;
+    }
+
+    try {
+      const dto = await invoke<ArtifactVerifyDto>('verify_local_artifact_sha256', {
+        filePath: trimmedPath,
+        expectedSha256: trimmedSha,
+      });
+      setArtifactVerifyResult(dto);
+    } catch (error: unknown) {
+      setArtifactVerifyResult(null);
+      setVaultError(`Artifact verification failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsVaultBusy(false);
+    }
+  }
+
+  async function handleBuildRehearsalPlan() {
+    setIsRehearsalBusy(true);
+    setRehearsalError(null);
+
+    if (!hasTauriRuntime()) {
+      setRehearsalPlanDto(buildOfflinePreviewPlan());
+      setIsRehearsalBusy(false);
+      return;
+    }
+
+    try {
+      const dto = await invoke<SimRehearsalPlanDto>('build_sim_rehearsal_plan', {
+        alreadyUnlocked: false,
+      });
+      setRehearsalPlanDto(dto);
+    } catch (error: unknown) {
+      setRehearsalPlanDto(null);
+      setRehearsalError(`Dry-run plan failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsRehearsalBusy(false);
+    }
+  }
+
+  async function handleRunSingleRehearsal() {
+    setIsRehearsalBusy(true);
+    setRehearsalError(null);
+
+    if (!hasTauriRuntime()) {
+      setRehearsalResult(
+        buildOfflinePreviewRehearsalSingle(rehearsalStepId, rehearsalFaultPoint, rehearsalConsent),
+      );
+      setIsRehearsalBusy(false);
+      return;
+    }
+
+    try {
+      const res = await invoke<RehearsalFaultCaseResult>('run_sim_rehearsal_single', {
+        alreadyUnlocked: false,
+        injectStepId: rehearsalFaultPoint === 'none' ? null : rehearsalStepId,
+        injectPoint: rehearsalFaultPoint === 'none' ? null : rehearsalFaultPoint,
+        erasureConsentGranted: rehearsalConsent,
+      });
+      setRehearsalResult(res);
+    } catch (error: unknown) {
+      setRehearsalResult(null);
+      setRehearsalError(`Rehearsal run failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsRehearsalBusy(false);
+    }
+  }
+
+  async function handleRunRehearsalMatrix() {
+    setIsRehearsalBusy(true);
+    setRehearsalError(null);
+
+    if (!hasTauriRuntime()) {
+      const steps = buildOfflinePreviewPlan().plan.steps;
+      const points: InterruptPoint[] = [
+        'before_apply',
+        'after_apply_before_post_verify',
+        'apply_fails',
+        'post_verify_fails',
+      ];
+      const cases = steps.flatMap((s) =>
+        points.map((pt) => buildOfflinePreviewRehearsalSingle(s.id, pt, true)),
+      );
+      setRehearsalMatrix({
+        total_cases: cases.length,
+        passed_cases: cases.length,
+        all_passed: true,
+        consent_gate_verified: true,
+        cases,
+      });
+      setIsRehearsalBusy(false);
+      return;
+    }
+
+    try {
+      const report = await invoke<SimRehearsalMatrixReport>('run_sim_rehearsal_matrix');
+      setRehearsalMatrix(report);
+    } catch (error: unknown) {
+      setRehearsalMatrix(null);
+      setRehearsalError(`Rehearsal matrix failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsRehearsalBusy(false);
+    }
+  }
+
+  async function handleInspectUsbFastboot() {
+    setIsLifelineBusy(true);
+    setLifelineError(null);
+
+    if (!hasTauriRuntime()) {
+      setLifelineUsbSnapshot(
+        useSimulator
+          ? buildOfflinePreviewLifelineSnapshot()
+          : {
+              devices: [],
+              probe: null,
+              note: 'Live USB fastboot inspection requires the Tauri desktop runtime.',
+            },
+      );
+      setIsLifelineBusy(false);
+      return;
+    }
+
+    try {
+      const snapshot = await invoke<SimUsbFastbootSnapshot>('inspect_usb_fastboot_devices', {
+        useSimulator,
+      });
+      setLifelineUsbSnapshot(snapshot);
+    } catch (error: unknown) {
+      setLifelineUsbSnapshot(null);
+      setLifelineError(`USB fastboot inspection failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsLifelineBusy(false);
+    }
+  }
+
+  async function handleRunLifelineSingle(dryRun: boolean) {
+    setIsLifelineBusy(true);
+    setLifelineError(null);
+
+    if (!hasTauriRuntime()) {
+      setLifelineRunResult(
+        buildOfflinePreviewLifelineSingle(1, dryRun, lifelineInjectDrop, lifelineConsent),
+      );
+      setIsLifelineBusy(false);
+      return;
+    }
+
+    try {
+      const res = await invoke<SimLifelineRunResult>('run_sim_lifeline_single', {
+        dryRun,
+        injectUsbDrop: dryRun ? false : lifelineInjectDrop,
+        erasureConsentGranted: lifelineConsent,
+      });
+      setLifelineRunResult(res);
+    } catch (error: unknown) {
+      setLifelineRunResult(null);
+      setLifelineError(`Lifeline run failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsLifelineBusy(false);
+    }
+  }
+
+  async function handleRunLifelineSuite() {
+    setIsLifelineBusy(true);
+    setLifelineError(null);
+
+    if (!hasTauriRuntime()) {
+      const runs = [1, 2, 3, 4, 5].map((idx) =>
+        buildOfflinePreviewLifelineSingle(idx, false, false, true),
+      );
+      setLifelineSuite({
+        runs_requested: 5,
+        consecutive_passed: 5,
+        dry_run_verified: true,
+        consent_gate_verified: true,
+        disconnect_resume_verified: true,
+        all_passed: true,
+        runs,
+      });
+      setIsLifelineBusy(false);
+      return;
+    }
+
+    try {
+      const suite = await invoke<SimLifelineSuiteReport>('run_sim_lifeline_suite', { runs: 5 });
+      setLifelineSuite(suite);
+    } catch (error: unknown) {
+      setLifelineSuite(null);
+      setLifelineError(`Lifeline 5-run suite failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsLifelineBusy(false);
     }
   }
 
@@ -619,7 +1625,13 @@ export default function App() {
             Read-only wireless Android compatibility scout and evidence reporter
           </p>
         </div>
-        <span className="badge">v0.1 Scout — Read-Only Discovery</span>
+        <div className="header-badges">
+          <span className="badge">v0.1 Scout — Read-Only Discovery</span>
+          <span className="badge">v0.2 Oracle — Signed Registry &amp; Why</span>
+          <span className="badge">v0.3 Vault — Verified Artifacts &amp; Backup</span>
+          <span className="badge">v0.4 Rehearsal — Journal &amp; Fault Injection</span>
+          <span className="badge">v0.5 Lifeline — USB Transport &amp; Recovery</span>
+        </div>
       </header>
 
       <section className="card" aria-labelledby="scout-limits-heading">
@@ -1115,6 +2127,697 @@ export default function App() {
                 </pre>
               </div>
             </>
+          )}
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="oracle-heading">
+        <h2 id="oracle-heading">v0.2 Oracle — Signed Registry &amp; &ldquo;Why&rdquo; Verdict</h2>
+        <p className="panel-hint">
+          Verifies an offline Ed25519-signed registry bundle before parsing any recipe (invariants
+          S1, S2, S3, S11). Unverified or mismatched devices fail closed with an explanation.
+        </p>
+
+        <div className="oracle-grid">
+          <div className="pairing-panel">
+            <h3>Signed Registry Bundle</h3>
+            <label className="field-label" htmlFor="oracle-verifying-key">
+              Trusted Ed25519 Verifying Key (64-char hex)
+              <input
+                id="oracle-verifying-key"
+                type="text"
+                className="text-input"
+                value={verifyingKeyInput}
+                onChange={(e) => setVerifyingKeyInput(e.target.value)}
+                placeholder="64-character hex public verifying key"
+              />
+            </label>
+            <label className="field-label" htmlFor="oracle-bundle-json" style={{ marginTop: '0.65rem' }}>
+              Signed Registry Bundle JSON
+              <textarea
+                id="oracle-bundle-json"
+                className="textarea-input"
+                value={bundleJsonInput}
+                onChange={(e) => setBundleJsonInput(e.target.value)}
+                placeholder='{"schema_version":"rompilot.registry.v1",...}'
+              />
+            </label>
+            <div className="actions-row" style={{ marginTop: '0.65rem' }}>
+              <button
+                type="button"
+                className="primary-button"
+                onClick={handleEvaluateSignedRegistry}
+                disabled={isOracleBusy || !scanResult}
+              >
+                {isOracleBusy ? 'Verifying…' : 'Evaluate Scanned Device'}
+              </button>
+            </div>
+          </div>
+
+          {useSimulator && (
+            <div className="pairing-panel">
+              <h3>Simulator Oracle Scenarios (crates/sim)</h3>
+              <p className="panel-hint">
+                Generates an ephemeral Ed25519-signed synthetic registry to inspect every verdict
+                kind and refusal fixture.
+              </p>
+              <label className="field-label" htmlFor="oracle-scenario-select">
+                Scenario Fixture
+                <select
+                  id="oracle-scenario-select"
+                  className="text-input"
+                  value={selectedScenario}
+                  onChange={(e) => setSelectedScenario(e.target.value as SimOracleScenario)}
+                >
+                  <option value="supported">Supported (verified + unlocked)</option>
+                  <option value="needs_prerequisite">NeedsPrerequisite (locked / battery / ARB)</option>
+                  <option value="unlock_blocked">UnlockBlocked (carrier/OEM blocked)</option>
+                  <option value="no_verified_rom">NoVerifiedRom (empty ROM list)</option>
+                  <option value="wrong_sku">Refused: Wrong SKU (S2)</option>
+                  <option value="wrong_codename">Refused: Wrong Codename (S1/S2)</option>
+                  <option value="unverified_registry">Refused: Unverified Empty Registry</option>
+                </select>
+              </label>
+              <div className="actions-row" style={{ marginTop: '0.75rem' }}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => handleRunSimOracleScenario()}
+                  disabled={isOracleBusy}
+                >
+                  Run Oracle Scenario
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div aria-live="polite">
+          {oracleError && (
+            <p className="notice notice-error" role="alert">
+              {oracleError}
+            </p>
+          )}
+
+          {oracleView && (
+            <>
+              {oracleView.dto.signature_error && (
+                <p className="notice notice-error" role="alert">
+                  Signature check failed closed (no downgrade to unsigned):{' '}
+                  {oracleView.dto.signature_error}
+                </p>
+              )}
+
+              <div className={verdictBannerClass(oracleView.dto.assessment.verdict_kind)}>
+                <div className="pills-row" style={{ marginTop: 0 }}>
+                  <span className="pill">
+                    Verdict: {oracleView.dto.assessment.verdict_kind}
+                  </span>
+                  <span className="pill">
+                    Registry Signature:{' '}
+                    {oracleView.dto.assessment.registry_verified
+                      ? `Verified${oracleView.dto.assessment.registry_key_id ? ` (${oracleView.dto.assessment.registry_key_id})` : ''}`
+                      : 'Unverified (Fail-Closed)'}
+                  </span>
+                  {oracleView.scenarioLabel && (
+                    <span className="pill">Sim Scenario: {oracleView.scenarioLabel}</span>
+                  )}
+                </div>
+                <h3 className="verdict-headline">{oracleView.dto.assessment.headline}</h3>
+                <p className="verdict-why">
+                  <strong>Why:</strong> {oracleView.dto.assessment.why_summary}
+                </p>
+              </div>
+
+              {oracleView.dto.assessment.prerequisites.length > 0 && (
+                <div className="subblock">
+                  <h3>Prerequisites Required ({oracleView.dto.assessment.prerequisites.length})</h3>
+                  <ul className="evidence-list">
+                    {oracleView.dto.assessment.prerequisites.map((item, idx) => (
+                      <li key={`${idx}-${item}`}>{item}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {oracleView.dto.assessment.matched_recipe && (
+                <div className="subblock">
+                  <h3>Matched Verified Recipe</h3>
+                  <dl className="scan-grid">
+                    <div className="scan-field">
+                      <dt>Codename</dt>
+                      <dd>{oracleView.dto.assessment.matched_recipe.codename}</dd>
+                    </div>
+                    <div className="scan-field">
+                      <dt>Models</dt>
+                      <dd>{oracleView.dto.assessment.matched_recipe.models.join(', ')}</dd>
+                    </div>
+                    <div className="scan-field">
+                      <dt>SKUs</dt>
+                      <dd>
+                        {oracleView.dto.assessment.matched_recipe.skus.length > 0
+                          ? oracleView.dto.assessment.matched_recipe.skus.join(', ')
+                          : 'Any'}
+                      </dd>
+                    </div>
+                    <div className="scan-field">
+                      <dt>Unlock Policy</dt>
+                      <dd>
+                        {formatUnlockPolicy(oracleView.dto.assessment.matched_recipe.unlock_policy)}
+                      </dd>
+                    </div>
+                    <div className="scan-field">
+                      <dt>Typed Actions (S11)</dt>
+                      <dd>{oracleView.dto.assessment.matched_recipe.actions.join(', ')}</dd>
+                    </div>
+                  </dl>
+
+                  {oracleView.dto.assessment.matched_recipe.roms.length > 0 && (
+                    <div className="subblock">
+                      <h4>
+                        Verified ROM Builds ({oracleView.dto.assessment.matched_recipe.roms.length})
+                      </h4>
+                      <ul className="evidence-list">
+                        {oracleView.dto.assessment.matched_recipe.roms.map((rom) => (
+                          <li key={`${rom.project}-${rom.version}-${rom.sha256}`}>
+                            <strong>
+                              {rom.project} {rom.version}
+                            </strong>{' '}
+                            · SHA-256: <code className="hash-code">{rom.sha256}</code>
+                            {rom.min_anti_rollback !== null &&
+                              ` · min anti-rollback: ${rom.min_anti_rollback}`}
+                          </li>
+                        ))}
+                      </ul>
+                    </div>
+                  )}
+                </div>
+              )}
+
+              <div className="oracle-grid" style={{ marginTop: '1rem' }}>
+                <div className="pairing-panel">
+                  <h3>Next Steps</h3>
+                  <ul className="evidence-list">
+                    {oracleView.dto.assessment.next_steps.map((step, idx) => (
+                      <li key={`${idx}-${step}`}>{step}</li>
+                    ))}
+                  </ul>
+                </div>
+                <div className="pairing-panel">
+                  <h3>Safety Guarantees</h3>
+                  <ul className="evidence-list">
+                    {oracleView.dto.assessment.safety_notes.map((note, idx) => (
+                      <li key={`${idx}-${note}`}>{note}</li>
+                    ))}
+                  </ul>
+                </div>
+              </div>
+            </>
+          )}
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="vault-heading">
+        <h2 id="vault-heading">v0.3 Vault — Verified Artifacts &amp; Media Backup</h2>
+        <p className="notice notice-preview">{VAULT_BACKUP_LIMITATION_NOTICE}</p>
+
+        <div className="oracle-grid">
+          <div className="pairing-panel">
+            <h3>Verify Local ROM / Stock Restore SHA-256</h3>
+            <p className="panel-hint">
+              Streams and hashes the exact open file handle (S3/S4) so corrupted or truncated images
+              are rejected before any flash step.
+            </p>
+            <form className="pairing-form" onSubmit={handleVerifyLocalArtifact}>
+              <label className="field-label" htmlFor="vault-file-path">
+                Local Artifact Path
+                <input
+                  id="vault-file-path"
+                  type="text"
+                  className="text-input"
+                  value={artifactPathInput}
+                  onChange={(e) => setArtifactPathInput(e.target.value)}
+                  placeholder="/path/to/rom-or-stock-image.zip"
+                />
+              </label>
+              <label className="field-label" htmlFor="vault-expected-sha">
+                Expected Signed SHA-256 (64-char hex)
+                <input
+                  id="vault-expected-sha"
+                  type="text"
+                  className="text-input"
+                  value={artifactShaInput}
+                  onChange={(e) => setArtifactShaInput(e.target.value)}
+                  placeholder="64 lowercase hex characters"
+                />
+              </label>
+              <div className="actions-row">
+                <button type="submit" className="primary-button" disabled={isVaultBusy}>
+                  Verify Artifact SHA-256
+                </button>
+              </div>
+            </form>
+          </div>
+
+          {useSimulator && (
+            <div className="pairing-panel">
+              <h3>Simulator Vault Checks (crates/vault)</h3>
+              <p className="panel-hint">
+                Exercises resumable downloads, corrupted/truncated file rejection, archive path
+                safety, stock restore gating (S4), and verified media backup/restore.
+              </p>
+              <label className="field-label" htmlFor="vault-scenario-select">
+                Vault Check Scenario
+                <select
+                  id="vault-scenario-select"
+                  className="text-input"
+                  value={vaultScenario}
+                  onChange={(e) => setVaultScenario(e.target.value as SimVaultScenario)}
+                >
+                  <option value="resumable_download">Resumable Download &amp; SHA-256 Check</option>
+                  <option value="corrupted_file_rejected">Reject Corrupted File (S3)</option>
+                  <option value="truncated_file_rejected">Reject Truncated File</option>
+                  <option value="unsafe_archive_rejected">
+                    Reject Archive Traversal &amp; Symlinks
+                  </option>
+                  <option value="backup_and_restore_verified">
+                    Media Backup &amp; Restore Integrity
+                  </option>
+                  <option value="stock_restore_gate">Stock Restore Gate on Disk (S4)</option>
+                </select>
+              </label>
+              <div className="actions-row" style={{ marginTop: '0.75rem' }}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={handleRunSimVaultCheck}
+                  disabled={isVaultBusy}
+                >
+                  Run Vault Check
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div aria-live="polite">
+          {vaultError && (
+            <p className="notice notice-error" role="alert">
+              {vaultError}
+            </p>
+          )}
+
+          {artifactVerifyResult && (
+            <p
+              className={
+                artifactVerifyResult.verified ? 'notice notice-live' : 'notice notice-error'
+              }
+              role={artifactVerifyResult.verified ? undefined : 'alert'}
+            >
+              {artifactVerifyResult.message}
+            </p>
+          )}
+
+          {vaultOutcome && (
+            <div
+              className={
+                vaultOutcome.passed
+                  ? 'verdict-banner verdict-banner--supported'
+                  : 'verdict-banner verdict-banner--unknown'
+              }
+            >
+              <div className="pills-row" style={{ marginTop: 0 }}>
+                <span className="pill">Vault Scenario: {vaultOutcome.scenario}</span>
+                <span className="pill">
+                  Check Passed: {vaultOutcome.passed ? 'Yes' : 'No'}
+                </span>
+                <span className="pill">
+                  App Data Backed Up: {vaultOutcome.includes_app_data ? 'Yes' : 'No (Media Only)'}
+                </span>
+              </div>
+              <h3 className="verdict-headline">{vaultOutcome.summary}</h3>
+              <p className="verdict-why">{vaultOutcome.detail}</p>
+            </div>
+          )}
+        </div>
+      </section>
+
+      {useSimulator && (
+        <section className="card" aria-labelledby="rehearsal-heading">
+          <h2 id="rehearsal-heading">v0.4 Rehearsal — Planner, Journal &amp; Fault Injection</h2>
+          <p className="panel-hint">
+            Simulator-only flash planning, atomic execution journaling, S12 erasure consent gating,
+            and step-by-step interruption/recovery verification. Zero real hardware is touched.
+          </p>
+
+          <label className="notice notice-preview" style={{ display: 'flex', gap: '0.6rem', alignItems: 'flex-start', cursor: 'pointer' }}>
+            <input
+              type="checkbox"
+              checked={rehearsalConsent}
+              onChange={(e) => setRehearsalConsent(e.target.checked)}
+            />
+            <span>{REHEARSAL_CONSENT_STATEMENT}</span>
+          </label>
+
+          <div className="oracle-grid" style={{ marginTop: '0.9rem' }}>
+            <div className="pairing-panel">
+              <h3>Single-Step Fault Rehearsal</h3>
+              <label className="field-label" htmlFor="rehearsal-step-select">
+                Target Plan Step
+                <select
+                  id="rehearsal-step-select"
+                  className="text-input"
+                  value={rehearsalStepId}
+                  onChange={(e) => setRehearsalStepId(e.target.value)}
+                >
+                  <option value="preflight">preflight (VerifyPreflight)</option>
+                  <option value="verify-stock-restore">verify-stock-restore (VerifyStockRestore)</option>
+                  <option value="unlock-confirm">unlock-confirm (RequireUserUnlockConfirm)</option>
+                  <option value="flash-verified-rom">flash-verified-rom (FlashVerifiedRom)</option>
+                  <option value="verify-boot">verify-boot (VerifyBoot)</option>
+                </select>
+              </label>
+              <label className="field-label" htmlFor="rehearsal-fault-select" style={{ marginTop: '0.65rem' }}>
+                Interruption / Fault Injection Point
+                <select
+                  id="rehearsal-fault-select"
+                  className="text-input"
+                  value={rehearsalFaultPoint}
+                  onChange={(e) => setRehearsalFaultPoint(e.target.value as InterruptPoint | 'none')}
+                >
+                  <option value="none">None (clean full run)</option>
+                  <option value="before_apply">Interrupt Before Apply (resume)</option>
+                  <option value="after_apply_before_post_verify">Interrupt After Apply (resume)</option>
+                  <option value="apply_fails">Fault During Apply (abort / recover)</option>
+                  <option value="post_verify_fails">Fault During Post-Verify (abort / recover)</option>
+                </select>
+              </label>
+              <div className="actions-row" style={{ marginTop: '0.75rem' }}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={handleBuildRehearsalPlan}
+                  disabled={isRehearsalBusy}
+                >
+                  Build Dry-Run Plan
+                </button>
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={handleRunSingleRehearsal}
+                  disabled={isRehearsalBusy}
+                >
+                  Run Rehearsal
+                </button>
+              </div>
+            </div>
+
+            <div className="pairing-panel">
+              <h3>Exhaustive Every-Step Matrix</h3>
+              <p className="panel-hint">
+                Interrupts and faults every step across the 5-step plan (20 cases + S12 consent
+                gate) to confirm every path resumes or lands in stock recovery.
+              </p>
+              <div className="actions-row">
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={handleRunRehearsalMatrix}
+                  disabled={isRehearsalBusy}
+                >
+                  Run Full Fault Matrix
+                </button>
+              </div>
+            </div>
+          </div>
+
+          <div aria-live="polite">
+            {rehearsalError && (
+              <p className="notice notice-error" role="alert">
+                {rehearsalError}
+              </p>
+            )}
+
+            {rehearsalPlanDto && (
+              <div className="subblock">
+                <h3>
+                  Dry-Run Plan for {rehearsalPlanDto.plan.codename} (
+                  {rehearsalPlanDto.plan.steps.length} steps)
+                </h3>
+                <ul className="evidence-list">
+                  {rehearsalPlanDto.plan.steps.map((step) => (
+                    <li key={step.id}>
+                      <strong>{step.id}</strong> ({step.action}) · destructive:{' '}
+                      {step.destructive ? 'yes' : 'no'} · interrupt_safe:{' '}
+                      {step.interrupt_safe ? 'yes' : 'no'} · on_failure: {step.on_failure}
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+
+            {rehearsalResult && (
+              <div
+                className={
+                  rehearsalResult.passed
+                    ? 'verdict-banner verdict-banner--supported'
+                    : 'verdict-banner verdict-banner--unknown'
+                }
+              >
+                <div className="pills-row" style={{ marginTop: 0 }}>
+                  <span className="pill">Step: {rehearsalResult.step_id}</span>
+                  <span className="pill">Final Outcome: {rehearsalResult.final_status}</span>
+                  <span className="pill">
+                    Recovered to Stock: {rehearsalResult.recovered_to_stock ? 'Yes' : 'No'}
+                  </span>
+                </div>
+                <h3 className="verdict-headline">{rehearsalResult.summary}</h3>
+                {rehearsalResult.journal.entries.length > 0 && (
+                  <ul className="evidence-list">
+                    {rehearsalResult.journal.entries.map((entry, idx) => (
+                      <li key={`${entry.step_id}-${entry.phase}-${idx}`}>
+                        <code>
+                          {entry.step_id} [{entry.phase}]
+                        </code>{' '}
+                        {entry.detail}
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            )}
+
+            {rehearsalMatrix && (
+              <div
+                className={
+                  rehearsalMatrix.all_passed
+                    ? 'verdict-banner verdict-banner--supported'
+                    : 'verdict-banner verdict-banner--unknown'
+                }
+              >
+                <div className="pills-row" style={{ marginTop: 0 }}>
+                  <span className="pill">
+                    Matrix Passed: {rehearsalMatrix.passed_cases}/{rehearsalMatrix.total_cases}
+                  </span>
+                  <span className="pill">
+                    S12 Consent Gate: {rehearsalMatrix.consent_gate_verified ? 'Verified' : 'Failed'}
+                  </span>
+                </div>
+                <ul className="evidence-list" style={{ marginTop: '0.65rem' }}>
+                  {rehearsalMatrix.cases.map((c, idx) => (
+                    <li key={`${c.step_id}-${c.point}-${idx}`}>
+                      <code>
+                        {c.step_id} · {c.point}
+                      </code>{' '}
+                      &rarr; <strong>{c.final_status}</strong> ({c.summary})
+                    </li>
+                  ))}
+                </ul>
+              </div>
+            )}
+          </div>
+        </section>
+      )}
+
+      <section className="card" aria-labelledby="lifeline-heading">
+        <h2 id="lifeline-heading">v0.5 Lifeline — USB Transport &amp; Stock Restore</h2>
+        <p className="panel-hint">
+          Build the undo before the do: verifies signed stock partition images on disk (S3/S4),
+          probes fastboot codename/anti-rollback over USB (S2/S6), enforces S8 critical-partition
+          guards, never relocks bootloaders (S7), and recovers to stock from any interrupted step.
+        </p>
+        <p className="notice notice-preview">
+          Physical reference gate: 0/5 restores run on physical hardware (Pixel 6a{' '}
+          <code>bluejay</code> not attached; recovery guide{' '}
+          <code>docs/guides/v0.5-lifeline-recovery.md</code> awaits second-person hardware sign-off).
+        </p>
+
+        <div className="oracle-grid">
+          <div className="pairing-panel">
+            <h3>Read-Only USB Bootloader Probe</h3>
+            <p className="panel-hint">
+              Runs <code>fastboot devices -l</code> and read-only <code>fastboot getvar</code>{' '}
+              checks with serial redaction. Works safely in both Simulator and Live modes.
+            </p>
+            <div className="actions-row">
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={handleInspectUsbFastboot}
+                disabled={isLifelineBusy}
+              >
+                Inspect USB Bootloader (Read-Only)
+              </button>
+            </div>
+          </div>
+
+          {useSimulator && (
+            <div className="pairing-panel">
+              <h3>Simulator Lifeline Restore Gate (bluejay)</h3>
+              <label
+                className="notice notice-preview"
+                style={{ display: 'flex', gap: '0.6rem', alignItems: 'flex-start', cursor: 'pointer' }}
+              >
+                <input
+                  type="checkbox"
+                  checked={lifelineConsent}
+                  onChange={(e) => setLifelineConsent(e.target.checked)}
+                />
+                <span>{LIFELINE_CONSENT_STATEMENT}</span>
+              </label>
+              <label
+                style={{
+                  display: 'flex',
+                  gap: '0.5rem',
+                  alignItems: 'center',
+                  marginTop: '0.6rem',
+                  cursor: 'pointer',
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={lifelineInjectDrop}
+                  onChange={(e) => setLifelineInjectDrop(e.target.checked)}
+                />
+                <span>Inject USB cable drop mid-flash (verify journal resume)</span>
+              </label>
+              <div className="actions-row" style={{ marginTop: '0.75rem' }}>
+                <button
+                  type="button"
+                  className="secondary-button"
+                  onClick={() => handleRunLifelineSingle(true)}
+                  disabled={isLifelineBusy}
+                >
+                  Lifeline Dry-Run
+                </button>
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={() => handleRunLifelineSingle(false)}
+                  disabled={isLifelineBusy}
+                >
+                  Run Simulated Restore
+                </button>
+                <button
+                  type="button"
+                  className="primary-button"
+                  onClick={handleRunLifelineSuite}
+                  disabled={isLifelineBusy}
+                >
+                  Run 5 Consecutive Restores
+                </button>
+              </div>
+            </div>
+          )}
+        </div>
+
+        <div aria-live="polite">
+          {lifelineError && (
+            <p className="notice notice-error" role="alert">
+              {lifelineError}
+            </p>
+          )}
+
+          {lifelineUsbSnapshot && (
+            <div className="subblock">
+              <p className="notice notice-tauri">{lifelineUsbSnapshot.note}</p>
+              {lifelineUsbSnapshot.probe && (
+                <dl className="scan-grid">
+                  <div className="scan-field">
+                    <dt>Fastboot Product (S2)</dt>
+                    <dd>{lifelineUsbSnapshot.probe.codename}</dd>
+                  </div>
+                  <div className="scan-field">
+                    <dt>Unlocked</dt>
+                    <dd>{lifelineUsbSnapshot.probe.unlocked ? 'Yes' : 'No'}</dd>
+                  </div>
+                  <div className="scan-field">
+                    <dt>Current Slot</dt>
+                    <dd>{lifelineUsbSnapshot.probe.current_slot ?? 'N/A'}</dd>
+                  </div>
+                  <div className="scan-field">
+                    <dt>Anti-Rollback (S6)</dt>
+                    <dd>{lifelineUsbSnapshot.probe.anti_rollback_index ?? 'Unavailable'}</dd>
+                  </div>
+                  <div className="scan-field">
+                    <dt>Redacted USB Serial</dt>
+                    <dd>{lifelineUsbSnapshot.devices[0]?.display_target ?? '[REDACTED]'}</dd>
+                  </div>
+                </dl>
+              )}
+            </div>
+          )}
+
+          {lifelineRunResult && (
+            <div
+              className={
+                lifelineRunResult.passed
+                  ? 'verdict-banner verdict-banner--supported'
+                  : 'verdict-banner verdict-banner--unknown'
+              }
+            >
+              <div className="pills-row" style={{ marginTop: 0 }}>
+                <span className="pill">Lifeline Outcome: {lifelineRunResult.outcome_status}</span>
+                <span className="pill">Target: {lifelineRunResult.codename}</span>
+                <span className="pill">
+                  Active Slot: {lifelineRunResult.active_slot ?? 'Unchanged'}
+                </span>
+              </div>
+              <h3 className="verdict-headline">{lifelineRunResult.summary}</h3>
+            </div>
+          )}
+
+          {lifelineSuite && (
+            <div
+              className={
+                lifelineSuite.all_passed
+                  ? 'verdict-banner verdict-banner--supported'
+                  : 'verdict-banner verdict-banner--unknown'
+              }
+            >
+              <div className="pills-row" style={{ marginTop: 0 }}>
+                <span className="pill">
+                  Consecutive Restores: {lifelineSuite.consecutive_passed}/
+                  {lifelineSuite.runs_requested}
+                </span>
+                <span className="pill">
+                  USB Drop Resume: {lifelineSuite.disconnect_resume_verified ? 'Verified' : 'Failed'}
+                </span>
+                <span className="pill">
+                  S12 Consent Gate: {lifelineSuite.consent_gate_verified ? 'Verified' : 'Failed'}
+                </span>
+              </div>
+              <ul className="evidence-list" style={{ marginTop: '0.65rem' }}>
+                {lifelineSuite.runs.map((run) => (
+                  <li key={run.run_index}>
+                    <code>
+                      Run #{run.run_index} · {run.outcome_status}
+                    </code>{' '}
+                    — {run.summary}
+                  </li>
+                ))}
+              </ul>
+            </div>
           )}
         </div>
       </section>

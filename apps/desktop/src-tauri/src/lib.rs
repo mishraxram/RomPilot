@@ -1,15 +1,29 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+use executor::InterruptPoint;
 use probe::{
-    discover_devices, discover_mdns_services, pair_and_connect_with_code, pair_from_qr_mdns,
-    render_qr_svg, scan_read_only_for, DiscoveredDevice, MdnsService, PairingOutcome,
+    discover_devices, discover_fastboot_devices, discover_mdns_services,
+    pair_and_connect_with_code, pair_from_qr_mdns, probe_fastboot_read_only, render_qr_svg,
+    scan_read_only_for, DeviceProfile, DiscoveredDevice, MdnsService, PairingOutcome,
     PairingQrPayload, ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
 };
 use registry::Registry;
 use serde::Serialize;
-use sim::{run_fake_scan, run_fake_scout_scan, SimTransport, SimulatedPhone};
+use sim::{
+    build_sim_rehearsal_plan as build_sim_rehearsal_core, evaluate_sim_oracle_scenario,
+    inspect_sim_lifeline_fastboot, run_exhaustive_rehearsal_fault_matrix, run_fake_scan,
+    run_fake_scout_scan, run_sim_lifeline_consecutive_suite as run_sim_lifeline_suite_core,
+    run_sim_lifeline_single as run_sim_lifeline_single_core,
+    run_sim_vault_scenario as run_sim_vault_core, run_single_sim_rehearsal,
+    RehearsalFaultCaseResult, SimLifelineRunResult, SimLifelineSuiteReport, SimOracleOutcome,
+    SimOracleScenario, SimRehearsalMatrixReport, SimRehearsalPlanDto, SimTransport,
+    SimUsbFastbootSnapshot, SimVaultOutcome, SimVaultScenario, SimulatedPhone,
+};
+use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use transport::{CommandOutput, CommandSpec, ProcessTransport, Transport, TransportError};
+use vault::{open_verified_for_flash, BACKUP_LIMITATION_NOTICE};
+use verdict::{assess, OracleAssessment};
 
 /// JSON-serializable response returned by the v0.0 Bedrock `run_sim_scan` command.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -46,6 +60,24 @@ pub struct ScoutScanResultDto {
     pub report: ScoutReport,
     pub json_export: String,
     pub markdown_export: String,
+}
+
+/// Fail-closed v0.2 Oracle evaluation response including signature verification status.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct OracleEvaluationDto {
+    pub assessment: OracleAssessment,
+    pub signature_error: Option<String>,
+    pub loaded_recipes_count: usize,
+}
+
+/// Fail-closed v0.3 Vault artifact SHA-256 verification response.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ArtifactVerifyDto {
+    pub verified: bool,
+    pub actual_sha256: Option<String>,
+    pub bytes: Option<u64>,
+    pub message: String,
+    pub backup_limitation_notice: String,
 }
 
 struct CountingTransport<T> {
@@ -334,6 +366,189 @@ fn build_scout_report(
     )
 }
 
+/// Verifies an optional signed registry bundle offline and evaluates a v0.2 Oracle verdict.
+///
+/// Any missing, invalid, or untrusted signature fails closed against [`Registry::empty()`].
+#[tauri::command]
+fn evaluate_oracle_verdict(
+    profile: DeviceProfile,
+    bundle_json: Option<String>,
+    verifying_key_hex: Option<String>,
+) -> Result<OracleEvaluationDto, String> {
+    let raw_bundle = bundle_json
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let raw_key = verifying_key_hex
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+
+    match (raw_bundle, raw_key) {
+        (Some(bundle), Some(key_hex)) => match Registry::from_signed_bundle_json(bundle, key_hex) {
+            Ok(verified_registry) => {
+                let loaded_recipes_count = verified_registry.recipes().len();
+                let assessment = assess(&profile, &verified_registry);
+                Ok(OracleEvaluationDto {
+                    assessment,
+                    signature_error: None,
+                    loaded_recipes_count,
+                })
+            }
+            Err(err) => {
+                let empty = Registry::empty();
+                let assessment = assess(&profile, &empty);
+                Ok(OracleEvaluationDto {
+                    assessment,
+                    signature_error: Some(err.to_string()),
+                    loaded_recipes_count: 0,
+                })
+            }
+        },
+        (Some(_), None) | (None, Some(_)) => {
+            let empty = Registry::empty();
+            let assessment = assess(&profile, &empty);
+            Ok(OracleEvaluationDto {
+                assessment,
+                signature_error: Some(
+                    "Both signed registry bundle JSON and verifying public key hex are required."
+                        .to_string(),
+                ),
+                loaded_recipes_count: 0,
+            })
+        }
+        (None, None) => {
+            let empty = Registry::empty();
+            let assessment = assess(&profile, &empty);
+            Ok(OracleEvaluationDto {
+                assessment,
+                signature_error: None,
+                loaded_recipes_count: 0,
+            })
+        }
+    }
+}
+
+/// Runs a synthetic v0.2 Oracle scenario in `crates/sim` with an ephemeral signed registry.
+#[tauri::command]
+fn run_sim_oracle_scenario(scenario: SimOracleScenario) -> Result<SimOracleOutcome, String> {
+    evaluate_sim_oracle_scenario(scenario).map_err(|err| err.to_string())
+}
+
+/// Runs a synthetic v0.3 Vault check (resumable download, corruption/truncation, archive safety, or backup/restore).
+#[tauri::command]
+fn run_sim_vault_check(scenario: SimVaultScenario) -> Result<SimVaultOutcome, String> {
+    run_sim_vault_core(scenario).map_err(|err| err.to_string())
+}
+
+/// Verifies a local ROM or stock restore artifact's SHA-256 over the exact open file handle.
+#[tauri::command]
+fn verify_local_artifact_sha256(
+    file_path: String,
+    expected_sha256: String,
+) -> Result<ArtifactVerifyDto, String> {
+    let trimmed_path = file_path.trim();
+    let trimmed_sha = expected_sha256.trim().to_ascii_lowercase();
+    if trimmed_path.is_empty() || trimmed_path.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err("Provide a clean file path without '..' traversal.".to_string());
+    }
+
+    match open_verified_for_flash(Path::new(trimmed_path), &trimmed_sha, None) {
+        Ok((_file, sha256, bytes)) => Ok(ArtifactVerifyDto {
+            verified: true,
+            actual_sha256: Some(sha256),
+            bytes: Some(bytes),
+            message: format!("SHA-256 verified ({bytes} bytes)."),
+            backup_limitation_notice: BACKUP_LIMITATION_NOTICE.to_string(),
+        }),
+        Err(err) => Ok(ArtifactVerifyDto {
+            verified: false,
+            actual_sha256: None,
+            bytes: None,
+            message: format!("Artifact rejected (fail-closed): {err}"),
+            backup_limitation_notice: BACKUP_LIMITATION_NOTICE.to_string(),
+        }),
+    }
+}
+
+/// Builds and dry-run validates a synthetic v0.4 Rehearsal plan.
+#[tauri::command]
+fn build_sim_rehearsal_plan(already_unlocked: bool) -> Result<SimRehearsalPlanDto, String> {
+    build_sim_rehearsal_core(already_unlocked)
+}
+
+/// Runs a single simulated v0.4 Rehearsal (with optional fault injection and S12 consent gate).
+#[tauri::command]
+fn run_sim_rehearsal_single(
+    already_unlocked: bool,
+    inject_step_id: Option<String>,
+    inject_point: Option<InterruptPoint>,
+    erasure_consent_granted: bool,
+) -> Result<RehearsalFaultCaseResult, String> {
+    run_single_sim_rehearsal(
+        already_unlocked,
+        inject_step_id,
+        inject_point,
+        erasure_consent_granted,
+    )
+}
+
+/// Runs the exhaustive v0.4 Rehearsal matrix across every step and interruption/fault point.
+#[tauri::command]
+fn run_sim_rehearsal_matrix() -> Result<SimRehearsalMatrixReport, String> {
+    run_exhaustive_rehearsal_fault_matrix()
+}
+
+/// Inspects attached USB bootloader/fastboot devices strictly read-only for v0.5 Lifeline.
+#[tauri::command]
+fn inspect_usb_fastboot_devices(use_simulator: bool) -> Result<SimUsbFastbootSnapshot, String> {
+    if use_simulator {
+        return inspect_sim_lifeline_fastboot().map_err(|err| err.to_string());
+    }
+
+    let transport = ProcessTransport::scout_readonly();
+    let devices = discover_fastboot_devices(&transport).map_err(|err| err.to_string())?;
+    let probe = if let Some(first) = devices.first() {
+        Some(
+            probe_fastboot_read_only(&transport, Some(&first.target))
+                .map_err(|err| err.to_string())?,
+        )
+    } else {
+        None
+    };
+
+    let note = if devices.is_empty() {
+        "No live USB bootloader device attached.".to_string()
+    } else {
+        format!(
+            "Read-only fastboot probe completed on {} attached USB bootloader target(s).",
+            devices.len()
+        )
+    };
+
+    Ok(SimUsbFastbootSnapshot {
+        devices,
+        probe,
+        note,
+    })
+}
+
+/// Runs a single simulated v0.5 Lifeline stock-recovery workflow in `crates/sim`.
+#[tauri::command]
+fn run_sim_lifeline_single(
+    dry_run: bool,
+    inject_usb_drop: bool,
+    erasure_consent_granted: bool,
+) -> Result<SimLifelineRunResult, String> {
+    run_sim_lifeline_single_core(dry_run, inject_usb_drop, erasure_consent_granted)
+}
+
+/// Runs consecutive simulated v0.5 Lifeline stock-recovery runs alongside safety-gate checks.
+#[tauri::command]
+fn run_sim_lifeline_suite(runs: usize) -> Result<SimLifelineSuiteReport, String> {
+    run_sim_lifeline_suite_core(runs)
+}
+
 /// Launches the RomPilot Tauri 2 desktop application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
@@ -345,6 +560,16 @@ pub fn run() {
             pair_wireless_with_code,
             pair_wireless_from_qr,
             run_scout_scan,
+            evaluate_oracle_verdict,
+            run_sim_oracle_scenario,
+            run_sim_vault_check,
+            verify_local_artifact_sha256,
+            build_sim_rehearsal_plan,
+            run_sim_rehearsal_single,
+            run_sim_rehearsal_matrix,
+            inspect_usb_fastboot_devices,
+            run_sim_lifeline_single,
+            run_sim_lifeline_suite,
         ])
         .run(tauri::generate_context!())
     {
@@ -355,10 +580,14 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        discover_scout_devices, generate_pairing_qr, pair_wireless_from_qr,
-        pair_wireless_with_code, run_scout_scan, run_sim_scan,
+        build_sim_rehearsal_plan, discover_scout_devices, evaluate_oracle_verdict,
+        generate_pairing_qr, inspect_usb_fastboot_devices, pair_wireless_from_qr,
+        pair_wireless_with_code, run_scout_scan, run_sim_lifeline_single, run_sim_lifeline_suite,
+        run_sim_oracle_scenario, run_sim_rehearsal_matrix, run_sim_rehearsal_single, run_sim_scan,
+        run_sim_vault_check, verify_local_artifact_sha256,
     };
-    use sim::SimulatedPhone;
+    use executor::InterruptPoint;
+    use sim::{SimOracleScenario, SimVaultScenario, SimulatedPhone};
 
     #[test]
     fn sim_scan_returns_fail_closed_redacted_read_only_response() {
@@ -489,5 +718,124 @@ mod tests {
 
         let unknown_target = run_scout_scan(Some("10.0.0.99:5555".to_string()), None, true);
         assert!(unknown_target.is_err());
+    }
+
+    #[test]
+    fn oracle_verdict_verifies_signed_bundle_and_fails_closed_on_tampering() {
+        let supported = run_sim_oracle_scenario(SimOracleScenario::Supported)
+            .expect("simulator oracle supported scenario should succeed");
+        assert_eq!(supported.assessment.verdict_kind, "Supported");
+        assert!(supported.assessment.registry_verified);
+
+        let verified = evaluate_oracle_verdict(
+            supported.profile.clone(),
+            Some(supported.bundle_json.clone()),
+            Some(supported.verifying_key_hex.clone()),
+        )
+        .expect("evaluate_oracle_verdict returns dto");
+        assert_eq!(verified.assessment.verdict_kind, "Supported");
+        assert!(verified.signature_error.is_none());
+        assert_eq!(verified.loaded_recipes_count, 3);
+
+        let tampered_bundle = supported.bundle_json.replace("SimOS", "TamperedOS");
+        let rejected = evaluate_oracle_verdict(
+            supported.profile.clone(),
+            Some(tampered_bundle),
+            Some(supported.verifying_key_hex),
+        )
+        .expect("tampered bundle returns fail-closed dto");
+        assert_eq!(rejected.assessment.verdict_kind, "UnknownDevice");
+        assert!(!rejected.assessment.registry_verified);
+        assert!(rejected.signature_error.is_some());
+        assert_eq!(rejected.loaded_recipes_count, 0);
+
+        let unverified = evaluate_oracle_verdict(supported.profile, None, None)
+            .expect("empty registry returns fail-closed dto");
+        assert_eq!(unverified.assessment.verdict_kind, "UnknownDevice");
+        assert!(!unverified.assessment.registry_verified);
+    }
+
+    #[test]
+    fn vault_sim_checks_and_local_sha256_verification_fail_closed() {
+        let vault_outcome = run_sim_vault_check(SimVaultScenario::BackupAndRestoreVerified)
+            .expect("sim vault check succeeds");
+        assert!(vault_outcome.passed);
+        assert!(!vault_outcome.includes_app_data);
+        assert!(vault_outcome.limitation_notice.contains("NOT backed up"));
+
+        let dir = std::env::temp_dir().join(format!("rompilot-tauri-vault-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let file_path = dir.join("artifact.bin");
+        let bytes = b"rompilot-verified-image";
+        std::fs::write(&file_path, bytes).expect("write test artifact");
+        let good_sha = vault::Sha256::digest_hex(bytes);
+
+        let ok = verify_local_artifact_sha256(file_path.to_string_lossy().to_string(), good_sha)
+            .expect("verify returns dto");
+        assert!(ok.verified);
+        assert_eq!(ok.bytes, Some(bytes.len() as u64));
+
+        let bad =
+            verify_local_artifact_sha256(file_path.to_string_lossy().to_string(), "0".repeat(64))
+                .expect("mismatch returns fail-closed dto");
+        assert!(!bad.verified);
+
+        assert!(verify_local_artifact_sha256("../escape.bin".to_string(), "0".repeat(64)).is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn rehearsal_commands_validate_dry_run_consent_and_full_fault_matrix() {
+        let plan_dto = build_sim_rehearsal_plan(false).expect("locked rehearsal plan builds");
+        assert_eq!(plan_dto.plan.steps.len(), 5);
+        assert_eq!(plan_dto.dry_run_journal.entries.len(), 10);
+
+        let denied = run_sim_rehearsal_single(false, None, None, false)
+            .expect("missing consent returns explicit ConsentRequired outcome");
+        assert_eq!(denied.final_status, "ConsentRequired");
+        assert!(denied.passed);
+
+        let interrupted = run_sim_rehearsal_single(
+            false,
+            Some("flash-verified-rom".to_string()),
+            Some(InterruptPoint::BeforeApply),
+            true,
+        )
+        .expect("interrupted flash step resumes cleanly");
+        assert_eq!(interrupted.final_status, "Completed");
+        assert!(interrupted.passed);
+
+        let matrix = run_sim_rehearsal_matrix().expect("rehearsal matrix succeeds");
+        assert!(matrix.all_passed);
+        assert!(matrix.consent_gate_verified);
+        assert_eq!(matrix.total_cases, 20);
+    }
+
+    #[test]
+    fn lifeline_commands_probe_usb_validate_dry_run_consent_and_five_runs() {
+        let fb = inspect_usb_fastboot_devices(true).expect("sim fastboot inspect succeeds");
+        assert_eq!(fb.devices.len(), 1);
+        assert_eq!(fb.devices[0].display_target, "[REDACTED]");
+        assert_eq!(
+            fb.probe.as_ref().map(|p| p.codename.as_str()),
+            Some("bluejay")
+        );
+
+        let dry = run_sim_lifeline_single(true, false, false).expect("lifeline dry-run succeeds");
+        assert_eq!(dry.outcome_status, "DryRunValidated");
+        assert!(dry.passed);
+
+        let no_consent =
+            run_sim_lifeline_single(false, false, false).expect("consent denial returns dto");
+        assert_eq!(no_consent.outcome_status, "ConsentRequired");
+        assert!(no_consent.passed);
+
+        let resumed = run_sim_lifeline_single(false, true, true).expect("usb drop resumes");
+        assert_eq!(resumed.outcome_status, "ResumedAndRestored");
+        assert!(resumed.passed);
+
+        let suite = run_sim_lifeline_suite(5).expect("5 consecutive lifeline runs succeed");
+        assert!(suite.all_passed);
+        assert_eq!(suite.consecutive_passed, 5);
     }
 }

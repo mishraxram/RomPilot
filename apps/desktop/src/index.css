@@ -382,3 +382,74 @@ code {
   white-space: pre-wrap;
   word-break: break-word;
 }
+
+.header-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+
+.oracle-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 1rem;
+  margin-top: 0.75rem;
+}
+
+.textarea-input {
+  width: 100%;
+  min-height: 112px;
+  padding: 0.6rem 0.75rem;
+  border-radius: 8px;
+  border: 1px solid #334155;
+  background-color: #0f172a;
+  color: #f8fafc;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  font-size: 0.8rem;
+  resize: vertical;
+}
+
+.verdict-banner {
+  margin-top: 1rem;
+  padding: 1rem 1.15rem;
+  border-radius: 10px;
+  border: 1px solid #334155;
+  background-color: #0b1220;
+}
+
+.verdict-banner--supported {
+  border-color: rgba(52, 211, 153, 0.55);
+  background-color: rgba(16, 185, 129, 0.1);
+}
+
+.verdict-banner--prerequisite {
+  border-color: rgba(245, 158, 11, 0.55);
+  background-color: rgba(245, 158, 11, 0.1);
+}
+
+.verdict-banner--blocked,
+.verdict-banner--unknown {
+  border-color: rgba(248, 113, 113, 0.55);
+  background-color: rgba(239, 68, 68, 0.1);
+}
+
+.verdict-banner--norom {
+  border-color: rgba(56, 189, 248, 0.55);
+  background-color: rgba(14, 165, 233, 0.1);
+}
+
+.verdict-headline {
+  margin: 0.45rem 0 0.25rem;
+  font-size: 1.05rem;
+  color: #f8fafc;
+}
+
+.verdict-why {
+  margin: 0;
+  color: #e2e8f0;
+  font-size: 0.93rem;
+}
+
+.hash-code {
+  word-break: break-all;
+}

@@ -8,8 +8,54 @@ use std::time::{Duration, Instant};
 use thiserror::Error;
 
 const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
+const LIFELINE_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const SHELL_METACHARS: &[char] = &[';', '&', '|', '$', '`', '(', ')', '<', '>', '\\', '\'', '"'];
+const CRITICAL_PARTITIONS_S8: &[&str] = &[
+    "bootloader",
+    "radio",
+    "modem",
+    "xbl",
+    "xbl_config",
+    "abl",
+    "tz",
+    "hyp",
+    "devcfg",
+    "pmic",
+    "aop",
+    "keymaster",
+    "qupfw",
+    "uefisecapp",
+    "shrm",
+    "cpucp",
+    "featenabler",
+    "imagefv",
+    "multiimgoem",
+    "multiimgqti",
+];
+
+/// Typed, strongly classified command intent for [`CommandSpec`] (S11).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum TransportAction {
+    AdbDevices,
+    AdbGetprop,
+    AdbDumpsysBattery,
+    AdbMdnsCheck,
+    AdbMdnsServices,
+    AdbPair,
+    AdbConnect,
+    AdbDisconnect,
+    AdbPull,
+    AdbPush,
+    AdbRebootBootloader,
+    FastbootDevices,
+    FastbootGetvar,
+    FastbootFlashPartition,
+    FastbootSetActive,
+    FastbootRebootBootloader,
+    FastbootReboot,
+    Other,
+}
 
 /// External CLI tool invoked by the transport layer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -166,11 +212,274 @@ impl CommandSpec {
 
     /// Builds a read-only `fastboot getvar <var>` specification after validating `var`.
     pub fn fastboot_getvar(var: &str) -> Result<Self, TransportError> {
+        Self::fastboot_getvar_for(None, var)
+    }
+
+    /// Builds a read-only `fastboot [-s <target>] getvar <var>` specification.
+    pub fn fastboot_getvar_for(target: Option<&str>, var: &str) -> Result<Self, TransportError> {
         validate_identifier(var, "fastboot getvar variable")?;
+        let mut args = Vec::with_capacity(4);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("getvar".to_string());
+        args.push(var.to_string());
         Ok(Self {
             program: TransportProgram::Fastboot,
-            args: vec!["getvar".to_string(), var.to_string()],
+            args,
             read_only: true,
+        })
+    }
+
+    /// Builds a read-only `fastboot devices -l` specification.
+    pub fn fastboot_devices() -> Self {
+        Self {
+            program: TransportProgram::Fastboot,
+            args: vec!["devices".to_string(), "-l".to_string()],
+            read_only: true,
+        }
+    }
+
+    /// Builds an `adb [-s <target>] reboot bootloader` specification for USB Lifeline recovery.
+    pub fn adb_reboot_bootloader(target: Option<&str>) -> Result<Self, TransportError> {
+        let mut args = Vec::with_capacity(4);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("reboot".to_string());
+        args.push("bootloader".to_string());
+        Ok(Self {
+            program: TransportProgram::Adb,
+            args,
+            read_only: false,
+        })
+    }
+
+    /// Builds a `fastboot [-s <target>] reboot-bootloader` specification.
+    pub fn fastboot_reboot_bootloader(target: Option<&str>) -> Result<Self, TransportError> {
+        let mut args = Vec::with_capacity(3);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("reboot-bootloader".to_string());
+        Ok(Self {
+            program: TransportProgram::Fastboot,
+            args,
+            read_only: false,
+        })
+    }
+
+    /// Builds a `fastboot [-s <target>] reboot` specification.
+    pub fn fastboot_reboot(target: Option<&str>) -> Result<Self, TransportError> {
+        let mut args = Vec::with_capacity(3);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("reboot".to_string());
+        Ok(Self {
+            program: TransportProgram::Fastboot,
+            args,
+            read_only: false,
+        })
+    }
+
+    /// Builds a `fastboot [-s <target>] set_active <slot>` specification for `"a"` or `"b"`.
+    pub fn fastboot_set_active(target: Option<&str>, slot: &str) -> Result<Self, TransportError> {
+        if slot != "a" && slot != "b" {
+            return Err(TransportError::InvalidArgument(format!(
+                "slot must be 'a' or 'b', got '{slot}'"
+            )));
+        }
+        let mut args = Vec::with_capacity(4);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("set_active".to_string());
+        args.push(slot.to_string());
+        Ok(Self {
+            program: TransportProgram::Fastboot,
+            args,
+            read_only: false,
+        })
+    }
+
+    /// Builds a `fastboot [-s <target>] flash <partition> <image_path>` specification.
+    ///
+    /// Enforces S8: bootloader/modem/radio partitions are rejected unless
+    /// `allow_critical_partition` is explicitly `true` from a reviewed recipe.
+    pub fn fastboot_flash_image(
+        target: Option<&str>,
+        partition: &str,
+        image_path: &str,
+        allow_critical_partition: bool,
+    ) -> Result<Self, TransportError> {
+        validate_partition_name(partition)?;
+        if is_critical_bootloader_or_modem_partition(partition) && !allow_critical_partition {
+            return Err(TransportError::CriticalPartitionBlocked(
+                partition.to_string(),
+            ));
+        }
+        validate_local_path_arg(image_path)?;
+        let mut args = Vec::with_capacity(5);
+        if let Some(serial) = target {
+            validate_target(serial)?;
+            args.push("-s".to_string());
+            args.push(serial.to_string());
+        }
+        args.push("flash".to_string());
+        args.push(partition.to_string());
+        args.push(image_path.to_string());
+        Ok(Self {
+            program: TransportProgram::Fastboot,
+            args,
+            read_only: false,
+        })
+    }
+
+    /// Returns the typed [`TransportAction`] classification of this command specification.
+    pub fn action_kind(&self) -> TransportAction {
+        let refs: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        match (self.program, refs.as_slice()) {
+            (TransportProgram::Adb, ["devices"]) | (TransportProgram::Adb, ["devices", "-l"]) => {
+                TransportAction::AdbDevices
+            }
+            (TransportProgram::Adb, ["shell", "getprop", _])
+            | (TransportProgram::Adb, ["-s", _, "shell", "getprop", _]) => {
+                TransportAction::AdbGetprop
+            }
+            (TransportProgram::Adb, ["shell", "dumpsys", "battery"])
+            | (TransportProgram::Adb, ["-s", _, "shell", "dumpsys", "battery"]) => {
+                TransportAction::AdbDumpsysBattery
+            }
+            (TransportProgram::Adb, ["mdns", "check"]) => TransportAction::AdbMdnsCheck,
+            (TransportProgram::Adb, ["mdns", "services"]) => TransportAction::AdbMdnsServices,
+            (TransportProgram::Adb, ["pair", _, _]) => TransportAction::AdbPair,
+            (TransportProgram::Adb, ["connect", _]) => TransportAction::AdbConnect,
+            (TransportProgram::Adb, ["disconnect"])
+            | (TransportProgram::Adb, ["disconnect", _]) => TransportAction::AdbDisconnect,
+            (TransportProgram::Adb, ["pull", _, _])
+            | (TransportProgram::Adb, ["-s", _, "pull", _, _]) => TransportAction::AdbPull,
+            (TransportProgram::Adb, ["push", _, _])
+            | (TransportProgram::Adb, ["-s", _, "push", _, _]) => TransportAction::AdbPush,
+            (TransportProgram::Adb, ["reboot", "bootloader"])
+            | (TransportProgram::Adb, ["-s", _, "reboot", "bootloader"]) => {
+                TransportAction::AdbRebootBootloader
+            }
+            (TransportProgram::Fastboot, ["devices"])
+            | (TransportProgram::Fastboot, ["devices", "-l"]) => TransportAction::FastbootDevices,
+            (TransportProgram::Fastboot, ["getvar", _])
+            | (TransportProgram::Fastboot, ["-s", _, "getvar", _]) => {
+                TransportAction::FastbootGetvar
+            }
+            (TransportProgram::Fastboot, ["flash", _, _])
+            | (TransportProgram::Fastboot, ["-s", _, "flash", _, _]) => {
+                TransportAction::FastbootFlashPartition
+            }
+            (TransportProgram::Fastboot, ["set_active", _])
+            | (TransportProgram::Fastboot, ["-s", _, "set_active", _]) => {
+                TransportAction::FastbootSetActive
+            }
+            (TransportProgram::Fastboot, ["reboot-bootloader"])
+            | (TransportProgram::Fastboot, ["-s", _, "reboot-bootloader"]) => {
+                TransportAction::FastbootRebootBootloader
+            }
+            (TransportProgram::Fastboot, ["reboot"])
+            | (TransportProgram::Fastboot, ["-s", _, "reboot"]) => TransportAction::FastbootReboot,
+            _ => TransportAction::Other,
+        }
+    }
+
+    /// Returns the requested variable name if this is a `fastboot getvar` command.
+    pub fn fastboot_var_name(&self) -> Option<&str> {
+        let refs: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        match (self.program, refs.as_slice()) {
+            (TransportProgram::Fastboot, ["getvar", var])
+            | (TransportProgram::Fastboot, ["-s", _, "getvar", var]) => Some(*var),
+            _ => None,
+        }
+    }
+
+    /// Returns `(target, partition, image_path)` if this is a `fastboot flash` command.
+    pub fn fastboot_flash_args(&self) -> Option<(Option<&str>, &str, &str)> {
+        let refs: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        match (self.program, refs.as_slice()) {
+            (TransportProgram::Fastboot, ["flash", part, img]) => Some((None, *part, *img)),
+            (TransportProgram::Fastboot, ["-s", target, "flash", part, img]) => {
+                Some((Some(*target), *part, *img))
+            }
+            _ => None,
+        }
+    }
+
+    /// Returns the requested slot (`"a"` or `"b"`) if this is a `fastboot set_active` command.
+    pub fn fastboot_slot_arg(&self) -> Option<&str> {
+        let refs: Vec<&str> = self.args.iter().map(String::as_str).collect();
+        match (self.program, refs.as_slice()) {
+            (TransportProgram::Fastboot, ["set_active", slot])
+            | (TransportProgram::Fastboot, ["-s", _, "set_active", slot]) => Some(*slot),
+            _ => None,
+        }
+    }
+
+    /// Builds a Vault-only `adb pull <remote_path> <local_path>` specification.
+    ///
+    /// Intentionally NOT allowlisted in [`Self::validate_scout_safe`].
+    pub fn adb_pull(
+        target: Option<&str>,
+        remote_path: &str,
+        local_path: &str,
+    ) -> Result<Self, TransportError> {
+        validate_android_media_path(remote_path)?;
+        validate_local_path_arg(local_path)?;
+        let mut args = Vec::new();
+        if let Some(t) = target {
+            validate_target(t)?;
+            args.push("-s".to_string());
+            args.push(t.to_string());
+        }
+        args.push("pull".to_string());
+        args.push(remote_path.to_string());
+        args.push(local_path.to_string());
+        Ok(Self {
+            program: TransportProgram::Adb,
+            args,
+            read_only: true,
+        })
+    }
+
+    /// Builds a Vault-only `adb push <local_path> <remote_path>` specification for verified backup restore.
+    ///
+    /// Intentionally NOT allowlisted in [`Self::validate_scout_safe`].
+    pub fn adb_push(
+        target: Option<&str>,
+        local_path: &str,
+        remote_path: &str,
+    ) -> Result<Self, TransportError> {
+        validate_local_path_arg(local_path)?;
+        validate_android_media_path(remote_path)?;
+        let mut args = Vec::new();
+        if let Some(t) = target {
+            validate_target(t)?;
+            args.push("-s".to_string());
+            args.push(t.to_string());
+        }
+        args.push("push".to_string());
+        args.push(local_path.to_string());
+        args.push(remote_path.to_string());
+        Ok(Self {
+            program: TransportProgram::Adb,
+            args,
+            read_only: false,
         })
     }
 
@@ -263,6 +572,10 @@ pub enum TransportError {
     Timeout,
     #[error("write or unallowlisted command blocked in read-only mode: {0}")]
     WriteCommandBlocked(String),
+    #[error(
+        "critical bootloader/modem partition '{0}' blocked without reviewed recipe permission (S8)"
+    )]
+    CriticalPartitionBlocked(String),
 }
 
 /// Boundary trait for executing typed device commands without exposing shell invocation.
@@ -300,6 +613,14 @@ impl ProcessTransport {
         Self {
             timeout: DEFAULT_COMMAND_TIMEOUT,
             scout_only: true,
+        }
+    }
+
+    /// Creates a [`ProcessTransport`] configured with a longer timeout for USB Lifeline operations.
+    pub fn with_lifeline_timeout() -> Self {
+        Self {
+            timeout: LIFELINE_COMMAND_TIMEOUT,
+            scout_only: false,
         }
     }
 
@@ -505,9 +826,76 @@ fn validate_pairing_code(code: &str) -> Result<(), TransportError> {
     Ok(())
 }
 
+fn validate_android_media_path(path: &str) -> Result<(), TransportError> {
+    reject_common_bad_chars(path, "android media path")?;
+    if !path.starts_with("/sdcard/") || path.contains("..") || path.contains('\\') {
+        return Err(TransportError::InvalidArgument(
+            "android media path must stay under /sdcard/ without '..'".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_local_path_arg(path: &str) -> Result<(), TransportError> {
+    if path.is_empty() {
+        return Err(TransportError::InvalidArgument(
+            "local path must not be empty".to_string(),
+        ));
+    }
+    if path.starts_with('-') {
+        return Err(TransportError::InvalidArgument(
+            "local path must not start with '-'".to_string(),
+        ));
+    }
+    if path.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err(TransportError::InvalidArgument(
+            "local path must not contain '..' traversal segments".to_string(),
+        ));
+    }
+    // Host filesystem paths on Windows and macOS legitimately contain '\', ':', '(', ')', "'", '&',
+    // and spaces. Processes are spawned via argument arrays (never a shell), so only control chars
+    // and shell command-chaining operators need to be blocked here.
+    if path
+        .chars()
+        .any(|c| c.is_control() || matches!(c, ';' | '|' | '$' | '`' | '<' | '>' | '"'))
+    {
+        return Err(TransportError::InvalidArgument(
+            "local path contains control or unsafe characters".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validates a partition identifier (lowercase ASCII alphanumerics + `_`, 1..=32 chars, no `-`).
+pub fn validate_partition_name(partition: &str) -> Result<(), TransportError> {
+    reject_common_bad_chars(partition, "partition name")?;
+    if partition.len() > 32
+        || !partition
+            .bytes()
+            .all(|b| matches!(b, b'a'..=b'z' | b'0'..=b'9' | b'_'))
+    {
+        return Err(TransportError::InvalidArgument(
+            "partition name must be 1..=32 chars of [a-z0-9_]".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+/// Returns `true` when `partition` targets a bootloader, radio, or modem partition governed by S8.
+pub fn is_critical_bootloader_or_modem_partition(partition: &str) -> bool {
+    let base = partition
+        .strip_suffix("_a")
+        .or_else(|| partition.strip_suffix("_b"))
+        .unwrap_or(partition);
+    CRITICAL_PARTITIONS_S8.contains(&base)
+}
+
 #[cfg(test)]
 mod tests {
-    use super::{CommandSpec, ProcessTransport, Transport, TransportError, TransportProgram};
+    use super::{
+        is_critical_bootloader_or_modem_partition, CommandSpec, ProcessTransport, Transport,
+        TransportAction, TransportError, TransportProgram,
+    };
     use std::time::Duration;
 
     #[test]
@@ -526,6 +914,79 @@ mod tests {
         let scout_custom = ProcessTransport::with_timeout_scout(Duration::from_secs(4));
         assert!(scout_custom.is_scout_only());
         assert_eq!(scout_custom.timeout(), Duration::from_secs(4));
+
+        let lifeline = ProcessTransport::with_lifeline_timeout();
+        assert!(!lifeline.is_scout_only());
+        assert!(lifeline.timeout() >= Duration::from_secs(60));
+    }
+
+    #[test]
+    fn lifeline_usb_specs_enforce_s8_slot_validation_and_scout_blocking() {
+        let fb_devices = CommandSpec::fastboot_devices();
+        assert!(fb_devices.read_only);
+        assert!(fb_devices.validate_scout_safe().is_ok());
+        assert_eq!(fb_devices.action_kind(), TransportAction::FastbootDevices);
+
+        let targeted_var = CommandSpec::fastboot_getvar_for(Some("USB123"), "unlocked")
+            .expect("valid fastboot getvar should succeed");
+        assert!(targeted_var.validate_scout_safe().is_ok());
+        assert_eq!(targeted_var.action_kind(), TransportAction::FastbootGetvar);
+        assert_eq!(targeted_var.fastboot_var_name(), Some("unlocked"));
+
+        let boot_write =
+            CommandSpec::fastboot_flash_image(Some("USB123"), "boot_a", "/tmp/boot.img", false)
+                .expect("non-critical boot partition should succeed");
+        assert!(!boot_write.read_only);
+        assert!(boot_write.validate_scout_safe().is_err());
+        assert_eq!(
+            boot_write.action_kind(),
+            TransportAction::FastbootFlashPartition
+        );
+        assert_eq!(
+            boot_write.fastboot_flash_args(),
+            Some((Some("USB123"), "boot_a", "/tmp/boot.img"))
+        );
+
+        assert!(is_critical_bootloader_or_modem_partition("bootloader_a"));
+        assert!(is_critical_bootloader_or_modem_partition("radio"));
+        assert!(!is_critical_bootloader_or_modem_partition("boot_a"));
+
+        // S8: block bootloader/modem writes unless reviewed recipe explicitly sets allow_critical_partition.
+        for crit in ["bootloader", "bootloader_a", "radio_b", "modem"] {
+            assert!(matches!(
+                CommandSpec::fastboot_flash_image(None, crit, "/tmp/img.bin", false),
+                Err(TransportError::CriticalPartitionBlocked(_))
+            ));
+            let reviewed = CommandSpec::fastboot_flash_image(None, crit, "/tmp/img.bin", true)
+                .expect("explicitly reviewed critical partition should succeed");
+            assert_eq!(
+                reviewed.action_kind(),
+                TransportAction::FastbootFlashPartition
+            );
+        }
+
+        assert!(matches!(
+            CommandSpec::fastboot_set_active(None, "c"),
+            Err(TransportError::InvalidArgument(_))
+        ));
+        let set_a =
+            CommandSpec::fastboot_set_active(Some("USB123"), "a").expect("slot a should succeed");
+        assert_eq!(set_a.action_kind(), TransportAction::FastbootSetActive);
+        assert_eq!(set_a.fastboot_slot_arg(), Some("a"));
+
+        let scout = ProcessTransport::scout_readonly();
+        for write_spec in [
+            CommandSpec::adb_reboot_bootloader(None).expect("reboot spec"),
+            CommandSpec::fastboot_reboot_bootloader(None).expect("fb reboot-bl"),
+            CommandSpec::fastboot_reboot(None).expect("fb reboot"),
+            set_a,
+            boot_write,
+        ] {
+            assert!(matches!(
+                scout.execute(&write_spec),
+                Err(TransportError::WriteCommandBlocked(_))
+            ));
+        }
     }
 
     #[test]
@@ -644,6 +1105,63 @@ mod tests {
             transport.execute(&forbidden),
             Err(TransportError::WriteCommandBlocked(_))
         ));
+
+        let pull = CommandSpec::adb_pull(None, "/sdcard/DCIM/Camera", "/tmp/out")
+            .expect("valid /sdcard/ pull path succeeds");
+        assert!(pull.validate_scout_safe().is_err());
+        assert!(matches!(
+            transport.execute(&pull),
+            Err(TransportError::WriteCommandBlocked(_))
+        ));
+
+        let push = CommandSpec::adb_push(None, "/tmp/out/photo.jpg", "/sdcard/DCIM/photo.jpg")
+            .expect("valid /sdcard/ push path succeeds");
+        assert!(!push.read_only);
+        assert!(push.validate_scout_safe().is_err());
+        assert!(matches!(
+            transport.execute(&push),
+            Err(TransportError::WriteCommandBlocked(_))
+        ));
+    }
+
+    #[test]
+    fn vault_media_specs_reject_unsafe_paths() {
+        assert!(matches!(
+            CommandSpec::adb_pull(None, "/data/system/users/0/accounts.db", "/tmp/out"),
+            Err(TransportError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            CommandSpec::adb_pull(None, "/sdcard/../etc/passwd", "/tmp/out"),
+            Err(TransportError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            CommandSpec::adb_push(None, "/tmp/../evil", "/sdcard/DCIM/a.jpg"),
+            Err(TransportError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            CommandSpec::adb_pull(None, "/sdcard/DCIM/a.jpg", "C:\\tmp\\evil;rm"),
+            Err(TransportError::InvalidArgument(_))
+        ));
+        assert!(matches!(
+            CommandSpec::fastboot_flash_image(None, "boot", "C:\\tmp\\..\\evil.img", false),
+            Err(TransportError::InvalidArgument(_))
+        ));
+
+        let win_flash = CommandSpec::fastboot_flash_image(
+            None,
+            "boot",
+            r"C:\Users\O'Connor & Co\AppData\Local\Temp\rom..v1 (test)\boot.img",
+            false,
+        )
+        .expect("Windows backslash, apostrophe, ampersand, and double-dot filename should succeed");
+        assert_eq!(
+            win_flash.fastboot_flash_args(),
+            Some((
+                None,
+                "boot",
+                r"C:\Users\O'Connor & Co\AppData\Local\Temp\rom..v1 (test)\boot.img"
+            ))
+        );
     }
 
     #[test]

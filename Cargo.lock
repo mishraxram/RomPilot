@@ -704,8 +704,12 @@ version = "0.0.1"
 dependencies = [
  "planner",
  "probe",
+ "registry",
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
+ "transport",
+ "vault",
  "verdict",
 ]
 
@@ -2076,6 +2080,7 @@ name = "planner"
 version = "0.0.1"
 dependencies = [
  "probe",
+ "registry",
  "serde",
  "thiserror 2.0.21",
  "verdict",
@@ -2244,6 +2249,7 @@ name = "registry"
 version = "0.0.1"
 dependencies = [
  "serde",
+ "serde_json",
  "thiserror 2.0.21",
 ]
 
@@ -2285,6 +2291,8 @@ dependencies = [
 name = "rompilot-desktop"
 version = "0.0.1"
 dependencies = [
+ "executor",
+ "planner",
  "probe",
  "registry",
  "serde",
@@ -2293,6 +2301,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "transport",
+ "vault",
  "verdict",
 ]
 
@@ -2545,10 +2554,13 @@ checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
 name = "sim"
 version = "0.0.1"
 dependencies = [
+ "executor",
+ "planner",
  "probe",
  "registry",
  "serde",
  "transport",
+ "vault",
  "verdict",
 ]
 
@@ -3335,6 +3347,17 @@ dependencies = [
  "js-sys",
  "serde_core",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "vault"
+version = "0.0.1"
+dependencies = [
+ "registry",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "transport",
 ]
 
 [[package]]
