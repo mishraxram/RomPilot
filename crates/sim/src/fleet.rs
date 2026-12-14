@@ -66,27 +66,27 @@ pub struct SimFleetSuiteReport {
     pub attestation_note: String,
 }
 
-struct FamilySpec {
-    family: DeviceFamily,
-    codename: &'static str,
-    model: &'static str,
-    sku: &'static str,
-    unlock_method: BootloaderUnlockMethod,
-    blocked_carriers: &'static [&'static str],
-    allowed_regions: &'static [&'static str],
-    blocked_project_ids: &'static [&'static str],
-    rom_boot_partitions: &'static [&'static str],
-    stock_partitions: &'static [&'static str],
-    carrier_ok: &'static str,
-    carrier_blocked: &'static str,
-    region_ok: &'static str,
-    region_bad: &'static str,
-    project_ok: &'static str,
-    project_blocked: &'static str,
-    serial: &'static str,
+pub(crate) struct FamilySpec {
+    pub(crate) family: DeviceFamily,
+    pub(crate) codename: &'static str,
+    pub(crate) model: &'static str,
+    pub(crate) sku: &'static str,
+    pub(crate) unlock_method: BootloaderUnlockMethod,
+    pub(crate) blocked_carriers: &'static [&'static str],
+    pub(crate) allowed_regions: &'static [&'static str],
+    pub(crate) blocked_project_ids: &'static [&'static str],
+    pub(crate) rom_boot_partitions: &'static [&'static str],
+    pub(crate) stock_partitions: &'static [&'static str],
+    pub(crate) carrier_ok: &'static str,
+    pub(crate) carrier_blocked: &'static str,
+    pub(crate) region_ok: &'static str,
+    pub(crate) region_bad: &'static str,
+    pub(crate) project_ok: &'static str,
+    pub(crate) project_blocked: &'static str,
+    pub(crate) serial: &'static str,
 }
 
-fn family_spec(family: DeviceFamily) -> FamilySpec {
+pub(crate) fn family_spec(family: DeviceFamily) -> FamilySpec {
     match family {
         DeviceFamily::Pixel => FamilySpec {
             family,
@@ -166,14 +166,14 @@ struct FleetTransportState {
     commands: Vec<CommandSpec>,
 }
 
-struct FleetTransportOpts {
-    start_in_fastboot: bool,
-    start_locked: bool,
-    carrier_blocked: bool,
-    oem_unlock_allowed: bool,
-    drop_next_sideload: bool,
-    drop_after_writes: Option<usize>,
-    fail_boot_after_write: bool,
+pub(crate) struct FleetTransportOpts {
+    pub(crate) start_in_fastboot: bool,
+    pub(crate) start_locked: bool,
+    pub(crate) carrier_blocked: bool,
+    pub(crate) oem_unlock_allowed: bool,
+    pub(crate) drop_next_sideload: bool,
+    pub(crate) drop_after_writes: Option<usize>,
+    pub(crate) fail_boot_after_write: bool,
 }
 
 impl Default for FleetTransportOpts {
@@ -190,7 +190,7 @@ impl Default for FleetTransportOpts {
     }
 }
 
-struct SimFleetTransport {
+pub(crate) struct SimFleetTransport {
     spec: FamilySpec,
     carrier: String,
     region: String,
@@ -202,7 +202,7 @@ struct SimFleetTransport {
 }
 
 impl SimFleetTransport {
-    fn new(spec: FamilySpec, opts: FleetTransportOpts) -> Self {
+    pub(crate) fn new(spec: FamilySpec, opts: FleetTransportOpts) -> Self {
         let carrier = if opts.carrier_blocked {
             spec.carrier_blocked.to_string()
         } else {
@@ -506,7 +506,7 @@ impl Transport for SimFleetTransport {
     }
 }
 
-fn setup_family_fixtures(
+pub(crate) fn setup_family_fixtures(
     spec: &FamilySpec,
     stock_dir: &Path,
     rom_dir: &Path,
@@ -717,7 +717,7 @@ fn verify_oracle_and_refusals(
     ))
 }
 
-fn base_ff_config(
+pub(crate) fn base_ff_config(
     spec: &FamilySpec,
     dry_run: bool,
     consent: bool,

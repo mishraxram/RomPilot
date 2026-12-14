@@ -1,9 +1,11 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod armor;
+pub mod beta;
 pub mod fleet;
 
 pub use armor::{run_sim_armor_suite, SimArmorCheckResult, SimArmorSuiteReport};
+pub use beta::{run_sim_public_beta_suite, SimPublicBetaSuiteReport};
 pub use fleet::{
     run_sim_fleet_family, run_sim_fleet_suite, SimFleetFamilyGateResult, SimFleetSuiteReport,
 };

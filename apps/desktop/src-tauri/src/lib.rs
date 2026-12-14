@@ -2,11 +2,12 @@
 
 use executor::InterruptPoint;
 use probe::{
-    build_opt_in_diagnostics_bundle, discover_devices, discover_fastboot_devices,
-    discover_mdns_services, pair_and_connect_with_code, pair_from_qr_mdns,
-    probe_fastboot_read_only, render_qr_svg, scan_read_only_for, DeviceProfile, DiagnosticsBundle,
-    DiagnosticsRequest, DiscoveredDevice, MdnsService, PairingOutcome, PairingQrPayload,
-    ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
+    build_incident_triage_report, build_opt_in_diagnostics_bundle, discover_devices,
+    discover_fastboot_devices, discover_mdns_services, pair_and_connect_with_code,
+    pair_from_qr_mdns, probe_fastboot_read_only, render_qr_svg, scan_read_only_for, DeviceProfile,
+    DiagnosticsBundle, DiagnosticsRequest, DiscoveredDevice, IncidentTriageReport,
+    IncidentTriageRequest, MdnsService, PairingOutcome, PairingQrPayload, ProbeReport,
+    ScoutEvidenceItem, ScoutReport, TransportMode,
 };
 use registry::{DeviceFamily, Registry, RegistryTrustPolicy, TrustTier};
 use serde::Serialize;
@@ -20,12 +21,13 @@ use sim::{
     run_sim_fleet_suite as run_sim_fleet_suite_core,
     run_sim_lifeline_consecutive_suite as run_sim_lifeline_suite_core,
     run_sim_lifeline_single as run_sim_lifeline_single_core,
+    run_sim_public_beta_suite as run_sim_public_beta_suite_core,
     run_sim_vault_scenario as run_sim_vault_core, run_single_sim_rehearsal,
     RehearsalFaultCaseResult, SimArmorSuiteReport, SimFirstFlightFault, SimFirstFlightRunResult,
     SimFirstFlightSuiteReport, SimFleetFamilyGateResult, SimFleetSuiteReport, SimLifelineRunResult,
-    SimLifelineSuiteReport, SimOracleOutcome, SimOracleScenario, SimRehearsalMatrixReport,
-    SimRehearsalPlanDto, SimTransport, SimUsbFastbootSnapshot, SimVaultOutcome, SimVaultScenario,
-    SimulatedPhone,
+    SimLifelineSuiteReport, SimOracleOutcome, SimOracleScenario, SimPublicBetaSuiteReport,
+    SimRehearsalMatrixReport, SimRehearsalPlanDto, SimTransport, SimUsbFastbootSnapshot,
+    SimVaultOutcome, SimVaultScenario, SimulatedPhone,
 };
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
@@ -646,6 +648,28 @@ fn export_opt_in_diagnostics(request: DiagnosticsRequest) -> Result<OptInDiagnos
     })
 }
 
+/// Runs the `v0.9 Public beta` 100-run simulator suite & opt-in success-rate ledger off the UI thread.
+#[tauri::command]
+async fn run_sim_public_beta_suite(
+    opt_in_installs: Option<u16>,
+) -> Result<SimPublicBetaSuiteReport, String> {
+    let target = opt_in_installs.unwrap_or(100);
+    if target == 0 || target > 500 {
+        return Err("opt_in_installs must be between 1 and 500.".to_string());
+    }
+    tauri::async_runtime::spawn_blocking(move || run_sim_public_beta_suite_core(target as usize))
+        .await
+        .map_err(|err| format!("Beta simulation worker failed: {err}"))?
+}
+
+/// Builds an offline, privacy-scrubbed `v0.9 Public beta` incident playbook draft only when opted in.
+#[tauri::command]
+fn generate_incident_triage_report(
+    request: IncidentTriageRequest,
+) -> Result<IncidentTriageReport, String> {
+    build_incident_triage_report(&request).map_err(|err| err.to_string())
+}
+
 /// Builds and dry-run validates a synthetic v0.4 Rehearsal plan.
 #[tauri::command]
 fn build_sim_rehearsal_plan(already_unlocked: bool) -> Result<SimRehearsalPlanDto, String> {
@@ -792,6 +816,8 @@ pub fn run() {
             run_sim_fleet_suite,
             run_sim_armor_suite,
             export_opt_in_diagnostics,
+            run_sim_public_beta_suite,
+            generate_incident_triage_report,
         ])
         .run(tauri::generate_context!())
     {
@@ -1309,5 +1335,45 @@ mod tests {
             .signature_error
             .as_deref()
             .is_some_and(|msg| msg.contains("expired")));
+    }
+
+    #[test]
+    fn public_beta_suite_and_incident_triage_commands_enforce_consent_and_honesty() {
+        assert!(tauri::async_runtime::block_on(super::run_sim_public_beta_suite(Some(0))).is_err());
+        assert!(
+            tauri::async_runtime::block_on(super::run_sim_public_beta_suite(Some(501))).is_err()
+        );
+
+        let report = tauri::async_runtime::block_on(super::run_sim_public_beta_suite(None))
+            .expect("default 100-run public beta suite passes");
+        assert!(report.all_passed);
+        assert_eq!(report.opt_in_requested, 100);
+        assert_eq!(report.ledger_report.opt_in_records, 100);
+        assert_eq!(report.ledger_report.unrecovered_failures, 0);
+        assert_eq!(report.published_real_beta_count, 0);
+        assert_eq!(report.hardware_tested_units, 0);
+
+        let mut triage_req = probe::IncidentTriageRequest {
+            opt_in_consented: false,
+            severity: probe::IncidentSeverity::P0,
+            app_version: "0.0.1".to_string(),
+            host_os: "linux".to_string(),
+            device_family: "pixel".to_string(),
+            codename: "sim-pixel".to_string(),
+            bootloader_unlocked: Some(true),
+            failing_step: "verify_boot".to_string(),
+            symptom: "Loop on /home/qa/IMG_999.img via 192.168.1.99:5555".to_string(),
+            sensitive_tokens: vec!["IMG_999".to_string()],
+        };
+        assert!(super::generate_incident_triage_report(triage_req.clone()).is_err());
+
+        triage_req.opt_in_consented = true;
+        let triage =
+            super::generate_incident_triage_report(triage_req).expect("consented triage succeeds");
+        assert!(triage.freeze_recipe_recommended);
+        assert!(triage.never_relock_bootloader_rule.contains("S7"));
+        assert!(!triage.markdown.contains("qa"));
+        assert!(!triage.markdown.contains("IMG_999"));
+        assert!(!triage.json.contains("192.168.1.99"));
     }
 }
