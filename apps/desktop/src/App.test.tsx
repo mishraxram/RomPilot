@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App, {
   type ArtifactVerifyDto,
+  type IncidentTriageReport,
   type OptInDiagnosticsDto,
   type OracleEvaluationDto,
   type PairingOutcome,
@@ -17,6 +18,7 @@ import App, {
   type SimLifelineRunResult,
   type SimLifelineSuiteReport,
   type SimOracleOutcome,
+  type SimPublicBetaSuiteReport,
   type SimRehearsalMatrixReport,
   type SimUsbFastbootSnapshot,
   type SimVaultOutcome,
@@ -1039,5 +1041,154 @@ describe('App (v0.1 Scout)', () => {
       );
     });
     expect(await screen.findByText('# Tauri Diagnostics Export')).toBeInTheDocument();
+  });
+
+  it('verifies v0.9 Public Beta Hindi/English toggle, 100-install simulator ledger, OFF-by-default Incident Playbook, and Tauri IPC', async () => {
+    render(<App />);
+
+    expect(document.documentElement.lang).toBe('en');
+    expect(
+      screen.getByText('v0.9 Public Beta — Bilingual UI (EN/हिन्दी), Success Rate & Incident Playbook'),
+    ).toBeInTheDocument();
+
+    // Switch UI cleanly to Devanagari Hindi and verify critical S12/P0 rules translate.
+    fireEvent.click(screen.getByRole('button', { name: 'हिन्दी' }));
+    expect(document.documentElement.lang).toBe('hi');
+    expect(
+      screen.getByText('v0.9 पब्लिक बीटा — द्विभाषी UI (EN/हिन्दी), सफलता दर और इन्सिडेंट प्लेबुक'),
+    ).toBeInTheDocument();
+    expect(screen.getByText(/P0 आपातकालीन नियम:/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/LineageOS इंस्टॉल करने से इस संदर्भ फ़ोन के सभी ऐप/i),
+    ).toBeInTheDocument();
+
+    // Switch back cleanly to English.
+    fireEvent.click(screen.getByRole('button', { name: 'English' }));
+    expect(document.documentElement.lang).toBe('en');
+
+    // Run 100-install browser-preview simulation.
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Run 100-Install Beta Success-Rate Simulation' }),
+    );
+    expect(mockInvoke).not.toHaveBeenCalled();
+    expect(await screen.findByText('Opt-In Sim Records: 100')).toBeInTheDocument();
+    expect(screen.getByText('Clean Success Rate: 97.00%')).toBeInTheDocument();
+    expect(screen.getByText('Recovered to Stock: 3')).toBeInTheDocument();
+    expect(screen.getByText('Unrecovered Failures: 0')).toBeInTheDocument();
+    expect(screen.getByText('Real Hardware Beta Units: 0')).toBeInTheDocument();
+
+    // Incident Playbook opt-in consent starts OFF by default.
+    const triageConsent = screen.getByLabelText(
+      /I opt in to build an offline, privacy-scrubbed incident triage report/i,
+    ) as HTMLInputElement;
+    expect(triageConsent.checked).toBe(false);
+    fireEvent.click(screen.getByRole('button', { name: 'Build Scrubbed Incident Report' }));
+    expect(mockInvoke).not.toHaveBeenCalled();
+    expect(await screen.findByText(/Incident report opt-in is OFF by default/i)).toBeInTheDocument();
+
+    // Consented P0 incident triage scrubs host paths & IPs and recommends recipe freeze.
+    fireEvent.change(
+      screen.getByLabelText(/Observed Symptom/i),
+      { target: { value: 'Boot failed loading /home/secretuser/rom.img via 192.168.9.9:5555' } },
+    );
+    fireEvent.click(triageConsent);
+    fireEvent.click(screen.getByRole('button', { name: 'Build Scrubbed Incident Report' }));
+    expect(await screen.findByText('Freeze Recipe Recommended: Yes (P0)')).toBeInTheDocument();
+    expect(screen.queryByText(/secretuser/i)).not.toBeInTheDocument();
+    expect(screen.queryByText(/192\.168\.9\.9/)).not.toBeInTheDocument();
+
+    // Tauri IPC verification
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+
+    const tauriBeta: SimPublicBetaSuiteReport = {
+      opt_in_requested: 100,
+      ledger_report: {
+        schema_version: 'rompilot.beta_ledger.v1',
+        privacy_notice: 'Offline redacted beta ledger.',
+        opt_in_records: 100,
+        clean_successes: 97,
+        recovered_to_stock: 3,
+        blocked_by_precondition: 0,
+        unrecovered_failures: 0,
+        interrupted_resumes: 5,
+        success_rate_bps: 9700,
+        success_rate_display: '97.00%',
+        hardware_tested_units: 0,
+        simulator_only_records: 100,
+        p0_incident_triggered: false,
+        per_family: {
+          pixel: {
+            opt_in_attempts: 34,
+            clean_successes: 33,
+            recovered_to_stock: 1,
+            blocked_by_precondition: 0,
+            unrecovered_failures: 0,
+            interrupted_resumes: 2,
+            hardware_attested_count: 0,
+          },
+        },
+        summary: 'Tauri beta 100/100 simulator runs passed.',
+      },
+      unconsented_refusal_verified: true,
+      incident_playbook_verified: true,
+      p0_freeze_verified: true,
+      all_passed: true,
+      published_real_beta_count: 0,
+      hardware_tested_units: 0,
+      external_audit_completed: false,
+      summary: 'v0.9 Public Beta Tauri IPC passed 100/100.',
+    };
+
+    const tauriTriage: IncidentTriageReport = {
+      schema_version: 'rompilot.incident_report.v1',
+      opt_in_consented: true,
+      offline_only: true,
+      severity: 'P0',
+      freeze_recipe_recommended: true,
+      never_relock_bootloader_rule: 'NEVER relock the bootloader (S7).',
+      safe_recovery_steps: ['FREEZE RECOMMENDED (P0)', 'NEVER relock the bootloader (S7).'],
+      app_version: '0.0.1',
+      host_os: 'linux',
+      device_family: 'pixel',
+      codename: 'sim-pixel-fleet',
+      bootloader_unlocked: null,
+      failing_step: 'verify_boot',
+      symptom: 'Boot failed loading [REDACTED_PATH]/rom.img via [REDACTED_IP]',
+      scrubbed: true,
+      summary: 'Tauri P0 triage generated cleanly.',
+      markdown: '# Tauri P0 Incident Draft',
+      json: '{"severity":"P0","freeze_recipe_recommended":true}',
+    };
+
+    mockInvoke
+      .mockResolvedValueOnce(tauriBeta)
+      .mockResolvedValueOnce(tauriTriage);
+
+    fireEvent.click(
+      screen.getByRole('button', { name: 'Run 100-Install Beta Success-Rate Simulation' }),
+    );
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_sim_public_beta_suite', {
+        optInInstalls: 100,
+      });
+    });
+    expect(await screen.findByText('v0.9 Public Beta Tauri IPC passed 100/100.')).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Build Scrubbed Incident Report' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'generate_incident_triage_report',
+        expect.objectContaining({
+          request: expect.objectContaining({
+            opt_in_consented: true,
+            severity: 'P0',
+          }),
+        }),
+      );
+    });
+    expect(await screen.findByText('# Tauri P0 Incident Draft')).toBeInTheDocument();
   });
 });

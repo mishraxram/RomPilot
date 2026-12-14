@@ -1,10 +1,17 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+pub mod beta_ledger;
 pub mod diagnostics;
 pub mod pairing;
 pub mod qr;
 pub mod report;
 
+pub use beta_ledger::{
+    build_incident_triage_report, BetaInstallLedger, BetaOutcomeInput, BetaOutcomeKind,
+    BetaSuccessRateReport, FamilyBetaStats, IncidentSeverity, IncidentTriageReport,
+    IncidentTriageRequest, BETA_LEDGER_SCHEMA_VERSION, BETA_PRIVACY_NOTICE,
+    INCIDENT_REPORT_SCHEMA_VERSION,
+};
 pub use diagnostics::{
     build_opt_in_diagnostics_bundle, scrub_diagnostic_text, DiagnosticJournalEntry,
     DiagnosticsBundle, DiagnosticsConsent, DiagnosticsRequest, DiagnosticsSecurityPosture,
