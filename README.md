@@ -25,7 +25,7 @@
 </div>
 
 > [!IMPORTANT]
-> **RomPilot is in pre-alpha (`v0.1`–`v1.0 GA` software, simulator & security hardening ready on `pvt`). There is no production release yet.** Read-only wireless ADB pairing, discovery, redacted Scout reporting, offline Ed25519 signed-registry verification, frozen **`1.0.0` stable registry compatibility**, fail-closed verdicts, TOCTOU-free private staging & SHA-256 verification, **domain-separated Ed25519 + SHA-256 anti-rollback auto-updater**, simulator fault-injection rehearsal, USB Lifeline stock-recovery software, First Flight guided unlock/install software, **v0.7 Fleet** multi-family (`Pixel`, `Motorola`, `OnePlusGlobal`) software/simulators, **v0.8 Armor** threat modeling, CI signing/notarisation pipelines & `0` open internal P0/P1 audit fixes, **v0.9 Public beta** bilingual **English + हिन्दी** UI, Incident Response Playbook & offline opt-in beta ledger (`100/100` simulator runs), and **v1.0 GA** zero-brick exit gate software exist; **100 physical hardware opt-in installs (`0` real units tested)**, production signed recipes, maintainer signing secrets, and independent external third-party human review remain ahead before production GA.
+> **RomPilot is an early `v0.0.1` pre-alpha tool. There is no production release yet.** What works against real phones today is strictly **read-only**: first-run Google Android SDK `platform-tools` (`r37.0.3`) provisioning over HTTPS after explicit license acceptance (`SHA-256` verified), wireless ADB pairing (`WIFI:T:ADB` QR or 6-digit code), mDNS/ADB device discovery, redacted `Scout` diagnostic reports, read-only USB `fastboot` inspection, and offline local artifact `SHA-256` checks. **Bootloader unlocking, device backup/restore, and ROM flashing on real phones are NOT implemented yet** (they exist only as in-memory `crates/sim` developer simulators, compiled out of release builds). Production signing public keys await the owner's offline key ceremony, and all real flashing work is frozen until `10` physical phones pass read-only Scout checks.
 
 ## What is RomPilot?
 
@@ -116,21 +116,14 @@ The full set (S1 to S12) is in [`roadmap.md`](roadmap.md#2-safety-invariants-nev
 
 ## Roadmap
 
-**Current focus:** `v1.0 GA` software & simulator gates ready on `pvt` (frozen `1.0.0` registry schema, pure-Rust Ed25519 + SHA-256 anti-rollback auto-updater, final beta-window zero-brick readiness gate, and [GA Readiness Guide](docs/guides/v1.0-ga-readiness.md)); **100 physical beta opt-in installs (`0` real units tested)**, external third-party security review, and production signing secrets remain pending before tagging `v1.0.0`. **First useful release:** `v0.1` and `v0.2`, a scanner and verdict tool that cannot brick anything.
+**Current focus (Stabilization & Honest Hardware Gate):** Closing trust, binary-provisioning, and UI-honesty findings (`docs/next/01_STABILIZE.md`), then validating `10` real phones end-to-end with read-only Scout (`v0.1` exit gate) before enabling any real-device flashing work. New roadmap milestones are frozen until physical hardware Scout checks pass. **First useful release:** `v0.1`, a read-only scanner and platform-tools setup tool that cannot brick anything.
 
-| Version | Name | Delivers | State |
+| Version | Name | Delivers | Actual Verified State (`0` Real Phones Flashed) |
 |---|---|---|---|
-| v0.0 | Bedrock | Workspace, CI, simulator | Done (`PR #1`) |
-| v0.1 | Scout | Wireless pairing and read-only scan | Software + simulator ready; 10-phone hardware gate pending |
-| v0.2 | Oracle | Signed registry and verdict engine | Software, golden fixtures, and "Why" UI ready (`dev`); production recipes pending |
-| v0.3 | Vault | Verified downloads and file backup | Software, SHA-256/archive checks, and simulator UI ready (`dev`); live HTTPS/hardware pending |
-| v0.4 | Rehearsal | Flash planner tested with fault injection | Simulator matrix (20/20), persistent journal, and UI ready (`dev`) |
-| v0.5 | Lifeline | Restore to stock on one reference phone | Software, 5/5 simulator suite, USB probe, & recovery guide ready (`dev`); 0/5 physical restores pending |
-| v0.6 | First Flight | First real custom ROM install | Software, 20/20 simulator suite, auto-rollback, & guide ready (`dev`); 0/20 physical installs pending |
-| v0.7 | Fleet | Multi-family recipes (Motorola, global OnePlus) | Software, 3-family simulator gates, & guide ready (`dev`); per-family physical attestations pending |
-| v0.8 | Armor | Threat model, signed installers, opt-in diagnostics, audit fixes | Software, threat model, signing CI, & 5/5 security gates ready (`dev`, `0` open internal P0/P1); external review & signing secrets pending |
-| v0.9 | Public beta | Docs, Hindi + English UI, incident playbook, opt-in ledger | Software, EN/हिन्दी UI, playbook, & 100/100 simulator beta ledger ready (`dev`); 0/100 physical opt-in installs pending |
-| v1.0 | General availability | Stable `1.0.0` registry format, Ed25519 signed auto-update, zero-brick GA gate | Software, signed updater, EN/हिन्दी UI, & simulator GA gates ready (`pvt`); physical beta window, audit & secrets pending |
+| v0.0 | Bedrock | Workspace, CI, simulator | Merged (`PR #1`); `Protect main` ruleset `PR gate` still pending owner configuration |
+| v0.1 | Scout | Licensed `platform-tools` download, wireless ADB & fastboot read-only probe | Software works via real `adb`/`fastboot`; **clean Windows check & 10-phone hardware gate pending** |
+| v0.2 | Oracle | Audited Ed25519 pinned-key verification & verdict engine | Software + golden fixtures ready (`ed25519-dalek` strict mode); **owner offline public keys & signed recipes pending** |
+| v0.3–v1.0 | Vault, Rehearsal, Lifeline, First Flight, Fleet, Armor, Beta, GA | Planning journals, recovery & install workflows, updater, bilingual UI | **Simulator & local crypto/file checks only (`crates/sim` compiled out of release builds); real-device execution NOT implemented yet** |
 
 Exit gates for every version are in [`roadmap.md`](roadmap.md).
 
@@ -161,6 +154,7 @@ Code, device testing, documentation and Hindi translation all help. Start with [
 | [`mind.md`](mind.md) | Current progress and decision log |
 | [`prompt.md`](prompt.md) | Starting prompt for an AI coding agent |
 | [`SECURITY.md`](SECURITY.md) | How to report a vulnerability |
+| [`docs/security/key-ceremony.md`](docs/security/key-ceremony.md) | Offline registry & release public key ceremony runbook |
 | [`docs/security/threat-model.md`](docs/security/threat-model.md) | Trust boundaries & STRIDE threat model (`v0.8 Armor`) |
 | [`docs/security/signing-and-notarisation.md`](docs/security/signing-and-notarisation.md) | Installer signing, notarisation & build provenance guide |
 | [`docs/guides/v0.9-public-beta.md`](docs/guides/v0.9-public-beta.md) | Public beta bilingual UI & opt-in success-rate guide (`v0.9`) |

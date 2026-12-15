@@ -340,7 +340,11 @@ fn run_sim_ga_in_dir(root_dir: &Path) -> Result<SimGaReadinessReport, String> {
         &reg_json,
         None,
         &UpdateTrustPolicy {
-            allow_unpinned_custom_key: true,
+            pinned_keys: vec![PinnedVerifyingKey {
+                key_id: "sim-ga-registry-key".to_string(),
+                verifying_key_hex: reg_signer.verifying_key().to_hex(),
+            }],
+            allow_unpinned_custom_key: false,
             ..UpdateTrustPolicy::default()
         },
     )

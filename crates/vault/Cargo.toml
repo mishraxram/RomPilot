@@ -5,9 +5,20 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = []
+test-signing = ["registry/test-signing"]
+dev-key-override = ["registry/dev-key-override"]
+
 [dependencies]
 registry.workspace = true
+reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 thiserror.workspace = true
 transport.workspace = true
+zip.workspace = true
+
+[dev-dependencies]
+registry = { path = "../registry", features = ["test-signing"] }

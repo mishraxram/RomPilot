@@ -12,3 +12,4 @@ This directory records key architectural and licensing decisions for RomPilot. S
 | D-006 | Trust anchoring, TOCTOU staging, and opt-in diagnostics | Accepted | [0006-armor-trust-and-opt-in-diagnostics.md](./0006-armor-trust-and-opt-in-diagnostics.md) |
 | D-007 | Offline bilingual i18n (EN/HI), opt-in beta ledger, and incident playbook | Accepted | [0007-bilingual-ui-and-beta-ledger.md](./0007-bilingual-ui-and-beta-ledger.md) |
 | D-008 | Stable registry 1.0.0 schema, signed auto-updater, and zero-brick GA gate | Accepted | [0008-stable-registry-and-signed-updater.md](./0008-stable-registry-and-signed-updater.md) |
+| D-009 | Audited Ed25519/SHA-256, compiled-in pinned keys, licensed platform-tools, & release isolation | Accepted | [0009-stabilize-audited-crypto-pinned-keys-and-platform-tools.md](./0009-stabilize-audited-crypto-pinned-keys-and-platform-tools.md) |

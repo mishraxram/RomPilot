@@ -1,18 +1,32 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+#[cfg(all(feature = "dev-key-override", not(debug_assertions)))]
+compile_error!(
+    "dev-key-override cannot be enabled in release desktop builds (`not(debug_assertions)`)"
+);
+#[cfg(all(feature = "dev-sim", not(debug_assertions)))]
+compile_error!(
+    "dev-sim simulator feature cannot be enabled in release desktop builds (`not(debug_assertions)`)"
+);
+
+#[cfg(any(test, feature = "dev-sim"))]
 use executor::InterruptPoint;
 use probe::{
     build_incident_triage_report, build_opt_in_diagnostics_bundle, discover_devices,
     discover_fastboot_devices, discover_mdns_services, pair_and_connect_with_code,
     pair_from_qr_mdns, probe_fastboot_read_only, render_qr_svg, scan_read_only_for, DeviceProfile,
-    DiagnosticsBundle, DiagnosticsRequest, DiscoveredDevice, IncidentTriageReport,
-    IncidentTriageRequest, MdnsService, PairingOutcome, PairingQrPayload, ProbeReport,
-    ScoutEvidenceItem, ScoutReport, TransportMode,
+    DiagnosticsBundle, DiagnosticsRequest, DiscoveredDevice, FastbootDevice, FastbootProbeReport,
+    IncidentTriageReport, IncidentTriageRequest, MdnsService, PairingOutcome, PairingQrPayload,
+    ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
 };
+#[cfg(any(test, feature = "dev-sim"))]
+use registry::DeviceFamily;
 use registry::{
-    DeviceFamily, Registry, RegistryCompatibilityReport, RegistryTrustPolicy, TrustTier,
+    pinned_keys::{PRODUCTION_REGISTRY_PINNED_KEYS, PRODUCTION_UPDATE_PINNED_KEYS},
+    Registry, RegistryCompatibilityReport, RegistryTrustPolicy, TrustTier,
 };
 use serde::Serialize;
+#[cfg(any(test, feature = "dev-sim"))]
 use sim::{
     build_sim_rehearsal_plan as build_sim_rehearsal_core, evaluate_sim_oracle_scenario,
     inspect_sim_lifeline_fastboot, run_exhaustive_rehearsal_fault_matrix, run_fake_scan,
@@ -30,19 +44,40 @@ use sim::{
     SimFirstFlightSuiteReport, SimFleetFamilyGateResult, SimFleetSuiteReport, SimGaReadinessReport,
     SimLifelineRunResult, SimLifelineSuiteReport, SimOracleOutcome, SimOracleScenario,
     SimPublicBetaSuiteReport, SimRehearsalMatrixReport, SimRehearsalPlanDto, SimTransport,
-    SimUsbFastbootSnapshot, SimVaultOutcome, SimVaultScenario, SimulatedPhone,
+    SimVaultOutcome, SimVaultScenario, SimulatedPhone,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use tauri::Manager;
 use transport::{CommandOutput, CommandSpec, ProcessTransport, Transport, TransportError};
 use vault::{
+    check_platform_tools_status, install_platform_tools as install_platform_tools_core,
     open_verified_for_flash, verify_signed_update_manifest as verify_signed_update_manifest_core,
-    UpdatePlatform, UpdateTrustPolicy, VerifiedUpdatePlan, BACKUP_LIMITATION_NOTICE,
-    DEFAULT_ALLOWED_UPDATE_HOSTS,
+    PlatformToolsStatus, ReqwestBlockingFetcher, UpdatePlatform, UpdateTrustPolicy,
+    VerifiedUpdatePlan, BACKUP_LIMITATION_NOTICE, PLATFORM_TOOLS_ALLOWED_HOSTS,
 };
 use verdict::{assess, OracleAssessment};
 
-/// JSON-serializable response returned by the v0.0 Bedrock `run_sim_scan` command.
+/// Compile-time capability flags & key provisioning posture surfaced read-only to the UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct RuntimeModeDto {
+    pub app_version: String,
+    pub dev_sim_enabled: bool,
+    pub dev_key_override_enabled: bool,
+    pub release_keys_provisioned: bool,
+    pub update_keys_provisioned: bool,
+}
+
+/// Read-only USB bootloader / fastboot discovery snapshot (live hardware or dev simulator).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UsbFastbootSnapshotDto {
+    pub devices: Vec<FastbootDevice>,
+    pub probe: Option<FastbootProbeReport>,
+    pub note: String,
+}
+
+/// JSON-serializable response returned by the dev-only `run_sim_scan` command.
+#[cfg(any(test, feature = "dev-sim"))]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SimScanResponse {
     pub codename: String,
@@ -142,7 +177,79 @@ impl<T: Transport> Transport for CountingTransport<T> {
     }
 }
 
+fn resolve_app_data_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map_err(|err| format!("failed to resolve app data directory: {err}"))
+}
+
+fn scout_transport_for_data_root(data_root: Option<&Path>) -> ProcessTransport {
+    if let Some(root) = data_root {
+        if let Ok(status) = check_platform_tools_status(root) {
+            if status.installed {
+                return ProcessTransport::scout_readonly_with_dir(PathBuf::from(
+                    status.install_dir,
+                ));
+            }
+        }
+    }
+    ProcessTransport::scout_readonly()
+}
+
+fn get_platform_tools_status_in_dir(data_root: &Path) -> Result<PlatformToolsStatus, String> {
+    check_platform_tools_status(data_root).map_err(|err| err.to_string())
+}
+
+fn install_platform_tools_in_dir(
+    data_root: &Path,
+    license_accepted: bool,
+) -> Result<PlatformToolsStatus, String> {
+    let fetcher =
+        ReqwestBlockingFetcher::new(PLATFORM_TOOLS_ALLOWED_HOSTS).map_err(|err| err.to_string())?;
+    install_platform_tools_core(
+        &fetcher,
+        data_root,
+        license_accepted,
+        UpdatePlatform::current_host(),
+    )
+    .map_err(|err| err.to_string())
+}
+
+/// Returns compile-time feature posture and pinned-key provisioning state for the UI.
+#[tauri::command]
+fn get_runtime_mode() -> RuntimeModeDto {
+    RuntimeModeDto {
+        app_version: env!("CARGO_PKG_VERSION").to_string(),
+        dev_sim_enabled: cfg!(feature = "dev-sim"),
+        dev_key_override_enabled: cfg!(feature = "dev-key-override"),
+        release_keys_provisioned: !PRODUCTION_REGISTRY_PINNED_KEYS.is_empty(),
+        update_keys_provisioned: !PRODUCTION_UPDATE_PINNED_KEYS.is_empty(),
+    }
+}
+
+/// Checks whether managed Google `platform-tools` (`adb`, `fastboot`) is installed and licensed.
+#[tauri::command]
+fn get_platform_tools_status(app: tauri::AppHandle) -> Result<PlatformToolsStatus, String> {
+    let data_root = resolve_app_data_root(&app)?;
+    get_platform_tools_status_in_dir(&data_root)
+}
+
+/// Downloads, SHA-256 verifies, and unpacks official Google `platform-tools` after SDK license consent.
+#[tauri::command]
+async fn install_platform_tools(
+    app: tauri::AppHandle,
+    license_accepted: bool,
+) -> Result<PlatformToolsStatus, String> {
+    let data_root = resolve_app_data_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        install_platform_tools_in_dir(&data_root, license_accepted)
+    })
+    .await
+    .map_err(|err| format!("Platform tools installer worker failed: {err}"))?
+}
+
 /// Runs a read-only simulated device scan through `crates/sim` without touching real hardware.
+#[cfg(any(test, feature = "dev-sim"))]
 #[tauri::command]
 fn run_sim_scan() -> Result<SimScanResponse, String> {
     let outcome = run_fake_scan(SimulatedPhone::default()).map_err(|err| err.to_string())?;
@@ -178,13 +285,34 @@ fn generate_pairing_qr(
 
 /// Lists connected ADB devices and advertised mDNS endpoints in simulator or live read-only mode.
 #[tauri::command]
-fn discover_scout_devices(use_simulator: bool) -> Result<ScoutDiscoveryResponse, String> {
+fn discover_scout_devices(
+    app: tauri::AppHandle,
+    use_simulator: bool,
+) -> Result<ScoutDiscoveryResponse, String> {
+    let data_root = app.path().app_local_data_dir().ok();
+    discover_scout_devices_with_root(use_simulator, data_root.as_deref())
+}
+
+fn discover_scout_devices_with_root(
+    use_simulator: bool,
+    data_root: Option<&Path>,
+) -> Result<ScoutDiscoveryResponse, String> {
     if use_simulator {
-        let transport = SimTransport::default();
-        return run_discovery(&transport, true);
+        #[cfg(any(test, feature = "dev-sim"))]
+        {
+            let transport = SimTransport::default();
+            return run_discovery(&transport, true);
+        }
+        #[cfg(not(any(test, feature = "dev-sim")))]
+        {
+            return Err(
+                "Simulator mode is disabled in production builds (compile with --features dev-sim for simulation)."
+                    .to_string(),
+            );
+        }
     }
 
-    let transport = ProcessTransport::scout_readonly();
+    let transport = scout_transport_for_data_root(data_root);
     run_discovery(&transport, false)
 }
 
@@ -222,10 +350,28 @@ fn run_discovery(
 /// Pairs with a wireless ADB endpoint using a 6-digit pairing code and connects via mDNS/endpoint.
 #[tauri::command]
 fn pair_wireless_with_code(
+    app: tauri::AppHandle,
     endpoint: String,
     pairing_code: String,
     connect_endpoint: Option<String>,
     use_simulator: bool,
+) -> Result<PairingOutcome, String> {
+    let data_root = app.path().app_local_data_dir().ok();
+    pair_wireless_with_code_with_root(
+        endpoint,
+        pairing_code,
+        connect_endpoint,
+        use_simulator,
+        data_root.as_deref(),
+    )
+}
+
+fn pair_wireless_with_code_with_root(
+    endpoint: String,
+    pairing_code: String,
+    connect_endpoint: Option<String>,
+    use_simulator: bool,
+    data_root: Option<&Path>,
 ) -> Result<PairingOutcome, String> {
     let normalized_connect = connect_endpoint
         .as_deref()
@@ -233,17 +379,27 @@ fn pair_wireless_with_code(
         .filter(|value| !value.is_empty());
 
     if use_simulator {
-        let transport = SimTransport::new(SimulatedPhone::default());
-        return pair_and_connect_with_code(
-            &transport,
-            endpoint.trim(),
-            pairing_code.trim(),
-            normalized_connect,
-        )
-        .map_err(|err| err.to_string());
+        #[cfg(any(test, feature = "dev-sim"))]
+        {
+            let transport = SimTransport::new(SimulatedPhone::default());
+            return pair_and_connect_with_code(
+                &transport,
+                endpoint.trim(),
+                pairing_code.trim(),
+                normalized_connect,
+            )
+            .map_err(|err| err.to_string());
+        }
+        #[cfg(not(any(test, feature = "dev-sim")))]
+        {
+            return Err(
+                "Simulator mode is disabled in production builds (compile with --features dev-sim for simulation)."
+                    .to_string(),
+            );
+        }
     }
 
-    let transport = ProcessTransport::scout_readonly();
+    let transport = scout_transport_for_data_root(data_root);
     pair_and_connect_with_code(
         &transport,
         endpoint.trim(),
@@ -256,23 +412,44 @@ fn pair_wireless_with_code(
 /// Discovers a pairing service via mDNS matching `service_name` and pairs/connects wirelessly.
 #[tauri::command]
 fn pair_wireless_from_qr(
+    app: tauri::AppHandle,
     service_name: String,
     passcode: String,
     use_simulator: bool,
 ) -> Result<PairingOutcome, String> {
+    let data_root = app.path().app_local_data_dir().ok();
+    pair_wireless_from_qr_with_root(service_name, passcode, use_simulator, data_root.as_deref())
+}
+
+fn pair_wireless_from_qr_with_root(
+    service_name: String,
+    passcode: String,
+    use_simulator: bool,
+    data_root: Option<&Path>,
+) -> Result<PairingOutcome, String> {
     let qr = PairingQrPayload::new(service_name, passcode).map_err(|err| err.to_string())?;
 
     if use_simulator {
-        let phone = SimulatedPhone {
-            qr_service_name: qr.service_name.clone(),
-            qr_passcode: qr.passcode.clone(),
-            ..SimulatedPhone::default()
-        };
-        let transport = SimTransport::new(phone);
-        return pair_from_qr_mdns(&transport, &qr).map_err(|err| err.to_string());
+        #[cfg(any(test, feature = "dev-sim"))]
+        {
+            let phone = SimulatedPhone {
+                qr_service_name: qr.service_name.clone(),
+                qr_passcode: qr.passcode.clone(),
+                ..SimulatedPhone::default()
+            };
+            let transport = SimTransport::new(phone);
+            return pair_from_qr_mdns(&transport, &qr).map_err(|err| err.to_string());
+        }
+        #[cfg(not(any(test, feature = "dev-sim")))]
+        {
+            return Err(
+                "Simulator mode is disabled in production builds (compile with --features dev-sim for simulation)."
+                    .to_string(),
+            );
+        }
     }
 
-    let transport = ProcessTransport::scout_readonly();
+    let transport = scout_transport_for_data_root(data_root);
     pair_from_qr_mdns(&transport, &qr).map_err(|err| err.to_string())
 }
 
@@ -293,9 +470,20 @@ fn detect_adb_transport_mode(target: Option<&str>) -> TransportMode {
 /// Runs a read-only v0.1 Scout scan and returns the redacted report alongside JSON and Markdown.
 #[tauri::command]
 fn run_scout_scan(
+    app: tauri::AppHandle,
     target: Option<String>,
     pairing_method: Option<String>,
     use_simulator: bool,
+) -> Result<ScoutScanResultDto, String> {
+    let data_root = app.path().app_local_data_dir().ok();
+    run_scout_scan_with_root(target, pairing_method, use_simulator, data_root.as_deref())
+}
+
+fn run_scout_scan_with_root(
+    target: Option<String>,
+    pairing_method: Option<String>,
+    use_simulator: bool,
+    data_root: Option<&Path>,
 ) -> Result<ScoutScanResultDto, String> {
     let normalized_target = target
         .as_deref()
@@ -310,34 +498,45 @@ fn run_scout_scan(
     let mode = detect_adb_transport_mode(normalized_target.as_deref());
 
     if use_simulator {
-        let report = if normalized_target.is_none() && normalized_method.is_none() {
-            let outcome =
-                run_fake_scout_scan(SimulatedPhone::default()).map_err(|err| err.to_string())?;
-            outcome.scout_report
-        } else {
-            let transport = CountingTransport::new(SimTransport::default());
-            let probe_report = scan_read_only_for(&transport, normalized_target.as_deref(), mode)
-                .map_err(|err| err.to_string())?;
-            build_scout_report(
-                probe_report,
-                false,
-                transport.count(),
-                transport.all_commands_read_only(),
-                normalized_method,
-                normalized_target.as_deref(),
-            )
-        };
+        #[cfg(any(test, feature = "dev-sim"))]
+        {
+            let report = if normalized_target.is_none() && normalized_method.is_none() {
+                let outcome = run_fake_scout_scan(SimulatedPhone::default())
+                    .map_err(|err| err.to_string())?;
+                outcome.scout_report
+            } else {
+                let transport = CountingTransport::new(SimTransport::default());
+                let probe_report =
+                    scan_read_only_for(&transport, normalized_target.as_deref(), mode)
+                        .map_err(|err| err.to_string())?;
+                build_scout_report(
+                    probe_report,
+                    false,
+                    transport.count(),
+                    transport.all_commands_read_only(),
+                    normalized_method,
+                    normalized_target.as_deref(),
+                )
+            };
 
-        let json_export = report.to_pretty_json().map_err(|err| err.to_string())?;
-        let markdown_export = report.to_markdown();
-        return Ok(ScoutScanResultDto {
-            report,
-            json_export,
-            markdown_export,
-        });
+            let json_export = report.to_pretty_json().map_err(|err| err.to_string())?;
+            let markdown_export = report.to_markdown();
+            return Ok(ScoutScanResultDto {
+                report,
+                json_export,
+                markdown_export,
+            });
+        }
+        #[cfg(not(any(test, feature = "dev-sim")))]
+        {
+            return Err(
+                "Simulator mode is disabled in production builds (compile with --features dev-sim for simulation)."
+                    .to_string(),
+            );
+        }
     }
 
-    let transport = CountingTransport::new(ProcessTransport::scout_readonly());
+    let transport = CountingTransport::new(scout_transport_for_data_root(data_root));
     let probe_report = scan_read_only_for(&transport, normalized_target.as_deref(), mode)
         .map_err(|err| err.to_string())?;
     let report = build_scout_report(
@@ -479,18 +678,31 @@ fn evaluate_oracle_verdict(
         }
     }
 
-    match (raw_bundle, raw_key) {
-        (Some(bundle), Some(key_hex)) => {
+    if raw_key.is_some() && !cfg!(feature = "dev-key-override") {
+        let empty = Registry::empty();
+        let assessment = assess(&profile, &empty);
+        return Ok(OracleEvaluationDto {
+            assessment,
+            signature_error: Some(
+                "User-supplied verifying keys are rejected in production builds; only compiled-in pinned keys are trusted (UntrustedKey)."
+                    .to_string(),
+            ),
+            loaded_recipes_count: 0,
+            trust_tier: None,
+        });
+    }
+
+    match raw_bundle {
+        Some(bundle) => {
             let now_utc = current_utc_rfc3339()?;
-            let policy = RegistryTrustPolicy {
-                pinned_keys: Vec::new(),
-                revoked_key_ids: Vec::new(),
-                min_bundle_version: 1,
-                min_issued_at_utc: None,
-                current_time_utc: Some(now_utc),
-                allow_unpinned_custom_key: true,
+            let mut policy = RegistryTrustPolicy::production_pinned(Some(now_utc));
+            let supplied_key = if cfg!(feature = "dev-key-override") {
+                policy.allow_unpinned_custom_key = raw_key.is_some();
+                raw_key
+            } else {
+                None
             };
-            match Registry::from_signed_bundle_with_policy(bundle, Some(key_hex), &policy) {
+            match Registry::from_signed_bundle_with_policy(bundle, supplied_key, &policy) {
                 Ok((verified_registry, trust_tier)) => {
                     let loaded_recipes_count = verified_registry.recipes().len();
                     let assessment = assess(&profile, &verified_registry);
@@ -513,25 +725,19 @@ fn evaluate_oracle_verdict(
                 }
             }
         }
-        (Some(_), None) | (None, Some(_)) => {
+        None => {
             let empty = Registry::empty();
             let assessment = assess(&profile, &empty);
             Ok(OracleEvaluationDto {
                 assessment,
-                signature_error: Some(
-                    "Both signed registry bundle JSON and verifying public key hex are required."
-                        .to_string(),
-                ),
-                loaded_recipes_count: 0,
-                trust_tier: None,
-            })
-        }
-        (None, None) => {
-            let empty = Registry::empty();
-            let assessment = assess(&profile, &empty);
-            Ok(OracleEvaluationDto {
-                assessment,
-                signature_error: None,
+                signature_error: if raw_key.is_some() {
+                    Some(
+                        "Signed registry bundle JSON is required alongside verifying key override."
+                            .to_string(),
+                    )
+                } else {
+                    None
+                },
                 loaded_recipes_count: 0,
                 trust_tier: None,
             })
@@ -540,12 +746,14 @@ fn evaluate_oracle_verdict(
 }
 
 /// Runs a synthetic v0.2 Oracle scenario in `crates/sim` with an ephemeral signed registry.
+#[cfg(any(test, feature = "dev-sim"))]
 #[tauri::command]
 fn run_sim_oracle_scenario(scenario: SimOracleScenario) -> Result<SimOracleOutcome, String> {
     evaluate_sim_oracle_scenario(scenario).map_err(|err| err.to_string())
 }
 
 /// Runs a synthetic v0.3 Vault check (resumable download, corruption/truncation, archive safety, or backup/restore).
+#[cfg(any(test, feature = "dev-sim"))]
 #[tauri::command]
 fn run_sim_vault_check(scenario: SimVaultScenario) -> Result<SimVaultOutcome, String> {
     run_sim_vault_core(scenario).map_err(|err| err.to_string())
@@ -637,6 +845,7 @@ async fn verify_local_artifact_sha256(
 }
 
 /// Runs the offline `v0.8 Armor` security gate suite across all safety pillars.
+#[cfg(any(test, feature = "dev-sim"))]
 #[tauri::command]
 fn run_sim_armor_suite() -> Result<SimArmorSuiteReport, String> {
     run_sim_armor_suite_core()
@@ -656,6 +865,7 @@ fn export_opt_in_diagnostics(request: DiagnosticsRequest) -> Result<OptInDiagnos
 }
 
 /// Runs the `v0.9 Public beta` 100-run simulator suite & opt-in success-rate ledger off the UI thread.
+#[cfg(any(test, feature = "dev-sim"))]
 #[tauri::command]
 async fn run_sim_public_beta_suite(
     opt_in_installs: Option<u16>,
@@ -681,30 +891,35 @@ fn generate_incident_triage_report(
 #[tauri::command]
 fn check_registry_format_compatibility(
     bundle_json: String,
-    verifying_key_hex: String,
+    verifying_key_hex: Option<String>,
 ) -> Result<RegistryCompatibilityReport, String> {
     let trimmed_bundle = bundle_json.trim();
-    let trimmed_key = verifying_key_hex.trim();
-    if trimmed_bundle.is_empty() || trimmed_key.is_empty() {
-        return Err(
-            "Both signed registry bundle JSON and verifying public key hex are required."
-                .to_string(),
-        );
+    let trimmed_key = verifying_key_hex
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if trimmed_bundle.is_empty() {
+        return Err("Signed registry bundle JSON is required.".to_string());
     }
     if trimmed_bundle.len() > MAX_SIGNED_BUNDLE_BYTES {
         return Err("Signed registry bundle exceeds maximum allowed size of 4 MiB.".to_string());
     }
+    if trimmed_key.is_some() && !cfg!(feature = "dev-key-override") {
+        return Err(
+            "User-supplied verifying keys are rejected in production builds; compatibility checks require compiled-in pinned registry keys (UntrustedKey)."
+                .to_string(),
+        );
+    }
 
     let now_utc = current_utc_rfc3339()?;
-    let policy = RegistryTrustPolicy {
-        pinned_keys: Vec::new(),
-        revoked_key_ids: Vec::new(),
-        min_bundle_version: 1,
-        min_issued_at_utc: None,
-        current_time_utc: Some(now_utc),
-        allow_unpinned_custom_key: true,
+    let mut policy = RegistryTrustPolicy::production_pinned(Some(now_utc));
+    let supplied = if cfg!(feature = "dev-key-override") {
+        policy.allow_unpinned_custom_key = trimmed_key.is_some();
+        trimmed_key
+    } else {
+        None
     };
-    Registry::inspect_signed_bundle_compatibility(trimmed_bundle, Some(trimmed_key), &policy)
+    Registry::inspect_signed_bundle_compatibility(trimmed_bundle, supplied, &policy)
         .map_err(|err| err.to_string())
 }
 
@@ -715,13 +930,17 @@ fn check_registry_format_compatibility(
 #[tauri::command]
 fn verify_signed_update_manifest(
     manifest_json: String,
-    verifying_key_hex: String,
+    verifying_key_hex: Option<String>,
     platform: Option<String>,
 ) -> Result<VerifiedUpdatePlan, String> {
     if manifest_json.len() > MAX_SIGNED_BUNDLE_BYTES + 1024 {
         return Err("Signed update manifest exceeds maximum allowed size of 4 MiB.".to_string());
     }
-    if verifying_key_hex.len() > 256 {
+    let trimmed_key = verifying_key_hex
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if trimmed_key.is_some_and(|k| k.len() > 256) {
         return Err("Verifying key hex exceeds maximum allowed length.".to_string());
     }
     if platform.as_ref().is_some_and(|p| p.len() > 32) {
@@ -729,15 +948,17 @@ fn verify_signed_update_manifest(
     }
 
     let trimmed_manifest = manifest_json.trim();
-    let trimmed_key = verifying_key_hex.trim();
-    if trimmed_manifest.is_empty() || trimmed_key.is_empty() {
-        return Err(
-            "Both signed update manifest JSON and verifying public key hex are required."
-                .to_string(),
-        );
+    if trimmed_manifest.is_empty() {
+        return Err("Signed update manifest JSON is required.".to_string());
     }
     if trimmed_manifest.len() > MAX_SIGNED_BUNDLE_BYTES {
         return Err("Signed update manifest exceeds maximum allowed size of 4 MiB.".to_string());
+    }
+    if trimmed_key.is_some() && !cfg!(feature = "dev-key-override") {
+        return Err(
+            "User-supplied verifying keys are rejected in production builds; update manifests verify only against compiled-in pinned release keys (UpdateUntrustedKey)."
+                .to_string(),
+        );
     }
 
     let target_platform = match platform.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -745,25 +966,23 @@ fn verify_signed_update_manifest(
         None => UpdatePlatform::current_host(),
     };
     let now_utc = current_utc_rfc3339()?;
-    let policy = UpdateTrustPolicy {
-        pinned_keys: Vec::new(),
-        revoked_key_ids: Vec::new(),
-        current_app_version: env!("CARGO_PKG_VERSION").to_string(),
-        min_manifest_version: 1,
+    let mut policy = UpdateTrustPolicy::production_pinned(
+        env!("CARGO_PKG_VERSION"),
         target_platform,
-        allowed_hosts: DEFAULT_ALLOWED_UPDATE_HOSTS
-            .iter()
-            .map(|h| (*h).to_string())
-            .collect(),
-        allow_prerelease: false,
-        current_time_utc: Some(now_utc),
-        allow_unpinned_custom_key: true,
+        Some(now_utc),
+    );
+    let supplied = if cfg!(feature = "dev-key-override") {
+        policy.allow_unpinned_custom_key = trimmed_key.is_some();
+        trimmed_key
+    } else {
+        None
     };
-    verify_signed_update_manifest_core(trimmed_manifest, Some(trimmed_key), &policy)
+    verify_signed_update_manifest_core(trimmed_manifest, supplied, &policy)
         .map_err(|err| err.to_string())
 }
 
 /// Runs the `v1.0 GA` simulator suite (registry 1.0.0 compat, signed updater, zero-brick beta gate) off the UI thread.
+#[cfg(any(test, feature = "dev-sim"))]
 #[tauri::command]
 async fn run_sim_ga_readiness_suite() -> Result<SimGaReadinessReport, String> {
     tauri::async_runtime::spawn_blocking(run_sim_ga_readiness_suite_core)
@@ -772,12 +991,14 @@ async fn run_sim_ga_readiness_suite() -> Result<SimGaReadinessReport, String> {
 }
 
 /// Builds and dry-run validates a synthetic v0.4 Rehearsal plan.
+#[cfg(any(test, feature = "dev-sim"))]
 #[tauri::command]
 fn build_sim_rehearsal_plan(already_unlocked: bool) -> Result<SimRehearsalPlanDto, String> {
     build_sim_rehearsal_core(already_unlocked)
 }
 
 /// Runs a single simulated v0.4 Rehearsal (with optional fault injection and S12 consent gate).
+#[cfg(any(test, feature = "dev-sim"))]
 #[tauri::command]
 fn run_sim_rehearsal_single(
     already_unlocked: bool,
@@ -794,6 +1015,7 @@ fn run_sim_rehearsal_single(
 }
 
 /// Runs the exhaustive v0.4 Rehearsal matrix across every step and interruption/fault point.
+#[cfg(any(test, feature = "dev-sim"))]
 #[tauri::command]
 fn run_sim_rehearsal_matrix() -> Result<SimRehearsalMatrixReport, String> {
     run_exhaustive_rehearsal_fault_matrix()
@@ -801,12 +1023,38 @@ fn run_sim_rehearsal_matrix() -> Result<SimRehearsalMatrixReport, String> {
 
 /// Inspects attached USB bootloader/fastboot devices strictly read-only for v0.5 Lifeline.
 #[tauri::command]
-fn inspect_usb_fastboot_devices(use_simulator: bool) -> Result<SimUsbFastbootSnapshot, String> {
+fn inspect_usb_fastboot_devices(
+    app: tauri::AppHandle,
+    use_simulator: bool,
+) -> Result<UsbFastbootSnapshotDto, String> {
+    let data_root = app.path().app_local_data_dir().ok();
+    inspect_usb_fastboot_devices_with_root(use_simulator, data_root.as_deref())
+}
+
+fn inspect_usb_fastboot_devices_with_root(
+    use_simulator: bool,
+    data_root: Option<&Path>,
+) -> Result<UsbFastbootSnapshotDto, String> {
     if use_simulator {
-        return inspect_sim_lifeline_fastboot().map_err(|err| err.to_string());
+        #[cfg(any(test, feature = "dev-sim"))]
+        {
+            let sim_snapshot = inspect_sim_lifeline_fastboot().map_err(|err| err.to_string())?;
+            return Ok(UsbFastbootSnapshotDto {
+                devices: sim_snapshot.devices,
+                probe: sim_snapshot.probe,
+                note: sim_snapshot.note,
+            });
+        }
+        #[cfg(not(any(test, feature = "dev-sim")))]
+        {
+            return Err(
+                "Simulator mode is disabled in production builds (compile with --features dev-sim for simulation)."
+                    .to_string(),
+            );
+        }
     }
 
-    let transport = ProcessTransport::scout_readonly();
+    let transport = scout_transport_for_data_root(data_root);
     let devices = discover_fastboot_devices(&transport).map_err(|err| err.to_string())?;
     let probe = if let Some(first) = devices.first() {
         Some(
@@ -826,7 +1074,7 @@ fn inspect_usb_fastboot_devices(use_simulator: bool) -> Result<SimUsbFastbootSna
         )
     };
 
-    Ok(SimUsbFastbootSnapshot {
+    Ok(UsbFastbootSnapshotDto {
         devices,
         probe,
         note,
@@ -834,6 +1082,7 @@ fn inspect_usb_fastboot_devices(use_simulator: bool) -> Result<SimUsbFastbootSna
 }
 
 /// Runs a single simulated v0.5 Lifeline stock-recovery workflow in `crates/sim`.
+#[cfg(any(test, feature = "dev-sim"))]
 #[tauri::command]
 fn run_sim_lifeline_single(
     dry_run: bool,
@@ -844,12 +1093,14 @@ fn run_sim_lifeline_single(
 }
 
 /// Runs consecutive simulated v0.5 Lifeline stock-recovery runs alongside safety-gate checks.
+#[cfg(any(test, feature = "dev-sim"))]
 #[tauri::command]
 fn run_sim_lifeline_suite(runs: usize) -> Result<SimLifelineSuiteReport, String> {
     run_sim_lifeline_suite_core(runs)
 }
 
 /// Runs a single simulated v0.6 First Flight guided unlock & LineageOS workflow in `crates/sim`.
+#[cfg(any(test, feature = "dev-sim"))]
 #[tauri::command]
 fn run_sim_first_flight_single(
     dry_run: bool,
@@ -868,12 +1119,14 @@ fn run_sim_first_flight_single(
 }
 
 /// Runs consecutive simulated v0.6 First Flight runs (20/20 clean + fault/rollback gates).
+#[cfg(any(test, feature = "dev-sim"))]
 #[tauri::command]
 fn run_sim_first_flight_suite(installs: usize) -> Result<SimFirstFlightSuiteReport, String> {
     run_sim_first_flight_suite_core(installs)
 }
 
 /// Runs a simulated v0.7 Fleet per-family gate check (dry-run, carrier refusal, or fault injection).
+#[cfg(any(test, feature = "dev-sim"))]
 #[tauri::command]
 fn run_sim_fleet_family(
     family: DeviceFamily,
@@ -885,45 +1138,74 @@ fn run_sim_fleet_family(
 }
 
 /// Runs the full v0.7 Fleet simulator gate suite across Pixel, Motorola, and OnePlus Global.
+#[cfg(any(test, feature = "dev-sim"))]
 #[tauri::command]
 fn run_sim_fleet_suite() -> Result<SimFleetSuiteReport, String> {
     run_sim_fleet_suite_core()
 }
 
+#[cfg(any(test, feature = "dev-sim"))]
+fn configure_invoke_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder.invoke_handler(tauri::generate_handler![
+        get_runtime_mode,
+        get_platform_tools_status,
+        install_platform_tools,
+        run_sim_scan,
+        generate_pairing_qr,
+        discover_scout_devices,
+        pair_wireless_with_code,
+        pair_wireless_from_qr,
+        run_scout_scan,
+        evaluate_oracle_verdict,
+        run_sim_oracle_scenario,
+        run_sim_vault_check,
+        verify_local_artifact_sha256,
+        build_sim_rehearsal_plan,
+        run_sim_rehearsal_single,
+        run_sim_rehearsal_matrix,
+        inspect_usb_fastboot_devices,
+        run_sim_lifeline_single,
+        run_sim_lifeline_suite,
+        run_sim_first_flight_single,
+        run_sim_first_flight_suite,
+        run_sim_fleet_family,
+        run_sim_fleet_suite,
+        run_sim_armor_suite,
+        export_opt_in_diagnostics,
+        run_sim_public_beta_suite,
+        generate_incident_triage_report,
+        check_registry_format_compatibility,
+        verify_signed_update_manifest,
+        run_sim_ga_readiness_suite,
+    ])
+}
+
+#[cfg(not(any(test, feature = "dev-sim")))]
+fn configure_invoke_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Builder<tauri::Wry> {
+    builder.invoke_handler(tauri::generate_handler![
+        get_runtime_mode,
+        get_platform_tools_status,
+        install_platform_tools,
+        generate_pairing_qr,
+        discover_scout_devices,
+        pair_wireless_with_code,
+        pair_wireless_from_qr,
+        run_scout_scan,
+        evaluate_oracle_verdict,
+        verify_local_artifact_sha256,
+        inspect_usb_fastboot_devices,
+        export_opt_in_diagnostics,
+        generate_incident_triage_report,
+        check_registry_format_compatibility,
+        verify_signed_update_manifest,
+    ])
+}
+
 /// Launches the RomPilot Tauri 2 desktop application.
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
-    if let Err(err) = tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![
-            run_sim_scan,
-            generate_pairing_qr,
-            discover_scout_devices,
-            pair_wireless_with_code,
-            pair_wireless_from_qr,
-            run_scout_scan,
-            evaluate_oracle_verdict,
-            run_sim_oracle_scenario,
-            run_sim_vault_check,
-            verify_local_artifact_sha256,
-            build_sim_rehearsal_plan,
-            run_sim_rehearsal_single,
-            run_sim_rehearsal_matrix,
-            inspect_usb_fastboot_devices,
-            run_sim_lifeline_single,
-            run_sim_lifeline_suite,
-            run_sim_first_flight_single,
-            run_sim_first_flight_suite,
-            run_sim_fleet_family,
-            run_sim_fleet_suite,
-            run_sim_armor_suite,
-            export_opt_in_diagnostics,
-            run_sim_public_beta_suite,
-            generate_incident_triage_report,
-            check_registry_format_compatibility,
-            verify_signed_update_manifest,
-            run_sim_ga_readiness_suite,
-        ])
-        .run(tauri::generate_context!())
+    if let Err(err) =
+        configure_invoke_handler(tauri::Builder::default()).run(tauri::generate_context!())
     {
         panic!("error while running RomPilot desktop shell: {err}");
     }
@@ -932,14 +1214,16 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::{
-        build_sim_rehearsal_plan, discover_scout_devices, evaluate_oracle_verdict,
-        generate_pairing_qr, inspect_usb_fastboot_devices, pair_wireless_from_qr,
-        pair_wireless_with_code, run_scout_scan, run_sim_first_flight_single,
+        build_sim_rehearsal_plan, discover_scout_devices_with_root, evaluate_oracle_verdict,
+        generate_pairing_qr, get_platform_tools_status_in_dir, get_runtime_mode,
+        inspect_usb_fastboot_devices_with_root, pair_wireless_from_qr_with_root,
+        pair_wireless_with_code_with_root, run_scout_scan_with_root, run_sim_first_flight_single,
         run_sim_first_flight_suite, run_sim_fleet_family, run_sim_fleet_suite,
         run_sim_lifeline_single, run_sim_lifeline_suite, run_sim_oracle_scenario,
         run_sim_rehearsal_matrix, run_sim_rehearsal_single, run_sim_scan, run_sim_vault_check,
         verify_local_artifact_sha256,
     };
+    #[allow(unused_imports)]
     use executor::InterruptPoint;
     use registry::{BootloaderUnlockMethod, DeviceFamily};
     use sim::{SimFirstFlightFault, SimOracleScenario, SimVaultScenario, SimulatedPhone};
@@ -991,8 +1275,8 @@ mod tests {
 
     #[test]
     fn simulator_discovery_returns_mdns_service_and_simulator_note() {
-        let discovery =
-            discover_scout_devices(true).expect("simulator discovery should always succeed");
+        let discovery = discover_scout_devices_with_root(true, None)
+            .expect("simulator discovery should always succeed");
         assert!(discovery.devices.is_empty());
         assert_eq!(discovery.mdns_services.len(), 1);
         assert_eq!(
@@ -1007,8 +1291,13 @@ mod tests {
         let phone = SimulatedPhone::default();
 
         let dynamic_token = test_pairing_token(42123);
-        let qr_outcome = pair_wireless_from_qr("rompilot-dyn999".to_string(), dynamic_token, true)
-            .expect("simulator QR pairing should succeed");
+        let qr_outcome = pair_wireless_from_qr_with_root(
+            "rompilot-dyn999".to_string(),
+            dynamic_token,
+            true,
+            None,
+        )
+        .expect("simulator QR pairing should succeed");
         assert_eq!(qr_outcome.method, "qr_mdns");
         assert_eq!(qr_outcome.paired_endpoint, phone.pairing_endpoint);
         assert_eq!(
@@ -1016,11 +1305,12 @@ mod tests {
             Some(phone.connect_endpoint.as_str())
         );
 
-        let code_outcome = pair_wireless_with_code(
+        let code_outcome = pair_wireless_with_code_with_root(
             phone.pairing_endpoint.clone(),
             phone.pairing_code.clone(),
             None,
             true,
+            None,
         )
         .expect("simulator code pairing should succeed");
         assert_eq!(code_outcome.method, "pairing_code");
@@ -1029,8 +1319,13 @@ mod tests {
             Some(phone.connect_endpoint.as_str())
         );
 
-        let wrong_code =
-            pair_wireless_with_code(phone.pairing_endpoint, "000000".to_string(), None, true);
+        let wrong_code = pair_wireless_with_code_with_root(
+            phone.pairing_endpoint,
+            "000000".to_string(),
+            None,
+            true,
+            None,
+        );
         assert!(wrong_code.is_err());
     }
 
@@ -1038,8 +1333,8 @@ mod tests {
     fn simulator_scout_scan_produces_redacted_json_and_markdown_exports() {
         let raw_serial = SimulatedPhone::default().fake_serial;
 
-        let default_scan =
-            run_scout_scan(None, None, true).expect("default simulator scout scan should succeed");
+        let default_scan = run_scout_scan_with_root(None, None, true, None)
+            .expect("default simulator scout scan should succeed");
         assert!(!default_scan.report.hardware_verified);
         assert!(default_scan.report.read_only_verified);
         assert!(default_scan.report.redacted);
@@ -1052,10 +1347,11 @@ mod tests {
             .markdown_export
             .contains("# RomPilot Scout Report"));
 
-        let targeted_scan = run_scout_scan(
+        let targeted_scan = run_scout_scan_with_root(
             Some(SimulatedPhone::default().connect_endpoint),
             Some("qr_mdns".to_string()),
             true,
+            None,
         )
         .expect("targeted simulator scout scan should succeed");
         assert!(!targeted_scan.report.hardware_verified);
@@ -1071,7 +1367,8 @@ mod tests {
         assert!(!targeted_scan.json_export.contains(&raw_serial));
         assert!(!targeted_scan.markdown_export.contains(&raw_serial));
 
-        let unknown_target = run_scout_scan(Some("10.0.0.99:5555".to_string()), None, true);
+        let unknown_target =
+            run_scout_scan_with_root(Some("10.0.0.99:5555".to_string()), None, true, None);
         assert!(unknown_target.is_err());
     }
 
@@ -1082,15 +1379,41 @@ mod tests {
         assert_eq!(supported.assessment.verdict_kind, "Supported");
         assert!(supported.assessment.registry_verified);
 
-        let verified = evaluate_oracle_verdict(
+        let evaluated = evaluate_oracle_verdict(
             supported.profile.clone(),
             Some(supported.bundle_json.clone()),
             Some(supported.verifying_key_hex.clone()),
         )
         .expect("evaluate_oracle_verdict returns dto");
-        assert_eq!(verified.assessment.verdict_kind, "Supported");
-        assert!(verified.signature_error.is_none());
-        assert_eq!(verified.loaded_recipes_count, 3);
+
+        #[cfg(not(feature = "dev-key-override"))]
+        {
+            assert_eq!(evaluated.assessment.verdict_kind, "UnknownDevice");
+            assert!(!evaluated.assessment.registry_verified);
+            assert!(evaluated.signature_error.is_some());
+            assert_eq!(evaluated.loaded_recipes_count, 0);
+        }
+
+        #[cfg(feature = "dev-key-override")]
+        {
+            // Even when dev-key-override is compiled in, unpinned custom keys yield Unverified (never Supported).
+            assert_eq!(evaluated.assessment.verdict_kind, "Unverified");
+            assert!(!evaluated.assessment.registry_verified);
+            assert!(evaluated.signature_error.is_none());
+            assert_eq!(evaluated.loaded_recipes_count, 3);
+        }
+
+        // Without custom key in production (pinned keys unprovisioned), unknown bundle still fails closed.
+        let unpinned_rejected = evaluate_oracle_verdict(
+            supported.profile.clone(),
+            Some(supported.bundle_json.clone()),
+            None,
+        )
+        .expect("unpinned bundle returns fail-closed dto");
+        assert_eq!(unpinned_rejected.assessment.verdict_kind, "UnknownDevice");
+        assert!(!unpinned_rejected.assessment.registry_verified);
+        assert!(unpinned_rejected.signature_error.is_some());
+        assert_eq!(unpinned_rejected.loaded_recipes_count, 0);
 
         let tampered_bundle = supported.bundle_json.replace("SimOS", "TamperedOS");
         let rejected = evaluate_oracle_verdict(
@@ -1192,7 +1515,8 @@ mod tests {
 
     #[test]
     fn lifeline_commands_probe_usb_validate_dry_run_consent_and_five_runs() {
-        let fb = inspect_usb_fastboot_devices(true).expect("sim fastboot inspect succeeds");
+        let fb = inspect_usb_fastboot_devices_with_root(true, None)
+            .expect("sim fastboot inspect succeeds");
         assert_eq!(fb.devices.len(), 1);
         assert_eq!(fb.devices[0].display_target, "[REDACTED]");
         assert_eq!(
@@ -1411,12 +1735,25 @@ mod tests {
             Some(key_hex.clone()),
         )
         .expect("evaluate future bundle");
-        assert!(future_dto.signature_error.is_none());
-        assert_eq!(
-            future_dto.trust_tier,
-            Some(registry::TrustTier::CustomKeyUnpinned)
-        );
-        assert!(future_dto.loaded_recipes_count > 0);
+
+        #[cfg(not(feature = "dev-key-override"))]
+        {
+            assert!(future_dto.signature_error.is_some());
+            assert!(future_dto.trust_tier.is_none());
+            assert_eq!(future_dto.loaded_recipes_count, 0);
+            assert_eq!(future_dto.assessment.verdict_kind, "UnknownDevice");
+        }
+
+        #[cfg(feature = "dev-key-override")]
+        {
+            assert!(future_dto.signature_error.is_none());
+            assert_eq!(
+                future_dto.trust_tier,
+                Some(registry::TrustTier::CustomKeyUnpinned)
+            );
+            assert_eq!(future_dto.assessment.verdict_kind, "Unverified");
+            assert!(future_dto.loaded_recipes_count > 0);
+        }
 
         let expired_bundle = registry::SignedRegistryBundle::sign_with_metadata(
             "test-expiring-key",
@@ -1435,10 +1772,13 @@ mod tests {
                 .expect("evaluate returns fail-closed dto on expiry");
         assert_eq!(expired_dto.loaded_recipes_count, 0);
         assert!(expired_dto.trust_tier.is_none());
+        #[cfg(feature = "dev-key-override")]
         assert!(expired_dto
             .signature_error
             .as_deref()
             .is_some_and(|msg| msg.contains("expired")));
+        #[cfg(not(feature = "dev-key-override"))]
+        assert!(expired_dto.signature_error.is_some());
     }
 
     #[test]
@@ -1512,14 +1852,18 @@ mod tests {
         .expect("sign v1 bundle")
         .to_pretty_json()
         .expect("serialize");
-        let compat = super::check_registry_format_compatibility(v1_bundle, key_hex.clone())
-            .expect("v1 bundle compatibility passes");
-        assert_eq!(compat.versioned_recipes_count, 1);
-        assert!(compat.backwards_compatible);
+        let compat_res =
+            super::check_registry_format_compatibility(v1_bundle, Some(key_hex.clone()));
+        #[cfg(not(feature = "dev-key-override"))]
+        assert!(compat_res.is_err());
+        #[cfg(feature = "dev-key-override")]
+        {
+            let compat = compat_res.expect("v1 bundle compatibility passes under dev override");
+            assert_eq!(compat.versioned_recipes_count, 1);
+            assert!(compat.backwards_compatible);
+        }
 
-        assert!(
-            super::check_registry_format_compatibility("{}".to_string(), "".to_string()).is_err()
-        );
+        assert!(super::check_registry_format_compatibility("{}".to_string(), None).is_err());
 
         let installer = b"GA_INSTALLER_TEST_PAYLOAD";
         let digest = vault::Sha256::digest_hex(installer);
@@ -1550,14 +1894,19 @@ mod tests {
         .expect("update manifest signs")
         .to_pretty_json()
         .expect("serialize");
-        let plan = super::verify_signed_update_manifest(
+        let plan_res = super::verify_signed_update_manifest(
             upd_manifest,
-            key_hex.clone(),
+            Some(key_hex.clone()),
             Some("linux".to_string()),
-        )
-        .expect("valid upgrade verifies");
-        assert_eq!(plan.app_version, "1.0.0");
-        assert!(plan.needs_user_confirmation);
+        );
+        #[cfg(not(feature = "dev-key-override"))]
+        assert!(plan_res.is_err());
+        #[cfg(feature = "dev-key-override")]
+        {
+            let plan = plan_res.expect("valid upgrade verifies under dev override");
+            assert_eq!(plan.app_version, "1.0.0");
+            assert!(plan.needs_user_confirmation);
+        }
 
         // Downgrade/equal version relative to compiled CARGO_PKG_VERSION fails closed via IPC too.
         let same_ver = vault::SignedUpdateManifest::sign_with(
@@ -1576,7 +1925,7 @@ mod tests {
         .expect("serialize");
         assert!(super::verify_signed_update_manifest(
             same_ver,
-            key_hex.clone(),
+            Some(key_hex.clone()),
             Some("linux".to_string()),
         )
         .is_err());
@@ -1596,9 +1945,30 @@ mod tests {
         .expect("beta-ver signs")
         .to_pretty_json()
         .expect("serialize");
-        assert!(
-            super::verify_signed_update_manifest(beta_ver, key_hex, Some("linux".to_string()),)
-                .is_err()
-        );
+        assert!(super::verify_signed_update_manifest(
+            beta_ver,
+            Some(key_hex),
+            Some("linux".to_string())
+        )
+        .is_err());
+    }
+
+    #[test]
+    fn runtime_mode_and_platform_tools_status_fail_closed() {
+        let mode = get_runtime_mode();
+        assert_eq!(mode.app_version, env!("CARGO_PKG_VERSION"));
+        assert!(!mode.release_keys_provisioned);
+        assert!(!mode.update_keys_provisioned);
+
+        let dir =
+            std::env::temp_dir().join(format!("rompilot-desktop-pt-status-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create temp dir");
+        let status = get_platform_tools_status_in_dir(&dir).expect("status check succeeds");
+        assert!(!status.installed);
+        assert!(!status.license_accepted);
+        assert_eq!(status.revision, vault::PLATFORM_TOOLS_REVISION);
+        assert_eq!(status.license_terms_url, vault::ANDROID_SDK_TERMS_URL);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

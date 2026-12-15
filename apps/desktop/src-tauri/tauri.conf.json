@@ -13,7 +13,7 @@
     "windows": [
       {
         "label": "main",
-        "title": "RomPilot — v0.1 Scout (Read-Only Discovery)",
+        "title": "RomPilot 0.0.1 — Read-Only Phone Scout",
         "width": 1040,
         "height": 760
       }

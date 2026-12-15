@@ -5,16 +5,23 @@ export interface TranslationDictionary {
   languageLabel: string;
   languageEnglish: string;
   languageHindi: string;
+  developerModeToggleLabel: string;
+  developerModeOffNotice: string;
   activeModeLabel: string;
   modeSimulator: string;
   modeLive: string;
   liveModeNoticePrefix: string;
+  platformToolsHeading: string;
+  platformToolsLicenseLabel: string;
+  platformToolsInstallButton: string;
+  platformToolsInstallingButton: string;
   scoutLimitsHeading: string;
   pairingHeading: string;
   discoveryHeading: string;
   reportHeading: string;
   oracleHeading: string;
   vaultHeading: string;
+  diagnosticsHeading: string;
   rehearsalHeading: string;
   lifelineHeading: string;
   firstFlightHeading: string;
@@ -62,26 +69,36 @@ export interface TranslationDictionary {
 
 export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
   en: {
-    appSubtitle: 'Read-only wireless Android compatibility scout and evidence reporter',
+    appSubtitle:
+      'v0.0.1 Pre-Alpha — Read-Only Phone Scout (Wireless ADB Discovery, Fastboot Probe & SHA-256 Checks)',
     languageLabel: 'Language / भाषा:',
     languageEnglish: 'English',
     languageHindi: 'हिन्दी',
-    activeModeLabel: 'Active Mode:',
+    developerModeToggleLabel: 'Developer Mode (Simulator Only — OFF by default)',
+    developerModeOffNotice:
+      'Safe End-User Flow: read-only Scout discovery, offline signed-bundle checks, and artifact SHA-256 verification only. Real-phone bootloader unlock, backup restore, and flashing are NOT implemented yet.',
+    activeModeLabel: 'Active Transport:',
     modeSimulator: 'Simulator (crates/sim)',
-    modeLive: 'Live Wireless ADB (Real Hardware)',
+    modeLive: 'Live Wireless ADB (Read-Only)',
     liveModeNoticePrefix:
-      'Live Wireless ADB selected: real adb read-only commands run only when you click Pair, Discover, or Scan Device.',
-    scoutLimitsHeading: 'Architecture & Honest Limits',
+      'Live Read-Only Mode active: adb/fastboot run strictly via resolved absolute paths when you click Pair, Discover, Inspect USB, or Scan Device.',
+    platformToolsHeading: 'Google Android SDK Platform-Tools (r37.0.3)',
+    platformToolsLicenseLabel:
+      'I accept Google’s Android SDK License terms (https://developer.android.com/studio/terms) for downloading adb & fastboot.',
+    platformToolsInstallButton: 'Download & Verify Google Platform-Tools (r37.0.3)',
+    platformToolsInstallingButton: 'Downloading & Verifying SHA-256...',
+    scoutLimitsHeading: 'Read-Only Capabilities & Honest Scope',
     pairingHeading: 'Wireless Pairing (WIFI:T:ADB QR & Pairing Code)',
-    discoveryHeading: 'Device Discovery & Read-Only Scan',
-    reportHeading: 'Scan Report, Verdict & Export',
-    oracleHeading: 'v0.2 Oracle — Signed Registry & “Why” Verdict',
-    vaultHeading: 'v0.3 Vault — Verified Artifacts & Media Backup',
-    rehearsalHeading: 'v0.4 Rehearsal — Planner, Journal & Fault Injection',
-    lifelineHeading: 'v0.5 Lifeline — USB Transport & Stock Restore',
-    firstFlightHeading: 'v0.6 First Flight — Guided Unlock & Verified ROM Install',
-    fleetHeading: 'v0.7 Fleet — Multi-Family Device Recipes & Per-Family Gates',
-    armorHeading: 'v0.8 Armor — Threat Model, Signing & Opt-In Diagnostics',
+    discoveryHeading: 'Device Discovery, Read-Only USB Fastboot & Scan',
+    reportHeading: 'Redacted Scout Report & Offline Exports',
+    oracleHeading: 'Compatibility Verdict & Local Artifact / Update Verification',
+    vaultHeading: 'Local Artifact SHA-256 Check & Honest Backup Scope',
+    diagnosticsHeading: 'Opt-In Offline Diagnostics & Incident Triage (OFF by Default)',
+    rehearsalHeading: 'Simulator Only — Rehearsal Planner, Journal & Fault Injection',
+    lifelineHeading: 'Simulator Only — USB Stock Restore (Not Implemented on Hardware)',
+    firstFlightHeading: 'Simulator Only — Guided Unlock & ROM Install (Not Implemented on Hardware)',
+    fleetHeading: 'Simulator Only — Multi-Family Device Recipes & Gates',
+    armorHeading: 'Simulator Only — Threat Model & Security Gate Harness',
     vaultBackupNotice:
       'Media and shared files only (/sdcard/DCIM, Pictures, Documents, Download). Android app data, system settings, accounts, and keystore secrets are NOT backed up. Bootloader unlocking erases all data on the phone.',
     rehearsalConsent:
@@ -90,20 +107,20 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
       'I understand that restoring factory stock images over USB overwrites device partitions and erases user data; bootloader lock remains unlocked (S7) and no non-media app data is backed up.',
     firstFlightConsent:
       'I understand that unlocking the bootloader and installing LineageOS erases all apps and user files on this reference phone; verified stock restore images (S4) are on disk for automatic rollback.',
-    publicBetaHeading: 'v0.9 Public Beta — Bilingual UI (EN/हिन्दी), Success Rate & Incident Playbook',
+    publicBetaHeading: 'Simulator Only — Public Beta Ledger (100 Simulated Runs)',
     publicBetaHonestyNotice:
-      'Public Beta software delivers English + हिन्दी UI, offline opt-in success-rate accounting, P0–P2 Incident Playbook rules, and 100/100 simulated runs; 100 physical hardware opt-in installs and external human audit remain pending (0 real units tested).',
+      'Simulation harness only: 0 real physical beta installs have been executed. Production beta remains gated behind Step 2 hardware exit checks.',
     publicBetaRunButton: 'Run 100-Install Beta Success-Rate Simulation',
     publicBetaRunningButton: 'Running 100 Beta Runs...',
     incidentPlaybookHeading: 'Incident Response Playbook & Scrubbed Triage (OFF by Default)',
     incidentEmergencyRulesNotice:
-      'P0 Emergency Rules: (1) STOP ad-hoc writes immediately. (2) NEVER relock the bootloader (Invariant S7). (3) Recover strictly via your verified Lifeline stock image on disk (Invariant S4) or official vendor rescue guide.',
+      'P0 Emergency Rules: (1) STOP ad-hoc writes immediately. (2) NEVER relock the bootloader (Invariant S7). (3) Recover strictly via your verified stock image on disk (Invariant S4) or official vendor rescue guide.',
     incidentOptInLabel:
       'I opt in to build an offline, privacy-scrubbed incident triage report (never auto-uploaded)',
     incidentConsentRequiredError:
       'Incident report opt-in is OFF by default. Enable explicit consent above before building a scrubbed triage draft.',
     incidentSeverityLabel: 'Incident Severity',
-    incidentFamilyLabel: 'Beta Device Family',
+    incidentFamilyLabel: 'Device Family',
     incidentCodenameLabel: 'Device Codename',
     incidentStepLabel: 'Failing Step ID',
     incidentSymptomLabel: 'Observed Symptom (paths, IPs & custom tokens are scrubbed)',
@@ -114,43 +131,53 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
     betaPillLedgerStatus: 'Real Beta Opt-In Units: 0 (Sim 100 Ready)',
     betaPillLocales: 'UI Locales: English + हिन्दी',
     betaPillPlaybook: 'Incident Playbook: S7 & P0 Freeze Active',
-    gaHeading: 'v1.0 General Availability (GA) — Stable Registry 1.0.0, Signed Updater & Exit Gate',
+    gaHeading: 'Simulator Only — GA Readiness & Exit Gate Suite',
     gaHonestyNotice:
-      'v1.0 GA software freezes the 1.0.0 registry schema, enforces Ed25519 + SHA-256 anti-rollback auto-updates, and gates GA on zero unrecovered bricks in the final beta window. Production GA stays BLOCKED until 100 physical beta installs, external audit, and release signing secrets complete.',
-    gaRunButton: 'Run v1.0 GA Readiness Simulation',
-    gaRunningButton: 'Running v1.0 GA Readiness Suite...',
-    gaPillRegistry: 'Registry Format: 1.0.0 Frozen',
+      'Simulation harness only. Production releases remain blocked until real hardware exit gates, offline owner signing keys, and independent external security review are completed.',
+    gaRunButton: 'Run Simulator GA Readiness Suite',
+    gaRunningButton: 'Running Simulator GA Suite...',
+    gaPillRegistry: 'Registry Format: 1.0.0 Schema',
     gaPillUpdater: 'Auto-Update: Ed25519 + SemVer Monotonic',
-    gaPillGate: 'GA Exit Gate: Zero-Brick Beta Window',
-    gaUpdaterHeading: 'Offline Signed Auto-Update & Registry 1.0.0 Verifier',
-    gaUpdaterManifestLabel: 'Signed Update Manifest JSON (rompilot.update.v1) or Bundle JSON',
-    gaUpdaterKeyLabel: 'Ed25519 Verifying Public Key (64 hex chars)',
+    gaPillGate: 'Gate Status: Hardware & Keys Pending',
+    gaUpdaterHeading: 'Offline Signed Auto-Update & Registry Bundle Verifier (Pinned Keys)',
+    gaUpdaterManifestLabel: 'Signed Update Manifest JSON (rompilot.update.v1) or Registry Bundle JSON',
+    gaUpdaterKeyLabel: 'Optional Dev-Override Ed25519 Key (64 hex chars; rejected in release)',
     gaUpdaterCheckButton: 'Verify Signed Update Manifest',
     gaUpdaterCheckingButton: 'Verifying Update Manifest...',
     gaRegistryCheckButton: 'Check Registry 1.0.0 Compatibility',
     gaRegistryCheckingButton: 'Checking Registry Compatibility...',
   },
   hi: {
-    appSubtitle: 'रीड-ऑनली वायरलेस Android संगतता जाँचकर्ता और प्रमाण-आधारित रिपोर्ट उपकरण',
+    appSubtitle:
+      'v0.0.1 प्री-अल्फ़ा — रीड-ऑनली फ़ोन स्काउट (वायरलेस ADB जांच, फ़ास्टबूट प्रोब और SHA-256 सत्यापन)',
     languageLabel: 'Language / भाषा:',
     languageEnglish: 'English',
     languageHindi: 'हिन्दी',
+    developerModeToggleLabel: 'डेवलपर मोड (केवल सिम्युलेटर — डिफ़ॉल्ट बंद)',
+    developerModeOffNotice:
+      'सुरक्षित सामान्य उपयोग: केवल रीड-ऑनली स्काउट जांच, ऑफ़लाइन हस्ताक्षरित बंडल सत्यापन और फ़ाइल SHA-256 जांच सक्रिय हैं। वास्तविक फ़ोन पर अनलॉक, रिस्टोर या फ़्लैशिंग अभी लागू नहीं है।',
     activeModeLabel: 'सक्रिय मोड:',
     modeSimulator: 'सिम्युलेटर (crates/sim)',
-    modeLive: 'लाइव वायरलेस ADB (वास्तविक फ़ोन)',
+    modeLive: 'लाइव वायरलेस ADB (रीड-ऑनली)',
     liveModeNoticePrefix:
-      'लाइव वायरलेस ADB चुना गया है: वास्तविक रीड-ऑनली adb कमांड केवल Pair, Discover, या Scan Device दबाने पर ही चलते हैं।',
-    scoutLimitsHeading: 'आर्किटेक्चर और स्पष्ट सीमाएँ',
+      'लाइव रीड-ऑनली मोड सक्रिय है: Pair, Discover, Inspect USB या Scan Device दबाने पर केवल सत्यापित पूर्ण पाथ से adb/fastboot चलते हैं।',
+    platformToolsHeading: 'Google Android SDK Platform-Tools (r37.0.3)',
+    platformToolsLicenseLabel:
+      'मैं adb और fastboot डाउनलोड करने के लिए Google की Android SDK लाइसेंस शर्तों (https://developer.android.com/studio/terms) को स्वीकार करता/करती हूँ।',
+    platformToolsInstallButton: 'Google Platform-Tools (r37.0.3) डाउनलोड व सत्यापित करें',
+    platformToolsInstallingButton: 'डाउनलोड व SHA-256 जांच जारी...',
+    scoutLimitsHeading: 'रीड-ऑनली क्षमताएँ और स्पष्ट सीमाएँ',
     pairingHeading: 'वायरलेस पेयरिंग (WIFI:T:ADB QR और पेयरिंग कोड)',
-    discoveryHeading: 'डिवाइस खोज और रीड-ऑनली स्कैन',
-    reportHeading: 'स्कैन रिपोर्ट, निर्णय और निर्यात',
-    oracleHeading: 'v0.2 ओरेकल — हस्ताक्षरित रजिस्ट्री और “क्यों” निर्णय',
-    vaultHeading: 'v0.3 वॉल्ट — सत्यापित फ़ाइलें और मीडिया बैकअप',
-    rehearsalHeading: 'v0.4 रिहर्सल — योजना, जर्नल और फ़ॉल्ट परीक्षण',
-    lifelineHeading: 'v0.5 लाइफ़लाइन — USB परिवहन और स्टॉक पुनर्स्थापना',
-    firstFlightHeading: 'v0.6 फ़र्स्ट फ़्लाइट — अनलॉक मार्गदर्शन और सत्यापित ROM इंस्टॉल',
-    fleetHeading: 'v0.7 फ़्लीट — मल्टी-फ़ैमिली रेसिपी और सुरक्षा द्वार',
-    armorHeading: 'v0.8 आर्मर — थ्रेट मॉडल, साइनिंग और ऑप्ट-इन डायग्नोस्टिक्स',
+    discoveryHeading: 'डिवाइस खोज, रीड-ऑनली USB फ़ास्टबूट व स्कैन',
+    reportHeading: 'गोपनीयता-शोधित स्काउट रिपोर्ट व ऑफ़लाइन निर्यात',
+    oracleHeading: 'संगतता निर्णय और स्थानीय फ़ाइल / अपडेट सत्यापन',
+    vaultHeading: 'स्थानीय फ़ाइल SHA-256 जांच व स्पष्ट बैकअप सीमा',
+    diagnosticsHeading: 'ऑप्ट-इन ऑफ़लाइन डायग्नोस्टिक्स व इन्सिडेंट प्लेबुक (डिफ़ॉल्ट बंद)',
+    rehearsalHeading: 'केवल सिम्युलेटर — रिहर्सल योजना, जर्नल व फ़ॉल्ट परीक्षण',
+    lifelineHeading: 'केवल सिम्युलेटर — USB स्टॉक रिस्टोर (हार्डवेयर पर अभी लागू नहीं)',
+    firstFlightHeading: 'केवल सिम्युलेटर — अनलॉक व ROM इंस्टॉल (हार्डवेयर पर अभी लागू नहीं)',
+    fleetHeading: 'केवल सिम्युलेटर — मल्टी-फ़ैमिली रेसिपी व सुरक्षा द्वार',
+    armorHeading: 'केवल सिम्युलेटर — थ्रेट मॉडल व सुरक्षा परीक्षण सूट',
     vaultBackupNotice:
       'केवल मीडिया और साझा फ़ाइलें (/sdcard/DCIM, Pictures, Documents, Download)। Android ऐप डेटा, सिस्टम सेटिंग्स, खाते और कीस्टोर कुंजियाँ बैकअप नहीं होतीं। बूटलोडर अनलॉक करने से फ़ोन का पूरा डेटा मिट जाता है।',
     rehearsalConsent:
@@ -159,20 +186,20 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
       'मैं समझता/समझती हूँ कि USB के माध्यम से फ़ैक्टरी स्टॉक इमेज पुनर्स्थापित करने पर पार्टीशन ओवरराइट होते हैं और उपयोगकर्ता डेटा मिट जाता है; बूटलोडर अनलॉक रहता है (नियम S7) और गैर-मीडिया ऐप डेटा बैकअप नहीं होता।',
     firstFlightConsent:
       'मैं समझता/समझती हूँ कि बूटलोडर अनलॉक करने और LineageOS इंस्टॉल करने से इस संदर्भ फ़ोन के सभी ऐप और उपयोगकर्ता फ़ाइलें मिट जाएँगी; स्वचालित रोलबैक के लिए सत्यापित स्टॉक इमेज (नियम S4) डिस्क पर मौजूद हैं।',
-    publicBetaHeading: 'v0.9 पब्लिक बीटा — द्विभाषी UI (EN/हिन्दी), सफलता दर और इन्सिडेंट प्लेबुक',
+    publicBetaHeading: 'केवल सिम्युलेटर — पब्लिक बीटा लेजर (100 सिम्युलेटेड रन)',
     publicBetaHonestyNotice:
-      'पब्लिक बीटा सॉफ़्टवेयर में अंग्रेज़ी + हिन्दी UI, ऑफ़लाइन ऑप्ट-इन सफलता-दर खाता, P0–P2 इन्सिडेंट प्लेबुक नियम और 100/100 सिम्युलेटर रन शामिल हैं; वास्तविक फ़ोन पर 100 ऑप्ट-इन इंस्टॉल और बाहरी ऑडिट अभी शेष हैं (0 वास्तविक उपकरण परीक्षित)।',
+      'यह केवल सिम्युलेटर परीक्षण है: 0 वास्तविक उपकरणों पर बीटा इंस्टॉल चलाया गया है।',
     publicBetaRunButton: '100-इंस्टॉल बीटा सफलता-दर सिम्युलेशन चलाएँ',
     publicBetaRunningButton: '100 बीटा रन चल रहे हैं...',
     incidentPlaybookHeading: 'इन्सिडेंट प्रतिक्रिया प्लेबुक और गोपनीयता-शोधित रिपोर्ट (डिफ़ॉल्ट बंद)',
     incidentEmergencyRulesNotice:
-      'P0 आपातकालीन नियम: (1) तुरंत मैन्युअल राइट कमांड रोकें। (2) बूटलोडर को कभी री-लॉक न करें (नियम S7)। (3) केवल डिस्क पर सत्यापित Lifeline स्टॉक इमेज (नियम S4) या आधिकारिक निर्माता गाइड से रिकवरी करें।',
+      'P0 आपातकालीन नियम: (1) तुरंत मैन्युअल राइट कमांड रोकें। (2) बूटलोडर को कभी री-लॉक न करें (नियम S7)। (3) केवल डिस्क पर सत्यापित स्टॉक इमेज (नियम S4) या आधिकारिक निर्माता गाइड से रिकवरी करें।',
     incidentOptInLabel:
       'मैं ऑफ़लाइन, गोपनीयता-शोधित इन्सिडेंट ट्राइएज रिपोर्ट तैयार करने की सहमति देता/देती हूँ (कोई स्वचालित अपलोड नहीं)',
     incidentConsentRequiredError:
       'इन्सिडेंट रिपोर्ट ऑप्ट-इन डिफ़ॉल्ट रूप से बंद है। रिपोर्ट बनाने से पहले ऊपर स्पष्ट सहमति चुनें।',
     incidentSeverityLabel: 'इन्सिडेंट गंभीरता',
-    incidentFamilyLabel: 'बीटा डिवाइस परिवार',
+    incidentFamilyLabel: 'डिवाइस परिवार',
     incidentCodenameLabel: 'डिवाइस कोडनेम',
     incidentStepLabel: 'विफल चरण ID',
     incidentSymptomLabel: 'लक्षण विवरण (पाथ, IP और गुप्त टोकन स्वतः हटाए जाते हैं)',
@@ -183,17 +210,17 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
     betaPillLedgerStatus: 'वास्तविक बीटा ऑप्ट-इन: 0 (सिम 100 तैयार)',
     betaPillLocales: 'UI भाषाएँ: English + हिन्दी',
     betaPillPlaybook: 'इन्सिडेंट प्लेबुक: S7 व P0 फ़्रीज़ सक्रिय',
-    gaHeading: 'v1.0 सामान्य उपलब्धता (GA) — स्थिर रजिस्ट्री 1.0.0, हस्ताक्षरित अपडेटर व निकास द्वार',
+    gaHeading: 'केवल सिम्युलेटर — GA तत्परता परीक्षण सूट',
     gaHonestyNotice:
-      'v1.0 GA सॉफ़्टवेयर 1.0.0 रजिस्ट्री प्रारूप स्थिर करता है, Ed25519 + SHA-256 एंटी-रोलबैक ऑटो-अपडेट लागू करता है, और अंतिम बीटा विंडो में शून्य अनरिकवर्ड ब्रिक की शर्त रखता है। 100 वास्तविक बीटा इंस्टॉल, बाहरी ऑडिट व साइनिंग कुंजियों तक प्रोडक्शन GA बंद रहेगा।',
-    gaRunButton: 'v1.0 GA तत्परता सिम्युलेशन चलाएँ',
-    gaRunningButton: 'v1.0 GA तत्परता जाँच चल रही है...',
+      'यह केवल सिम्युलेटर परीक्षण है। वास्तविक हार्डवेयर परीक्षण, ऑफ़लाइन साइनिंग कुंजियाँ और स्वतंत्र ऑडिट पूरा होने तक रिलीज़ रुकी रहेगी।',
+    gaRunButton: 'सिम्युलेटर GA तत्परता जाँच चलाएँ',
+    gaRunningButton: 'सिम्युलेटर GA जांच चल रही है...',
     gaPillRegistry: 'रजिस्ट्री प्रारूप: 1.0.0 स्थिर',
     gaPillUpdater: 'ऑटो-अपडेट: Ed25519 + SemVer मोनोटोनिक',
-    gaPillGate: 'GA निकास द्वार: शून्य-ब्रिक बीटा विंडो',
-    gaUpdaterHeading: 'ऑफ़लाइन हस्ताक्षरित ऑटो-अपडेट और रजिस्ट्री 1.0.0 सत्यापनकर्ता',
-    gaUpdaterManifestLabel: 'हस्ताक्षरित अपडेट मैनिफ़ेस्ट JSON (rompilot.update.v1) या बंडल JSON',
-    gaUpdaterKeyLabel: 'Ed25519 सत्यापन पब्लिक कुंजी (64 हेक्स अक्षर)',
+    gaPillGate: 'स्थिति: हार्डवेयर व कुंजियाँ शेष',
+    gaUpdaterHeading: 'ऑफ़लाइन हस्ताक्षरित ऑटो-अपडेट व रजिस्ट्री 1.0.0 सत्यापनकर्ता (पिन की हुई कुंजियाँ)',
+    gaUpdaterManifestLabel: 'हस्ताक्षरित अपडेट मैनिफ़ेस्ट JSON (rompilot.update.v1) या रजिस्ट्री बंडल JSON',
+    gaUpdaterKeyLabel: 'वैकल्पिक देव-ओवरराइड कुंजी (रिलीज़ बिल्ड में अस्वीकृत)',
     gaUpdaterCheckButton: 'हस्ताक्षरित अपडेट सत्यापित करें',
     gaUpdaterCheckingButton: 'अपडेट सत्यापन जारी...',
     gaRegistryCheckButton: 'रजिस्ट्री 1.0.0 संगतता जाँचें',

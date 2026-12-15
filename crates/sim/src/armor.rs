@@ -317,7 +317,7 @@ pub fn run_sim_armor_suite() -> Result<SimArmorSuiteReport, String> {
     let passed_count = checks.iter().filter(|c| c.passed).count();
     Ok(SimArmorSuiteReport {
         summary: format!(
-            "v0.8 Armor security gates passed: {passed_count}/{} (0 open internal P0/P1; external audit & physical hardware pending).",
+            "Simulator Armor gates passed: {passed_count}/{} synthetic checks (owner offline keys, clean Windows, & external audit remain pending).",
             checks.len()
         ),
         checks,

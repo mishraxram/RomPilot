@@ -16,4 +16,5 @@ transport.workspace = true
 vault.workspace = true
 
 [dev-dependencies]
+registry = { path = "../registry", features = ["test-signing"] }
 verdict.workspace = true
