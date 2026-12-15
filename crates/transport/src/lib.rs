@@ -1,8 +1,11 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 use serde::{Deserialize, Serialize};
+use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::fmt;
 use std::io::Read;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::{Duration, Instant};
 use thiserror::Error;
@@ -795,11 +798,13 @@ pub trait Transport {
     fn execute(&self, spec: &CommandSpec) -> Result<CommandOutput, TransportError>;
 }
 
-/// Production [`Transport`] that spawns `adb` or `fastboot` directly via argument arrays.
-#[derive(Debug, Clone, Copy)]
+/// Production [`Transport`] that spawns `adb` or `fastboot` directly via argument arrays
+/// using resolved absolute executable paths (never bare names or CWD lookups).
+#[derive(Debug, Clone)]
 pub struct ProcessTransport {
     timeout: Duration,
     scout_only: bool,
+    managed_platform_tools_dir: Option<PathBuf>,
 }
 
 impl Default for ProcessTransport {
@@ -807,6 +812,7 @@ impl Default for ProcessTransport {
         Self {
             timeout: DEFAULT_COMMAND_TIMEOUT,
             scout_only: false,
+            managed_platform_tools_dir: None,
         }
     }
 }
@@ -817,6 +823,7 @@ impl ProcessTransport {
         Self {
             timeout,
             scout_only: false,
+            managed_platform_tools_dir: None,
         }
     }
 
@@ -825,6 +832,16 @@ impl ProcessTransport {
         Self {
             timeout: DEFAULT_COMMAND_TIMEOUT,
             scout_only: true,
+            managed_platform_tools_dir: None,
+        }
+    }
+
+    /// Creates a Scout-restricted [`ProcessTransport`] pinned to a managed `platform-tools` directory.
+    pub fn scout_readonly_with_dir(dir: impl Into<PathBuf>) -> Self {
+        Self {
+            timeout: DEFAULT_COMMAND_TIMEOUT,
+            scout_only: true,
+            managed_platform_tools_dir: Some(dir.into()),
         }
     }
 
@@ -833,6 +850,7 @@ impl ProcessTransport {
         Self {
             timeout: LIFELINE_COMMAND_TIMEOUT,
             scout_only: false,
+            managed_platform_tools_dir: None,
         }
     }
 
@@ -841,7 +859,14 @@ impl ProcessTransport {
         Self {
             timeout,
             scout_only: true,
+            managed_platform_tools_dir: None,
         }
+    }
+
+    /// Restricts executable resolution strictly to `dir` (must be an absolute directory).
+    pub fn with_platform_tools_dir(mut self, dir: impl Into<PathBuf>) -> Self {
+        self.managed_platform_tools_dir = Some(dir.into());
+        self
     }
 
     /// Returns whether this transport enforces the Scout read-only allowlist.
@@ -853,6 +878,164 @@ impl ProcessTransport {
     pub fn timeout(&self) -> Duration {
         self.timeout
     }
+
+    /// Returns the managed `platform-tools` directory if explicitly pinned.
+    pub fn managed_platform_tools_dir(&self) -> Option<&Path> {
+        self.managed_platform_tools_dir.as_deref()
+    }
+}
+
+/// Returns the platform-specific executable file name (`adb` / `adb.exe`).
+pub fn platform_executable_name(program: TransportProgram) -> &'static str {
+    #[cfg(windows)]
+    {
+        match program {
+            TransportProgram::Adb => "adb.exe",
+            TransportProgram::Fastboot => "fastboot.exe",
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        program.binary_name()
+    }
+}
+
+fn is_executable_regular_file(meta: &std::fs::Metadata) -> bool {
+    if !meta.file_type().is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        meta.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+/// Resolves `program` to an absolute, non-CWD executable file path.
+///
+/// When `managed_dir` is `Some`, ONLY that directory is inspected and symlinks are refused.
+/// When `managed_dir` is `None`, only strictly absolute, non-CWD `PATH` directories are searched.
+pub fn resolve_trusted_executable(
+    program: TransportProgram,
+    managed_dir: Option<&Path>,
+) -> Result<PathBuf, TransportError> {
+    let cwd = std::env::current_dir().ok();
+    let path_env = std::env::var_os("PATH");
+    resolve_executable_with_env(program, managed_dir, path_env.as_deref(), cwd.as_deref())
+}
+
+fn resolve_executable_with_env(
+    program: TransportProgram,
+    managed_dir: Option<&Path>,
+    path_env: Option<&OsStr>,
+    cwd: Option<&Path>,
+) -> Result<PathBuf, TransportError> {
+    let exe_name = platform_executable_name(program);
+    let canonical_cwd = cwd.and_then(|dir| std::fs::canonicalize(dir).ok());
+
+    if let Some(dir) = managed_dir {
+        if dir.as_os_str().is_empty() || !dir.is_absolute() {
+            return Err(TransportError::SpawnFailed(format!(
+                "{exe_name}: managed platform-tools directory must be an absolute path"
+            )));
+        }
+        let dir_meta = std::fs::symlink_metadata(dir).map_err(|err| {
+            TransportError::SpawnFailed(format!(
+                "{exe_name}: cannot inspect managed directory '{}': {err}",
+                dir.display()
+            ))
+        })?;
+        if dir_meta.file_type().is_symlink() || !dir_meta.file_type().is_dir() {
+            return Err(TransportError::SpawnFailed(format!(
+                "{exe_name}: managed directory '{}' must be a non-symlink directory",
+                dir.display()
+            )));
+        }
+        let canonical_dir = std::fs::canonicalize(dir).map_err(|err| {
+            TransportError::SpawnFailed(format!(
+                "{exe_name}: cannot canonicalize managed directory '{}': {err}",
+                dir.display()
+            ))
+        })?;
+        if canonical_cwd.as_deref() == Some(canonical_dir.as_path()) {
+            return Err(TransportError::SpawnFailed(format!(
+                "{exe_name}: refusing to resolve executable from current working directory"
+            )));
+        }
+
+        let candidate = canonical_dir.join(exe_name);
+        let file_meta = std::fs::symlink_metadata(&candidate).map_err(|err| {
+            TransportError::SpawnFailed(format!(
+                "{exe_name}: missing in managed platform-tools '{}': {err}",
+                canonical_dir.display()
+            ))
+        })?;
+        if file_meta.file_type().is_symlink() || !is_executable_regular_file(&file_meta) {
+            return Err(TransportError::SpawnFailed(format!(
+                "{exe_name}: target '{}' must be an executable non-symlink file",
+                candidate.display()
+            )));
+        }
+        let canonical_bin = std::fs::canonicalize(&candidate).map_err(|err| {
+            TransportError::SpawnFailed(format!(
+                "{exe_name}: failed to canonicalize '{}': {err}",
+                candidate.display()
+            ))
+        })?;
+        if !canonical_bin.is_absolute() || canonical_bin.parent() != Some(canonical_dir.as_path()) {
+            return Err(TransportError::SpawnFailed(format!(
+                "{exe_name}: resolved path escaped managed platform-tools directory"
+            )));
+        }
+        return Ok(canonical_bin);
+    }
+
+    let raw_path = path_env.ok_or_else(|| {
+        TransportError::SpawnFailed(format!(
+            "{exe_name}: PATH is not set and managed platform-tools is not installed"
+        ))
+    })?;
+    let mut visited = HashSet::new();
+    for entry in std::env::split_paths(raw_path) {
+        if entry.as_os_str().is_empty() || !entry.is_absolute() {
+            continue;
+        }
+        let Ok(canonical_dir) = std::fs::canonicalize(&entry) else {
+            continue;
+        };
+        if !visited.insert(canonical_dir.clone()) {
+            continue;
+        }
+        if canonical_cwd.as_deref() == Some(canonical_dir.as_path()) {
+            continue;
+        }
+        let candidate = canonical_dir.join(exe_name);
+        let Ok(meta) = std::fs::metadata(&candidate) else {
+            continue;
+        };
+        if !is_executable_regular_file(&meta) {
+            continue;
+        }
+        let Ok(canonical_bin) = std::fs::canonicalize(&candidate) else {
+            continue;
+        };
+        if !canonical_bin.is_absolute()
+            || canonical_bin
+                .parent()
+                .is_some_and(|parent| canonical_cwd.as_deref() == Some(parent))
+        {
+            continue;
+        }
+        return Ok(canonical_bin);
+    }
+
+    Err(TransportError::SpawnFailed(format!(
+        "{exe_name}: executable not found in verified absolute non-CWD PATH entries; install Google platform-tools first"
+    )))
 }
 
 impl Transport for ProcessTransport {
@@ -861,14 +1044,24 @@ impl Transport for ProcessTransport {
             spec.validate_scout_safe()?;
         }
 
-        let bin = spec.program.binary_name();
-        let mut child = std::process::Command::new(bin)
+        let resolved_bin =
+            resolve_trusted_executable(spec.program, self.managed_platform_tools_dir.as_deref())?;
+        if !resolved_bin.is_absolute() {
+            return Err(TransportError::SpawnFailed(format!(
+                "{}: resolved binary path must be absolute",
+                spec.program.binary_name()
+            )));
+        }
+
+        let mut child = std::process::Command::new(&resolved_bin)
             .args(&spec.args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())
             .spawn()
-            .map_err(|err| TransportError::SpawnFailed(format!("{bin}: {err}")))?;
+            .map_err(|err| {
+                TransportError::SpawnFailed(format!("{}: {err}", resolved_bin.display()))
+            })?;
 
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
@@ -898,7 +1091,7 @@ impl Transport for ProcessTransport {
 
         if !status.success() {
             return Err(TransportError::NonZeroExit {
-                program: bin.to_string(),
+                program: resolved_bin.display().to_string(),
                 code: status_code,
                 stderr,
             });
@@ -1503,5 +1696,125 @@ mod tests {
                 "malformed unlock key '{bad_key}' must be rejected"
             );
         }
+    }
+
+    #[test]
+    fn resolve_executable_refuses_relative_cwd_and_symlinks() {
+        use super::{platform_executable_name, resolve_executable_with_env, TransportProgram};
+        use std::ffi::OsString;
+        use std::fs::{self, OpenOptions};
+        use std::io::Write;
+
+        let root =
+            std::env::temp_dir().join(format!("rompilot-transport-resolve-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        let cwd_dir = root.join("cwd");
+        let managed_dir = root.join("managed");
+        let fallback_dir = root.join("system_bin");
+        fs::create_dir_all(&cwd_dir).expect("create cwd dir");
+        fs::create_dir_all(&managed_dir).expect("create managed dir");
+        fs::create_dir_all(&fallback_dir).expect("create fallback dir");
+
+        let adb_name = platform_executable_name(TransportProgram::Adb);
+        let write_fake_bin = |dir: &std::path::Path| {
+            let path = dir.join(adb_name);
+            let mut file = OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&path)
+                .expect("create fake binary");
+            file.write_all(b"#!/bin/sh\nexit 0\n")
+                .expect("write fake binary");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(&path, fs::Permissions::from_mode(0o755))
+                    .expect("chmod fake binary");
+            }
+            path
+        };
+
+        // Put a decoy adb executable directly in CWD.
+        let _cwd_decoy = write_fake_bin(&cwd_dir);
+
+        // 1. Relative managed_dir is strictly refused.
+        assert!(matches!(
+            ProcessTransport::scout_readonly_with_dir("relative/platform-tools")
+                .execute(&CommandSpec::adb_devices()),
+            Err(TransportError::SpawnFailed(_))
+        ));
+
+        // 2. PATH pointing only to `.` or CWD refuses CWD decoy.
+        let path_only_cwd = std::env::join_paths([std::path::Path::new("."), cwd_dir.as_path()])
+            .expect("join PATH");
+        assert!(matches!(
+            resolve_executable_with_env(
+                TransportProgram::Adb,
+                None,
+                Some(path_only_cwd.as_os_str()),
+                Some(cwd_dir.as_path()),
+            ),
+            Err(TransportError::SpawnFailed(_))
+        ));
+
+        // 3. Managed dir equal to CWD is refused even if binary is executable.
+        assert!(matches!(
+            resolve_executable_with_env(
+                TransportProgram::Adb,
+                Some(cwd_dir.as_path()),
+                None,
+                Some(cwd_dir.as_path()),
+            ),
+            Err(TransportError::SpawnFailed(_))
+        ));
+
+        // 4. Relative PATH entry is skipped while legitimate absolute non-CWD dir succeeds.
+        let expected_fallback =
+            fs::canonicalize(write_fake_bin(&fallback_dir)).expect("canonical fallback");
+        let path_mixed: OsString = std::env::join_paths([
+            std::path::Path::new("relative_tools"),
+            cwd_dir.as_path(),
+            fallback_dir.as_path(),
+        ])
+        .expect("join mixed PATH");
+        let resolved_fallback = resolve_executable_with_env(
+            TransportProgram::Adb,
+            None,
+            Some(path_mixed.as_os_str()),
+            Some(cwd_dir.as_path()),
+        )
+        .expect("fallback absolute dir resolves");
+        assert_eq!(resolved_fallback, expected_fallback);
+        assert!(resolved_fallback.is_absolute());
+
+        // 5. Explicit managed_dir resolves strictly to canonical managed binary and refuses symlinks.
+        let expected_managed =
+            fs::canonicalize(write_fake_bin(&managed_dir)).expect("canonical managed");
+        let resolved_managed = resolve_executable_with_env(
+            TransportProgram::Adb,
+            Some(managed_dir.as_path()),
+            None,
+            Some(cwd_dir.as_path()),
+        )
+        .expect("managed dir resolves");
+        assert_eq!(resolved_managed, expected_managed);
+
+        #[cfg(unix)]
+        {
+            let fastboot_link = managed_dir.join("fastboot");
+            std::os::unix::fs::symlink(&expected_managed, &fastboot_link)
+                .expect("create test symlink");
+            assert!(matches!(
+                resolve_executable_with_env(
+                    TransportProgram::Fastboot,
+                    Some(managed_dir.as_path()),
+                    None,
+                    Some(cwd_dir.as_path()),
+                ),
+                Err(TransportError::SpawnFailed(_))
+            ));
+        }
+
+        let _ = fs::remove_dir_all(&root);
     }
 }

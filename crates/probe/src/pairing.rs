@@ -1,5 +1,6 @@
 use crate::{ProbeError, TransportMode};
 use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
 use std::fmt;
 use transport::{CommandSpec, Transport, ADB_SIDELOAD_STATE_LABEL};
 
@@ -115,10 +116,19 @@ pub enum DeviceConnectionState {
     Device,
     Offline,
     Unauthorized,
+    Authorizing,
+    NoPermissions,
     Recovery,
     Sideload,
     Bootloader,
     Unknown(String),
+}
+
+/// Output from [`discover_devices_dedup`] including count of merged duplicate endpoints.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiscoveryDedupOutcome {
+    pub devices: Vec<DiscoveredDevice>,
+    pub merged_duplicates_count: usize,
 }
 
 /// Device entry parsed from `adb devices -l` with privacy-redacted display target.
@@ -210,6 +220,16 @@ pub fn parse_adb_devices(stdout: &str) -> Result<Vec<DiscoveredDevice>, ProbeErr
             "device" => DeviceConnectionState::Device,
             "offline" => DeviceConnectionState::Offline,
             "unauthorized" => DeviceConnectionState::Unauthorized,
+            "authorizing" => DeviceConnectionState::Authorizing,
+            "no" => {
+                if tokens.clone().next() == Some("permissions") {
+                    let _ = tokens.next();
+                    DeviceConnectionState::NoPermissions
+                } else {
+                    DeviceConnectionState::Unknown("no".to_string())
+                }
+            }
+            "no permissions" => DeviceConnectionState::NoPermissions,
             "recovery" => DeviceConnectionState::Recovery,
             s if s == ADB_SIDELOAD_STATE_LABEL => DeviceConnectionState::Sideload,
             "bootloader" => DeviceConnectionState::Bootloader,
@@ -325,10 +345,122 @@ pub fn parse_mdns_services(stdout: &str) -> Result<Vec<MdnsService>, ProbeError>
     Ok(services)
 }
 
-/// Lists attached and wirelessly connected ADB devices using `adb devices -l`.
+/// Lists attached and wirelessly connected ADB devices using `adb devices -l`,
+/// merging duplicate USB + Wi-Fi endpoints sharing the same hardware serial (preferring USB).
 pub fn discover_devices(transport: &dyn Transport) -> Result<Vec<DiscoveredDevice>, ProbeError> {
+    Ok(discover_devices_dedup(transport)?.devices)
+}
+
+/// Lists attached and wirelessly connected ADB devices with in-memory serial deduplication.
+///
+/// When the same hardware serial appears over both USB and Wi-Fi, keeps one entry preferring
+/// USB (`!is_wireless`). Raw hardware serials are resolved transiently in memory only and never
+/// placed into [`DiscoveredDevice`], display targets, or errors.
+pub fn discover_devices_dedup(
+    transport: &dyn Transport,
+) -> Result<DiscoveryDedupOutcome, ProbeError> {
     let output = transport.execute(&CommandSpec::adb_devices())?;
-    parse_adb_devices(&output.stdout)
+    let parsed = parse_adb_devices(&output.stdout)?;
+    Ok(deduplicate_devices_by_serial(transport, parsed))
+}
+
+fn deduplicate_devices_by_serial(
+    transport: &dyn Transport,
+    devices: Vec<DiscoveredDevice>,
+) -> DiscoveryDedupOutcome {
+    if devices.len() <= 1 {
+        return DiscoveryDedupOutcome {
+            devices,
+            merged_duplicates_count: 0,
+        };
+    }
+
+    let serial_keys: Vec<Option<String>> = devices
+        .iter()
+        .map(|dev| resolve_ephemeral_serial(transport, dev))
+        .collect();
+
+    let mut serial_to_index: HashMap<String, usize> = HashMap::new();
+    let mut result: Vec<DiscoveredDevice> = Vec::with_capacity(devices.len());
+    let mut merged_duplicates_count = 0usize;
+
+    for (dev, serial_opt) in devices.into_iter().zip(serial_keys) {
+        if let Some(serial) = serial_opt {
+            if let Some(&existing_idx) = serial_to_index.get(&serial) {
+                merged_duplicates_count += 1;
+                if device_preference_rank(&dev) > device_preference_rank(&result[existing_idx]) {
+                    let prev = std::mem::replace(&mut result[existing_idx], dev);
+                    fill_missing_metadata(&mut result[existing_idx], &prev);
+                } else {
+                    fill_missing_metadata(&mut result[existing_idx], &dev);
+                }
+                continue;
+            }
+            serial_to_index.insert(serial, result.len());
+        }
+        result.push(dev);
+    }
+
+    DiscoveryDedupOutcome {
+        devices: result,
+        merged_duplicates_count,
+    }
+}
+
+fn resolve_ephemeral_serial(transport: &dyn Transport, dev: &DiscoveredDevice) -> Option<String> {
+    if dev.state == DeviceConnectionState::Device {
+        if let Ok(spec) = CommandSpec::adb_getprop_for(Some(&dev.target), "ro.serialno") {
+            if let Ok(out) = transport.execute(&spec) {
+                let serial = out.stdout.trim();
+                if !serial.is_empty() && !serial.chars().any(|c| c == '\u{FFFD}' || c.is_control())
+                {
+                    return Some(serial.to_string());
+                }
+            }
+        }
+    }
+
+    if !dev.is_wireless
+        && dev.state != DeviceConnectionState::NoPermissions
+        && !dev.target.contains('?')
+        && !dev.target.starts_with("emulator-")
+    {
+        return Some(dev.target.clone());
+    }
+
+    extract_adb_tls_serial(&dev.target)
+}
+
+fn extract_adb_tls_serial(target: &str) -> Option<String> {
+    let base = target
+        .strip_prefix("adb-")?
+        .strip_suffix("._adb-tls-connect._tcp")?;
+    let (serial, suffix) = base.rsplit_once('-')?;
+    if serial.is_empty() || suffix.is_empty() {
+        return None;
+    }
+    Some(serial.to_string())
+}
+
+fn device_preference_rank(dev: &DiscoveredDevice) -> u8 {
+    match (!dev.is_wireless, dev.state == DeviceConnectionState::Device) {
+        (true, true) => 4,
+        (false, true) => 3,
+        (true, false) => 2,
+        (false, false) => 1,
+    }
+}
+
+fn fill_missing_metadata(dst: &mut DiscoveredDevice, src: &DiscoveredDevice) {
+    if dst.product.is_none() {
+        dst.product.clone_from(&src.product);
+    }
+    if dst.model.is_none() {
+        dst.model.clone_from(&src.model);
+    }
+    if dst.device.is_none() {
+        dst.device.clone_from(&src.device);
+    }
 }
 
 /// Lists advertised wireless ADB mDNS endpoints using `adb mdns services`.
@@ -456,7 +588,7 @@ fn endpoint_host(endpoint: &str) -> Option<&str> {
     endpoint.rsplit_once(':').map(|(host, _)| host)
 }
 
-fn is_host_port(value: &str) -> bool {
+pub(crate) fn is_host_port(value: &str) -> bool {
     let Some((host, port_str)) = value.rsplit_once(':') else {
         return false;
     };
@@ -692,6 +824,95 @@ mod tests {
         assert_eq!(devices[3].display_target, "[REDACTED]");
         assert_eq!(devices[3].state, DeviceConnectionState::Unauthorized);
         assert_eq!(redact_target("USB12345"), "[REDACTED]");
+    }
+
+    #[test]
+    fn parses_all_adb_connection_states_including_real_linux_no_permissions_and_authorizing() {
+        let stdout = concat!(
+            "List of devices attached\n",
+            "0123456789ABCDEF\tdevice usb:1-2 product:flame model:Pixel_4 device:flame transport_id:1\n",
+            "????????????\tno permissions (user in plugdev group?); see [http://developer.android.com/tools/device.html] usb:1-3\n",
+            "USB999NOPERM\tno permissions (verify udev rules); see [http://developer.android.com/tools/device.html]\n",
+            "USB999AUTH\tauthorizing usb:1-4 transport_id:4\n",
+            "USB999OFFLINE\toffline usb:1-5 transport_id:5\n",
+            "USB999UNAUTH\tunauthorized usb:1-6 transport_id:6\n",
+            "USB999REC\trecovery usb:1-7 transport_id:7\n",
+            "USB999SIDE\tsideload usb:1-8 transport_id:8\n",
+            "USB999BOOT\tbootloader usb:1-9 transport_id:9\n",
+        );
+
+        let devices = parse_adb_devices(stdout).expect("every adb state line must parse");
+        assert_eq!(devices.len(), 9);
+        assert_eq!(devices[0].state, DeviceConnectionState::Device);
+        assert_eq!(devices[0].transport_mode, TransportMode::UsbAdb);
+        assert_eq!(devices[1].state, DeviceConnectionState::NoPermissions);
+        assert_eq!(devices[1].display_target, "[REDACTED]");
+        assert!(!devices[1].is_wireless);
+        assert_eq!(devices[2].state, DeviceConnectionState::NoPermissions);
+        assert_eq!(devices[2].display_target, "[REDACTED]");
+        assert_eq!(devices[3].state, DeviceConnectionState::Authorizing);
+        assert_eq!(devices[4].state, DeviceConnectionState::Offline);
+        assert_eq!(devices[5].state, DeviceConnectionState::Unauthorized);
+        assert_eq!(devices[6].state, DeviceConnectionState::Recovery);
+        assert_eq!(devices[7].state, DeviceConnectionState::Sideload);
+        assert_eq!(devices[8].state, DeviceConnectionState::Bootloader);
+        assert_eq!(devices[8].transport_mode, TransportMode::Fastboot);
+    }
+
+    #[test]
+    fn merges_usb_and_wifi_entries_by_serial_preferring_usb_without_exposing_serial() {
+        let adb_stdout = concat!(
+            "List of devices attached\n",
+            "192.168.1.42:41234\tdevice product:bluejay model:Pixel_6a device:bluejay transport_id:2\n",
+            "USBSECRET01\tdevice usb:1-2 product:bluejay model:Pixel_6a device:bluejay transport_id:1\n",
+            "adb-USBSECRET01-ab12cd._adb-tls-connect._tcp\tdevice product:bluejay model:Pixel_6a device:bluejay transport_id:3\n",
+            "192.168.1.99:37777\tdevice product:oriole model:Pixel_6 device:oriole transport_id:4\n",
+        );
+        let transport = QueuedTransport::new(vec![
+            Ok(CommandOutput {
+                status_code: 0,
+                stdout: adb_stdout.to_string(),
+                stderr: String::new(),
+            }),
+            // 192.168.1.42:41234 ro.serialno
+            Ok(CommandOutput {
+                status_code: 0,
+                stdout: "USBSECRET01\n".to_string(),
+                stderr: String::new(),
+            }),
+            // USBSECRET01 ro.serialno
+            Ok(CommandOutput {
+                status_code: 0,
+                stdout: "USBSECRET01\n".to_string(),
+                stderr: String::new(),
+            }),
+            // adb-USBSECRET01-ab12cd ro.serialno
+            Ok(CommandOutput {
+                status_code: 0,
+                stdout: "USBSECRET01\n".to_string(),
+                stderr: String::new(),
+            }),
+            // 192.168.1.99:37777 ro.serialno
+            Ok(CommandOutput {
+                status_code: 0,
+                stdout: "USBOTHER99\n".to_string(),
+                stderr: String::new(),
+            }),
+        ]);
+
+        let outcome = super::discover_devices_dedup(&transport).expect("dedup discovery works");
+        assert_eq!(outcome.merged_duplicates_count, 2);
+        assert_eq!(outcome.devices.len(), 2);
+        assert_eq!(outcome.devices[0].transport_mode, TransportMode::UsbAdb);
+        assert!(!outcome.devices[0].is_wireless);
+        assert_eq!(outcome.devices[0].display_target, "[REDACTED]");
+        assert_eq!(outcome.devices[1].target, "192.168.1.99:37777");
+        assert!(outcome.devices[1].is_wireless);
+        let debug_dump = format!("{:?}", outcome.devices);
+        assert!(
+            !debug_dump.contains("USBOTHER99"),
+            "distinct wireless phone serial must never leak"
+        );
     }
 
     #[test]

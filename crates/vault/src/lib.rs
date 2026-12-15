@@ -1,11 +1,18 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
 pub mod archive;
+pub mod platform_tools;
 pub mod sha256;
 pub mod updater;
 
 pub use archive::{
     extract_entries_safely, validate_archive_member_path, ArchiveEntry, ArchiveEntryKind,
+};
+pub use platform_tools::{
+    android_sdk_license_prompt, check_platform_tools_status, install_platform_tools,
+    platform_tools_artifact_for, AndroidSdkLicensePrompt, PlatformToolsArtifactSpec,
+    PlatformToolsStatus, ReqwestBlockingFetcher, ANDROID_SDK_LICENSE_ID, ANDROID_SDK_TERMS_URL,
+    PLATFORM_TOOLS_ALLOWED_HOSTS, PLATFORM_TOOLS_REVISION,
 };
 pub use sha256::{hash_open_file, hash_path, Sha256};
 pub use updater::{
@@ -70,6 +77,10 @@ pub enum VaultError {
     UpdateReplayOrDowngrade(String),
     #[error("invalid update manifest: {0}")]
     InvalidUpdateManifest(String),
+    #[error(
+        "Google Android SDK License must be explicitly accepted before downloading platform-tools"
+    )]
+    LicenseNotAccepted,
 }
 
 /// Validated HTTPS download source bound to an allowlisted host and signed SHA-256 digest.

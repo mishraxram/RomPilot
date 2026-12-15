@@ -1,6 +1,6 @@
 # D-001: Wi-Fi for discovery only; USB for flashing
 
-- **Status:** Accepted (technical constraint)
+- **Status:** Amended by [`D-010`](./0010-wired-usb-and-wifi-discovery-usb-only-flashing.md) (discovery over USB or Wi-Fi; flashing over USB only)
 - **Date:** 2026-12-14
 
 ## Context

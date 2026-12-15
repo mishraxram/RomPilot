@@ -19,9 +19,10 @@ pub use diagnostics::{
     DIAGNOSTICS_PRIVACY_NOTICE, DIAGNOSTICS_SCHEMA_VERSION,
 };
 pub use pairing::{
-    discover_devices, discover_mdns_services, pair_and_connect_with_code, pair_from_qr_mdns,
-    parse_adb_devices, parse_mdns_services, redact_target, DeviceConnectionState, DiscoveredDevice,
-    MdnsService, MdnsServiceType, PairingOutcome, PairingQrPayload,
+    discover_devices, discover_devices_dedup, discover_mdns_services, pair_and_connect_with_code,
+    pair_from_qr_mdns, parse_adb_devices, parse_mdns_services, redact_target,
+    DeviceConnectionState, DiscoveredDevice, DiscoveryDedupOutcome, MdnsService, MdnsServiceType,
+    PairingOutcome, PairingQrPayload,
 };
 pub use qr::render_qr_svg;
 pub use report::{ScoutEvidenceItem, ScoutReport};
@@ -157,29 +158,43 @@ pub fn scan_read_only_for(
     target: Option<&str>,
     mode: TransportMode,
 ) -> Result<ProbeReport, ProbeError> {
+    scan_read_only_for_inner(transport, target, mode)
+}
+
+fn scan_read_only_for_inner(
+    transport: &dyn Transport,
+    target: Option<&str>,
+    mode: TransportMode,
+) -> Result<ProbeReport, ProbeError> {
     let mut properties = BTreeMap::new();
     let mut warnings = Vec::new();
 
-    let codename = query_prop_for(transport, target, "ro.product.device", &mut properties)?
+    let codename = query_prop_for(transport, target, "ro.product.device", &mut properties)
+        .map_err(|err| scrub_and_map_scan_error(err, target, &properties))?
         .ok_or(ProbeError::MissingRequiredField("codename"))?;
-    let model = query_prop_for(transport, target, "ro.product.model", &mut properties)?
+    let model = query_prop_for(transport, target, "ro.product.model", &mut properties)
+        .map_err(|err| scrub_and_map_scan_error(err, target, &properties))?
         .ok_or(ProbeError::MissingRequiredField("model"))?;
 
-    let sku = query_prop_for(transport, target, "ro.boot.hardware.sku", &mut properties)?;
+    let sku = query_prop_for(transport, target, "ro.boot.hardware.sku", &mut properties)
+        .map_err(|err| scrub_and_map_scan_error(err, target, &properties))?;
     let android_version = query_prop_for(
         transport,
         target,
         "ro.build.version.release",
         &mut properties,
-    )?;
+    )
+    .map_err(|err| scrub_and_map_scan_error(err, target, &properties))?;
     let security_patch = query_prop_for(
         transport,
         target,
         "ro.build.version.security_patch",
         &mut properties,
-    )?;
+    )
+    .map_err(|err| scrub_and_map_scan_error(err, target, &properties))?;
 
-    let flash_locked = query_prop_for(transport, target, "ro.boot.flash.locked", &mut properties)?;
+    let flash_locked = query_prop_for(transport, target, "ro.boot.flash.locked", &mut properties)
+        .map_err(|err| scrub_and_map_scan_error(err, target, &properties))?;
     let bootloader_unlocked = match flash_locked.as_deref() {
         Some("0") => Some(true),
         Some("1") => Some(false),
@@ -196,7 +211,8 @@ pub fn scan_read_only_for(
         }
     };
 
-    let ab_prop = query_prop_for(transport, target, "ro.build.ab_update", &mut properties)?;
+    let ab_prop = query_prop_for(transport, target, "ro.build.ab_update", &mut properties)
+        .map_err(|err| scrub_and_map_scan_error(err, target, &properties))?;
     let ab_slots = match ab_prop.as_deref() {
         Some("true") => Some(true),
         Some("false") => Some(false),
@@ -208,14 +224,18 @@ pub fn scan_read_only_for(
         None => None,
     };
 
-    let _serial = query_prop_for(transport, target, "ro.serialno", &mut properties)?;
+    let _serial = query_prop_for(transport, target, "ro.serialno", &mut properties)
+        .map_err(|err| scrub_and_map_scan_error(err, target, &properties))?;
 
     for &extra_key in EXTRA_READ_ONLY_PROPS {
-        let _ = query_prop_for(transport, target, extra_key, &mut properties)?;
+        let _ = query_prop_for(transport, target, extra_key, &mut properties)
+            .map_err(|err| scrub_and_map_scan_error(err, target, &properties))?;
     }
 
     let battery_spec = CommandSpec::adb_dumpsys_battery_for(target)?;
-    let battery_output = transport.execute(&battery_spec)?;
+    let battery_output = transport
+        .execute(&battery_spec)
+        .map_err(|err| scrub_and_map_scan_error(ProbeError::Transport(err), target, &properties))?;
     let battery_percent = Some(parse_battery_level(&battery_output.stdout)?);
 
     warnings.push("Anti-rollback index requires fastboot verification".to_string());
@@ -499,6 +519,43 @@ fn query_fastboot_var(
     }
 
     Ok(None)
+}
+
+fn scrub_and_map_scan_error(
+    err: ProbeError,
+    target: Option<&str>,
+    properties: &BTreeMap<String, String>,
+) -> ProbeError {
+    match err {
+        ProbeError::Transport(TransportError::NonZeroExit {
+            program,
+            code,
+            mut stderr,
+        }) => {
+            let lower = stderr.to_ascii_lowercase();
+            if lower.contains("not found")
+                || lower.contains("offline")
+                || lower.contains("closed")
+                || lower.contains("disconnected")
+                || lower.contains("no devices")
+            {
+                return ProbeError::Transport(TransportError::Disconnected);
+            }
+            let mut secrets = collect_raw_secrets(properties);
+            if let Some(raw_target) = target {
+                if !pairing::is_host_port(raw_target) && !raw_target.is_empty() {
+                    secrets.push(raw_target.to_string());
+                }
+            }
+            scrub_secrets_in_text(&mut stderr, &secrets);
+            ProbeError::Transport(TransportError::NonZeroExit {
+                program,
+                code,
+                stderr,
+            })
+        }
+        other => other,
+    }
 }
 
 pub(crate) fn scrub_secrets_in_text(text: &mut String, secrets: &[String]) -> bool {
@@ -875,5 +932,55 @@ mod tests {
                 "malformed Motorola unlock output must fail closed: {bad:?}"
             );
         }
+    }
+
+    struct MidScanDisconnectTransport {
+        serial: &'static str,
+    }
+
+    impl Transport for MidScanDisconnectTransport {
+        fn execute(&self, spec: &CommandSpec) -> Result<CommandOutput, TransportError> {
+            let args = spec.args();
+            if args.last().map(String::as_str) == Some("ro.product.device") {
+                return Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: "flame\n".to_string(),
+                    stderr: String::new(),
+                });
+            }
+            if args.last().map(String::as_str) == Some("ro.product.model") {
+                return Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: "Pixel 4\n".to_string(),
+                    stderr: String::new(),
+                });
+            }
+            Err(TransportError::NonZeroExit {
+                program: "adb".to_string(),
+                code: 1,
+                stderr: format!("adb: device '{}' not found", self.serial),
+            })
+        }
+    }
+
+    #[test]
+    fn scan_read_only_for_fails_closed_without_partial_report_on_mid_scan_disconnect() {
+        let transport = MidScanDisconnectTransport {
+            serial: "USBSECRET_DISCONNECT",
+        };
+        let err = super::scan_read_only_for(
+            &transport,
+            Some("USBSECRET_DISCONNECT"),
+            TransportMode::UsbAdb,
+        )
+        .expect_err("mid-scan USB disconnect must return Err rather than partial ProbeReport");
+        assert!(matches!(
+            err,
+            ProbeError::Transport(TransportError::Disconnected)
+        ));
+        assert!(
+            !err.to_string().contains("USBSECRET_DISCONNECT"),
+            "disconnect error must never expose hardware serial"
+        );
     }
 }

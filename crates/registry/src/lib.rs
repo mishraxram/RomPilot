@@ -1,8 +1,14 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
-pub mod crypto;
+#[cfg(all(feature = "dev-key-override", not(debug_assertions)))]
+compile_error!("dev-key-override cannot be enabled in release builds (`not(debug_assertions)`)");
 
-pub use crypto::{CryptoError, EphemeralSigningKey, VerifyingKey};
+pub mod crypto;
+pub mod pinned_keys;
+
+#[cfg(any(test, feature = "test-signing"))]
+pub use crypto::EphemeralSigningKey;
+pub use crypto::{CryptoError, VerifyingKey};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use thiserror::Error;
@@ -208,6 +214,20 @@ impl Default for RegistryTrustPolicy {
             min_bundle_version: 1,
             min_issued_at_utc: None,
             current_time_utc: None,
+            allow_unpinned_custom_key: false,
+        }
+    }
+}
+
+impl RegistryTrustPolicy {
+    /// Constructs the fail-closed production trust policy using compiled-in pinned keys and revocations.
+    pub fn production_pinned(current_time_utc: Option<String>) -> Self {
+        Self {
+            pinned_keys: crate::pinned_keys::production_registry_pinned_keys(),
+            revoked_key_ids: crate::pinned_keys::production_registry_revoked_key_ids(),
+            min_bundle_version: 1,
+            min_issued_at_utc: None,
+            current_time_utc,
             allow_unpinned_custom_key: false,
         }
     }
@@ -454,6 +474,7 @@ impl SignedRegistryBundle {
     }
 
     /// Validates `recipes`, serializes them canonically, and signs the bundle offline (`bundle_version = 1`).
+    #[cfg(any(test, feature = "test-signing"))]
     pub fn sign_with(
         key_id: impl Into<String>,
         issued_at: impl Into<String>,
@@ -465,6 +486,7 @@ impl SignedRegistryBundle {
 
     /// Validates `recipes`, metadata (`key_id`, RFC 3339 UTC `issued_at`/`expires_at`, `bundle_version`),
     /// and signs the bundle offline.
+    #[cfg(any(test, feature = "test-signing"))]
     pub fn sign_with_metadata(
         key_id: impl Into<String>,
         issued_at: impl Into<String>,
@@ -502,6 +524,8 @@ impl SignedRegistryBundle {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Registry {
     signature_status: SignatureStatus,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    trust_tier: Option<TrustTier>,
     key_id: Option<String>,
     issued_at: Option<String>,
     bundle_version: Option<u64>,
@@ -520,6 +544,7 @@ impl Registry {
     pub fn empty() -> Self {
         Self {
             signature_status: SignatureStatus::Unverified,
+            trust_tier: None,
             key_id: None,
             issued_at: None,
             bundle_version: None,
@@ -533,6 +558,7 @@ impl Registry {
     pub fn from_verified_recipes(recipes: Vec<DeviceRecipe>) -> Self {
         Self {
             signature_status: SignatureStatus::Verified,
+            trust_tier: None,
             key_id: None,
             issued_at: None,
             bundle_version: None,
@@ -544,9 +570,18 @@ impl Registry {
     /// Verifies `bundle`'s Ed25519 signature against `verifying_key` BEFORE parsing recipes.
     ///
     /// Never downgrades to unsigned: any signature, metadata, JSON, or schema failure returns `Err`.
+    #[cfg(any(test, feature = "test-signing"))]
     pub fn from_signed_bundle(
         bundle: &SignedRegistryBundle,
         verifying_key: &VerifyingKey,
+    ) -> Result<Self, RegistryError> {
+        Self::verify_signed_bundle_with_tier(bundle, verifying_key, None)
+    }
+
+    fn verify_signed_bundle_with_tier(
+        bundle: &SignedRegistryBundle,
+        verifying_key: &VerifyingKey,
+        trust_tier: Option<TrustTier>,
     ) -> Result<Self, RegistryError> {
         if bundle.schema_version != REGISTRY_BUNDLE_SCHEMA_VERSION {
             return Err(RegistryError::InvalidBundle(format!(
@@ -573,6 +608,7 @@ impl Registry {
 
         Ok(Self {
             signature_status: SignatureStatus::Verified,
+            trust_tier,
             key_id: Some(bundle.key_id.clone()),
             issued_at: Some(bundle.issued_at.clone()),
             bundle_version: Some(bundle.bundle_version),
@@ -582,6 +618,7 @@ impl Registry {
     }
 
     /// Parses and verifies a JSON-encoded [`SignedRegistryBundle`] using a hex verifying key.
+    #[cfg(any(test, feature = "test-signing"))]
     pub fn from_signed_bundle_json(
         bundle_json: &str,
         verifying_key_hex: &str,
@@ -636,7 +673,8 @@ impl Registry {
                 }
             }
             (pinned_vk, TrustTier::PinnedProductionKey)
-        } else if policy.allow_unpinned_custom_key {
+        } else if cfg!(any(test, feature = "dev-key-override")) && policy.allow_unpinned_custom_key
+        {
             let key_hex = supplied_key_hex.ok_or(RegistryError::UnverifiedSignature)?;
             let custom_vk = VerifyingKey::from_hex(key_hex.trim())
                 .map_err(|_| RegistryError::UnverifiedSignature)?;
@@ -679,7 +717,7 @@ impl Registry {
             )));
         }
 
-        let registry = Self::from_signed_bundle(&bundle, &vk)?;
+        let registry = Self::verify_signed_bundle_with_tier(&bundle, &vk, Some(trust_tier))?;
         Ok((registry, trust_tier))
     }
 
@@ -737,6 +775,11 @@ impl Registry {
     /// Returns the trust status of this registry instance.
     pub fn signature_status(&self) -> SignatureStatus {
         self.signature_status
+    }
+
+    /// Returns the provenance tier (`PinnedProductionKey` vs `CustomKeyUnpinned`) when loaded via policy.
+    pub fn trust_tier(&self) -> Option<TrustTier> {
+        self.trust_tier
     }
 
     /// Returns the signing key identifier if loaded from a signed bundle.
@@ -1470,6 +1513,34 @@ mod tests {
         assert!(matches!(
             Registry::inspect_signed_bundle_compatibility(&bundle_json, None, &no_clock_policy),
             Err(RegistryError::ReplayOrExpired(_))
+        ));
+    }
+
+    #[test]
+    fn production_pinned_policy_rejects_unknown_key_bundle() {
+        let unknown_signer = ephemeral_test_signer(77);
+        let bundle = SignedRegistryBundle::sign_with(
+            "rogue-unpinned-key",
+            "2026-12-15T00:00:00Z",
+            &[synthetic_recipe()],
+            &unknown_signer,
+        )
+        .expect("bundle signs for adversarial test");
+        let bundle_json = bundle.to_pretty_json().expect("serializes");
+        let policy =
+            RegistryTrustPolicy::production_pinned(Some("2026-12-15T12:00:00Z".to_string()));
+
+        assert!(matches!(
+            Registry::from_signed_bundle_with_policy(
+                &bundle_json,
+                Some(&unknown_signer.verifying_key().to_hex()),
+                &policy,
+            ),
+            Err(RegistryError::UntrustedKey(ref kid)) if kid == "rogue-unpinned-key"
+        ));
+        assert!(matches!(
+            Registry::from_signed_bundle_with_policy(&bundle_json, None, &policy),
+            Err(RegistryError::UntrustedKey(ref kid)) if kid == "rogue-unpinned-key"
         ));
     }
 }

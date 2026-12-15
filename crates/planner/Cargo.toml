@@ -11,3 +11,6 @@ registry.workspace = true
 serde.workspace = true
 thiserror.workspace = true
 verdict.workspace = true
+
+[dev-dependencies]
+registry = { path = "../registry", features = ["test-signing"] }

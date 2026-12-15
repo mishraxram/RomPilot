@@ -3,7 +3,7 @@
 use probe::DeviceProfile;
 use registry::{
     BootloaderUnlockMethod, DeviceFamily, DeviceRecipe, Registry, RomEntry, SignatureStatus,
-    UnlockPolicy,
+    TrustTier, UnlockPolicy,
 };
 use serde::{Deserialize, Serialize};
 
@@ -38,6 +38,10 @@ pub enum Verdict {
         reason: String,
         evidence: Vec<EvidenceItem>,
     },
+    Unverified {
+        reason: String,
+        evidence: Vec<EvidenceItem>,
+    },
 }
 
 /// Structured "Why" explanation for UI presentation alongside matched recipe metadata.
@@ -68,6 +72,7 @@ impl Verdict {
             Self::UnlockBlocked { .. } => "UnlockBlocked",
             Self::NoVerifiedRom { .. } => "NoVerifiedRom",
             Self::UnknownDevice { .. } => "UnknownDevice",
+            Self::Unverified { .. } => "Unverified",
         }
     }
 
@@ -80,7 +85,8 @@ impl Verdict {
             Self::NeedsPrerequisite { reason, .. }
             | Self::UnlockBlocked { reason, .. }
             | Self::NoVerifiedRom { reason, .. }
-            | Self::UnknownDevice { reason, .. } => reason.as_str(),
+            | Self::UnknownDevice { reason, .. }
+            | Self::Unverified { reason, .. } => reason.as_str(),
         }
     }
 
@@ -91,7 +97,8 @@ impl Verdict {
             | Self::NeedsPrerequisite { evidence, .. }
             | Self::UnlockBlocked { evidence, .. }
             | Self::NoVerifiedRom { evidence, .. }
-            | Self::UnknownDevice { evidence, .. } => evidence.as_slice(),
+            | Self::UnknownDevice { evidence, .. }
+            | Self::Unverified { evidence, .. } => evidence.as_slice(),
         }
     }
 
@@ -172,6 +179,17 @@ pub fn assess(profile: &DeviceProfile, registry: &Registry) -> OracleAssessment 
                 "Load a valid signed registry bundle or check whether this device variant is supported.".to_string(),
             ],
         ),
+        Verdict::Unverified { .. } => (
+            format!(
+                "Unverified override: {} ({}) is NOT Supported for production flashing",
+                profile.model, profile.codename
+            ),
+            Vec::new(),
+            vec![
+                "Rebuild without dev-key-override and supply a registry bundle signed by a compiled-in pinned production key.".to_string(),
+                "Fail-closed guarantee: an unpinned development key override can inspect compatibility only and never yields Verdict::Supported.".to_string(),
+            ],
+        ),
     };
 
     let safety_notes = vec![
@@ -205,7 +223,8 @@ pub fn assess(profile: &DeviceProfile, registry: &Registry) -> OracleAssessment 
         prerequisites,
         next_steps,
         safety_notes,
-        registry_verified: registry.signature_status() == SignatureStatus::Verified,
+        registry_verified: registry.signature_status() == SignatureStatus::Verified
+            && registry.trust_tier() != Some(TrustTier::CustomKeyUnpinned),
         registry_key_id: registry.key_id().map(str::to_string),
         matched_recipe,
         device_family,
@@ -230,6 +249,13 @@ pub fn evaluate(profile: &DeviceProfile, registry: &Registry) -> Verdict {
     if registry.signature_status() != SignatureStatus::Verified {
         return Verdict::UnknownDevice {
             reason: "Device registry signature is unverified; failing closed.".to_string(),
+            evidence,
+        };
+    }
+
+    if registry.trust_tier() == Some(TrustTier::CustomKeyUnpinned) {
+        return Verdict::Unverified {
+            reason: "Registry bundle used an unpinned dev-key-override key; production trust requires a compiled-in pinned key and never reports Supported.".to_string(),
             evidence,
         };
     }
@@ -916,5 +942,71 @@ mod tests {
             .insert("fastboot.hw-revision".to_string(), "WRONG-SKU".to_string());
         let fb_sku_verdict = super::evaluate(&fastboot_hw_rev_mismatch, &registry);
         assert_eq!(fb_sku_verdict.kind_label(), "UnknownDevice");
+    }
+
+    #[test]
+    fn custom_key_override_trust_policy_behavior() {
+        let signer = registry::EphemeralSigningKey::from_seed([0x66; 32]);
+        let recipe = registry::DeviceRecipe {
+            codename: "sim-device".to_string(),
+            models: vec!["RomPilot Sim Phone".to_string()],
+            skus: vec!["SIM-01".to_string()],
+            roms: vec![registry::RomEntry {
+                project: "SimOS".to_string(),
+                version: "1.0".to_string(),
+                sha256: "a".repeat(64),
+                min_anti_rollback: None,
+                archive_filename: None,
+                archive_bytes: None,
+                boot_partitions: Vec::new(),
+            }],
+            actions: vec![registry::RecipeActionKind::FlashPartition],
+            unlock_policy: registry::UnlockPolicy::Allowed,
+            stock_restore: None,
+            family: registry::DeviceFamily::Pixel,
+            unlock_method: registry::BootloaderUnlockMethod::FastbootFlashingUnlock,
+            variant_constraints: registry::VariantConstraints::default(),
+            hardware_attestation: registry::HardwareAttestation::default(),
+            format_version: None,
+        };
+        let bundle = registry::SignedRegistryBundle::sign_with(
+            "dev-override-key",
+            "2026-12-15T00:00:00Z",
+            &[recipe],
+            &signer,
+        )
+        .expect("bundle signs");
+        let policy = registry::RegistryTrustPolicy {
+            allow_unpinned_custom_key: true,
+            current_time_utc: Some("2026-12-15T01:00:00Z".to_string()),
+            ..registry::RegistryTrustPolicy::default()
+        };
+        let res = registry::Registry::from_signed_bundle_with_policy(
+            &bundle.to_pretty_json().expect("json"),
+            Some(&signer.verifying_key().to_hex()),
+            &policy,
+        );
+
+        #[cfg(not(feature = "dev-key-override"))]
+        {
+            assert!(matches!(
+                res,
+                Err(registry::RegistryError::UntrustedKey(ref kid)) if kid == "dev-override-key"
+            ));
+        }
+
+        #[cfg(feature = "dev-key-override")]
+        {
+            let (override_reg, tier) = res.expect("dev-key-override parses bundle");
+            assert_eq!(tier, registry::TrustTier::CustomKeyUnpinned);
+
+            let assessment = super::assess(&sim_profile(), &override_reg);
+            assert_eq!(assessment.verdict_kind, "Unverified");
+            assert!(!assessment.registry_verified);
+            assert!(matches!(
+                assessment.verdict,
+                super::Verdict::Unverified { .. }
+            ));
+        }
     }
 }
