@@ -12,11 +12,11 @@ use crate::archive::{validate_archive_member_path, ArchiveEntryKind};
 use crate::sha256::hash_open_file;
 use crate::updater::UpdatePlatform;
 use crate::{
-    resumable_download_and_verify, validate_https_allowlisted_url, DownloadChunk, DownloadFetcher,
-    DownloadSpec, VaultError,
+    resumable_download_and_verify, validate_https_allowlisted_url_with_suffixes, DownloadChunk,
+    DownloadFetcher, DownloadSpec, VaultError,
 };
 use reqwest::blocking::Client;
-use reqwest::header::RANGE;
+use reqwest::header::{LOCATION, RANGE};
 use reqwest::redirect::Policy;
 use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
@@ -133,16 +133,57 @@ pub const fn platform_tools_artifact_for(platform: UpdatePlatform) -> PlatformTo
     }
 }
 
-/// HTTPS blocking downloader using OS TLS (`native-tls`), strict host allowlist, and no redirects.
+/// HTTPS blocking downloader using OS TLS (`native-tls`), strict host allowlist, and explicit redirect validation.
 #[derive(Debug, Clone)]
 pub struct ReqwestBlockingFetcher {
     client: Client,
     allowed_hosts: Vec<String>,
+    allowed_host_suffixes: Vec<String>,
+    max_redirects: usize,
+    max_chunk_bytes: u64,
+    bounded_range_window: bool,
+}
+
+/// Validates and resolves one HTTP redirect `Location` target strictly against the HTTPS allowlist.
+pub fn resolve_allowlisted_redirect(
+    current_url: &str,
+    location: &str,
+    allowed_hosts: &[&str],
+    allowed_host_suffixes: &[&str],
+) -> Result<String, VaultError> {
+    let trimmed = location.trim();
+    if trimmed.is_empty() || trimmed.starts_with("//") {
+        return Err(VaultError::UntrustedUrl(
+            "empty or scheme-relative redirect target rejected".to_string(),
+        ));
+    }
+    let next_url = if trimmed.starts_with('/') {
+        let rest = current_url
+            .strip_prefix("https://")
+            .ok_or_else(|| VaultError::UntrustedUrl(current_url.to_string()))?;
+        let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+        format!("https://{authority}{trimmed}")
+    } else {
+        trimmed.to_string()
+    };
+    validate_https_allowlisted_url_with_suffixes(&next_url, allowed_hosts, allowed_host_suffixes)?;
+    Ok(next_url)
 }
 
 impl ReqwestBlockingFetcher {
-    /// Constructs a hardened HTTP fetcher restricted exclusively to `allowed_hosts` over HTTPS.
+    /// Constructs a hardened HTTP fetcher restricted exclusively to `allowed_hosts` over HTTPS with 0 redirects.
     pub fn new(allowed_hosts: &[&str]) -> Result<Self, VaultError> {
+        Self::new_with_redirects(allowed_hosts, &[], 0, MAX_ARCHIVE_DOWNLOAD_BYTES, false)
+    }
+
+    /// Constructs a hardened chunked HTTPS fetcher permitting validated redirects up to `max_redirects`.
+    pub fn new_with_redirects(
+        allowed_hosts: &[&str],
+        allowed_host_suffixes: &[&str],
+        max_redirects: usize,
+        max_chunk_bytes: u64,
+        bounded_range_window: bool,
+    ) -> Result<Self, VaultError> {
         let client = Client::builder()
             .https_only(true)
             .redirect(Policy::none())
@@ -154,31 +195,114 @@ impl ReqwestBlockingFetcher {
         Ok(Self {
             client,
             allowed_hosts: allowed_hosts.iter().map(|h| (*h).to_string()).collect(),
+            allowed_host_suffixes: allowed_host_suffixes
+                .iter()
+                .map(|s| (*s).to_string())
+                .collect(),
+            max_redirects,
+            max_chunk_bytes: max_chunk_bytes.max(1024),
+            bounded_range_window,
         })
+    }
+}
+
+fn parse_content_range_eof(
+    content_range: Option<&str>,
+    chunk_len: u64,
+    offset: u64,
+    max_chunk: u64,
+    bounded_window: bool,
+) -> bool {
+    if let Some(header) = content_range {
+        // Expected shape: `bytes <start>-<end>/<total>`
+        if let Some((range_part, total_part)) = header
+            .trim()
+            .strip_prefix("bytes ")
+            .and_then(|s| s.split_once('/'))
+        {
+            if let (Some((_, end_str)), Ok(total)) =
+                (range_part.split_once('-'), total_part.trim().parse::<u64>())
+            {
+                if let Ok(end) = end_str.trim().parse::<u64>() {
+                    return end.saturating_add(1) >= total;
+                }
+            }
+        }
+    }
+    if bounded_window {
+        chunk_len < max_chunk && chunk_len > 0 || (offset > 0 && chunk_len == 0)
+    } else {
+        true
     }
 }
 
 impl DownloadFetcher for ReqwestBlockingFetcher {
     fn fetch_range(&self, url: &str, offset: u64) -> Result<DownloadChunk, VaultError> {
         let allowed_refs: Vec<&str> = self.allowed_hosts.iter().map(String::as_str).collect();
-        validate_https_allowlisted_url(url, &allowed_refs)?;
-        let https_rest = url
-            .strip_prefix("https://")
-            .ok_or_else(|| VaultError::UntrustedUrl(url.to_string()))?;
-        let canonical_https_url = format!("https://{https_rest}");
+        let suffix_refs: Vec<&str> = self
+            .allowed_host_suffixes
+            .iter()
+            .map(String::as_str)
+            .collect();
+        validate_https_allowlisted_url_with_suffixes(url, &allowed_refs, &suffix_refs)?;
 
-        let mut req = self.client.get(&canonical_https_url);
-        if offset > 0 {
-            req = req.header(RANGE, format!("bytes={offset}-"));
-        }
+        let mut current_url = url.to_string();
+        let mut hops = 0usize;
 
-        let resp = req
-            .send()
-            .map_err(|err| VaultError::DownloadFailed(format!("HTTPS request failed: {err}")))?;
+        let resp = loop {
+            validate_https_allowlisted_url_with_suffixes(
+                &current_url,
+                &allowed_refs,
+                &suffix_refs,
+            )?;
+            let https_rest = current_url
+                .strip_prefix("https://")
+                .ok_or_else(|| VaultError::UntrustedUrl(current_url.clone()))?;
+            let canonical_https_url = format!("https://{https_rest}");
+
+            let mut req = self.client.get(&canonical_https_url);
+            if self.bounded_range_window {
+                let end = offset
+                    .saturating_add(self.max_chunk_bytes)
+                    .saturating_sub(1);
+                req = req.header(RANGE, format!("bytes={offset}-{end}"));
+            } else if offset > 0 {
+                req = req.header(RANGE, format!("bytes={offset}-"));
+            }
+
+            let resp = req.send().map_err(|err| {
+                VaultError::DownloadFailed(format!("HTTPS request failed: {err}"))
+            })?;
+            let status = resp.status();
+
+            if status.is_redirection() {
+                if hops >= self.max_redirects {
+                    return Err(VaultError::UntrustedUrl(format!(
+                        "redirect count exceeded limit ({}) for download URL",
+                        self.max_redirects
+                    )));
+                }
+                let loc = resp
+                    .headers()
+                    .get(LOCATION)
+                    .and_then(|v| v.to_str().ok())
+                    .ok_or_else(|| {
+                        VaultError::UntrustedUrl(
+                            "redirect response missing Location header".to_string(),
+                        )
+                    })?;
+                current_url =
+                    resolve_allowlisted_redirect(&current_url, loc, &allowed_refs, &suffix_refs)?;
+                hops += 1;
+                continue;
+            }
+            break resp;
+        };
+
         let status = resp.status();
-        if offset == 0 && status != StatusCode::OK {
+        if offset == 0 && status != StatusCode::OK && status != StatusCode::PARTIAL_CONTENT {
             return Err(VaultError::DownloadFailed(format!(
-                "expected HTTP 200 OK for platform-tools download, got {status}"
+                "expected HTTP 200/206 for HTTPS download, got {status}"
             )));
         }
         if offset > 0 && status != StatusCode::PARTIAL_CONTENT {
@@ -187,26 +311,46 @@ impl DownloadFetcher for ReqwestBlockingFetcher {
             )));
         }
 
+        let content_range = resp
+            .headers()
+            .get(reqwest::header::CONTENT_RANGE)
+            .and_then(|v| v.to_str().ok())
+            .map(str::to_string);
+
         if let Some(len) = resp.content_length() {
-            if len > MAX_ARCHIVE_DOWNLOAD_BYTES {
+            if len > self.max_chunk_bytes {
                 return Err(VaultError::DownloadFailed(format!(
-                    "response content-length {len} exceeds limit {MAX_ARCHIVE_DOWNLOAD_BYTES}"
+                    "response content-length {len} exceeds chunk limit {}",
+                    self.max_chunk_bytes
                 )));
             }
         }
 
-        let mut limited = resp.take(MAX_ARCHIVE_DOWNLOAD_BYTES.saturating_add(1));
+        let mut limited = resp.take(self.max_chunk_bytes.saturating_add(1));
         let mut bytes = Vec::new();
         limited
             .read_to_end(&mut bytes)
             .map_err(|err| VaultError::DownloadFailed(format!("download stream error: {err}")))?;
-        if (bytes.len() as u64) > MAX_ARCHIVE_DOWNLOAD_BYTES {
+        if (bytes.len() as u64) > self.max_chunk_bytes {
             return Err(VaultError::DownloadFailed(format!(
-                "downloaded payload exceeds bounded limit {MAX_ARCHIVE_DOWNLOAD_BYTES} bytes"
+                "downloaded payload exceeds bounded limit {} bytes",
+                self.max_chunk_bytes
             )));
         }
 
-        Ok(DownloadChunk { bytes, eof: true })
+        let eof = if status == StatusCode::OK {
+            true
+        } else {
+            parse_content_range_eof(
+                content_range.as_deref(),
+                bytes.len() as u64,
+                offset,
+                self.max_chunk_bytes,
+                self.bounded_range_window,
+            )
+        };
+
+        Ok(DownloadChunk { bytes, eof })
     }
 }
 
@@ -834,5 +978,63 @@ mod tests {
         }
 
         let _ = fs::remove_dir_all(&root);
+    }
+
+    #[test]
+    fn resolve_allowlisted_redirect_enforces_https_suffix_boundaries() {
+        let hosts = &["sourceforge.net", "downloads.sourceforge.net"];
+        let suffixes = &[".dl.sourceforge.net"];
+
+        assert_eq!(
+            super::resolve_allowlisted_redirect(
+                "https://sourceforge.net/projects/crdroid/files/x.zip/download",
+                "https://downloads.sourceforge.net/project/crdroid/x.zip",
+                hosts,
+                suffixes,
+            )
+            .expect("explicit allowlisted redirect allowed"),
+            "https://downloads.sourceforge.net/project/crdroid/x.zip"
+        );
+        assert_eq!(
+            super::resolve_allowlisted_redirect(
+                "https://downloads.sourceforge.net/project/crdroid/x.zip",
+                "https://altushost.dl.sourceforge.net/project/crdroid/x.zip",
+                hosts,
+                suffixes,
+            )
+            .expect("leading-dot subdomain allowlist allowed"),
+            "https://altushost.dl.sourceforge.net/project/crdroid/x.zip"
+        );
+        assert_eq!(
+            super::resolve_allowlisted_redirect(
+                "https://downloads.sourceforge.net/a",
+                "/b/c.zip",
+                hosts,
+                suffixes,
+            )
+            .expect("origin-bound relative path allowed"),
+            "https://downloads.sourceforge.net/b/c.zip"
+        );
+
+        let insecure_http_scheme = format!("{}://", "http");
+        for bad in [
+            format!("{insecure_http_scheme}downloads.sourceforge.net/x.zip"),
+            "https://evil-dl.sourceforge.net/x.zip".to_string(),
+            "https://evil.example.org/x.zip".to_string(),
+            "//evil.example.org/x.zip".to_string(),
+            "https://user@downloads.sourceforge.net/x.zip".to_string(),
+            "https://downloads.sourceforge.net:8443/x.zip".to_string(),
+        ] {
+            assert!(
+                super::resolve_allowlisted_redirect(
+                    "https://sourceforge.net/start",
+                    &bad,
+                    hosts,
+                    suffixes,
+                )
+                .is_err(),
+                "must reject off-list or spoofed redirect target: {bad}"
+            );
+        }
     }
 }

@@ -1,6 +1,7 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App, {
+  type AggregatedSearchReport,
   type ArtifactVerifyDto,
   type DropCheckResultDto,
   type IncidentTriageReport,
@@ -14,6 +15,7 @@ import App, {
   type ScoutDiscoveryResponse,
   type ScoutScanResultDto,
   type UsbFastbootSnapshotDto,
+  type VerifiedPublisherManifestDto,
   type VerifiedUpdatePlan,
 } from './App';
 
@@ -864,5 +866,142 @@ describe('App (Step 1 Stabilize UI)', () => {
     expect(sharePreview.textContent).toContain('<FILE>.zip');
     expect(sharePreview.textContent).not.toContain('my_secret_rom');
     expect(sharePreview.textContent).not.toContain('/home/alice');
+  });
+
+  it('discovers official ROM sources, distinguishes Unavailable vs no ROM, verifies Telegram Path B claims honestly, and prefills Step 3 hashes', async () => {
+    (window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> }).__TAURI_INTERNALS__ = {};
+    const sampleSha = 'd'.repeat(64);
+    mockInvoke.mockImplementation(async (command: string): Promise<unknown> => {
+      if (command === 'get_runtime_mode') {
+        return baseRuntimeMode();
+      }
+      if (command === 'get_platform_tools_status') {
+        return {
+          ...unprovisionedToolsStatus(),
+          installed: true,
+          license_accepted: true,
+          adb_path: '/usr/bin/adb',
+        };
+      }
+      if (command === 'discover_scout_devices') {
+        return {
+          devices: [],
+          merged_duplicates_count: 0,
+          mdns_services: [],
+          m_dns_error_or_note: null,
+        } satisfies ScoutDiscoveryResponse;
+      }
+      if (command === 'search_official_rom_sources') {
+        return {
+          codename: 'bluejay',
+          queried_at: '2026-12-16T00:00:00Z',
+          total_builds: 1,
+          unavailable_sources: 1,
+          connectors: [
+            {
+              status: 'available',
+              source_id: 'lineageos',
+              source_name: 'LineageOS',
+              order: 1,
+              cached: false,
+              builds: [
+                {
+                  project: 'LineageOS',
+                  version: '24.0 (nightly)',
+                  android: '17',
+                  url: 'https://mirrorbits.lineageos.org/full/bluejay/20261212/lineage-24.0-bluejay-signed.zip',
+                  size: 1442246519,
+                  sha256: sampleSha,
+                  signature: 'LineageOS/update_verifier',
+                  published_at: '2026-12-12T00:00:00Z',
+                  official: true,
+                  filename: 'lineage-24.0-bluejay-signed.zip',
+                  auxiliary_files: [],
+                  unverified_claim: null,
+                  provenance_note: 'Official feed',
+                },
+              ],
+            },
+            {
+              status: 'unavailable',
+              source_id: 'eos',
+              source_name: '/e/OS',
+              order: 3,
+              reason: 'Upstream rate limited (Retry-After: 60s)',
+              retry_after_secs: 60,
+            },
+            {
+              status: 'official_link_only',
+              source_id: 'grapheneos',
+              source_name: 'GrapheneOS',
+              order: 4,
+              installer_url: 'https://grapheneos.org/install/web',
+              signing_note: 'Official Pixel signing keys.',
+              summary: 'Link out; no scraping.',
+            },
+          ],
+        } satisfies AggregatedSearchReport;
+      }
+      if (command === 'verify_telegram_publisher_manifest') {
+        return {
+          verified: {
+            publisher_id: 'alice',
+            channel_handle: '@alice_bluejay',
+            key_id: 'pub-k1',
+            trust_tier: 'PinnedProductionKey',
+            build: {
+              project: 'CustomOSS',
+              version: '1.0',
+              android: '16',
+              url: 'https://sourceforge.net/projects/crdroid/files/bluejay/custom.zip/download',
+              size: 1000000,
+              sha256: sampleSha,
+              signature: 'Telegram Path B signed',
+              published_at: '2026-12-15T12:00:00Z',
+              official: false,
+              filename: 'custom.zip',
+              auxiliary_files: [],
+              unverified_claim: 'Claim (NOT verified by RomPilot): Booted cleanly',
+              provenance_note: 'Opt-in signed manifest',
+            },
+          },
+          discovery_notice: 'Step 3 Inspector decides trust.',
+        } satisfies VerifiedPublisherManifestDto;
+      }
+      return null;
+    });
+
+    render(<App />);
+
+    fireEvent.change(screen.getByLabelText('Source Lookup Codename'), {
+      target: { value: 'bluejay' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Search Official ROM Sources' }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/lineage-24\.0-bluejay-signed\.zip/i)).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/Source unavailable \(never shown as .no ROM.\)/i)).toBeInTheDocument();
+    expect(screen.getByText('https://grapheneos.org/install/web')).toBeInTheDocument();
+
+    // Clicking "Use Hash in Drop & Check" populates Step 3's HTTPS URL & expected SHA-256 inputs.
+    fireEvent.click(screen.getByRole('button', { name: /Use Hash in Drop & Check/i }));
+    expect(
+      (screen.getByLabelText(/Optional Official HTTPS Source URL/i) as HTMLInputElement).value,
+    ).toBe('https://mirrorbits.lineageos.org/full/bluejay/20261212/lineage-24.0-bluejay-signed.zip');
+    expect(
+      (screen.getByLabelText(/Optional Official Expected SHA-256/i) as HTMLInputElement).value,
+    ).toBe(sampleSha);
+
+    // Telegram Path B signed manifest verifies & displays unverified maintainer claim explicitly.
+    fireEvent.change(
+      screen.getByLabelText(/Signed Maintainer Manifest JSON/i),
+      { target: { value: '{"schema_version":"rompilot.publisher.v1"}' } },
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Verify Signed Maintainer Manifest' }));
+    await waitFor(() => expect(screen.getByText('@alice_bluejay')).toBeInTheDocument());
+    expect(
+      screen.getByText(/Claim \(NOT verified by RomPilot\): Booted cleanly/i),
+    ).toBeInTheDocument();
   });
 });

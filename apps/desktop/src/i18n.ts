@@ -42,6 +42,17 @@ export interface TranslationDictionary {
   dropCheckHideShareButton: string;
   dropCheckResetButton: string;
   dropCheckNeedsScanNotice: string;
+  sourcesHeading: string;
+  sourcesSubtitle: string;
+  sourcesRuleNotice: string;
+  sourcesCodenameLabel: string;
+  sourcesPixelHintLabel: string;
+  sourcesSearchButton: string;
+  sourcesSearchingButton: string;
+  sourcesTelegramHeading: string;
+  sourcesTelegramHelp: string;
+  sourcesTelegramManifestLabel: string;
+  sourcesTelegramVerifyButton: string;
   diagnosticsHeading: string;
   rehearsalHeading: string;
   lifelineHeading: string;
@@ -140,6 +151,20 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
     dropCheckResetButton: 'Clear Check Result',
     dropCheckNeedsScanNotice:
       'Scan your phone above first so RomPilot can match this artifact against your real codename, model, ABI, and security patch.',
+    sourcesHeading: 'Official ROM Sources & Maintainer Manifests (Step 4)',
+    sourcesSubtitle:
+      'Connectors only discover official HTTPS builds (LineageOS, crDroid, /e/OS, GrapheneOS/CalyxOS links) with TTL caching. Step 3 Drop & Check always decides file trust.',
+    sourcesRuleNotice:
+      'HTTPS allowlisted hosts only; failing feeds always show as Unavailable (never "no ROM"); Telegram scraping (t.me/s/) is forbidden.',
+    sourcesCodenameLabel: 'Source Lookup Codename',
+    sourcesPixelHintLabel: 'Include Google Pixel official installer links (GrapheneOS / CalyxOS)',
+    sourcesSearchButton: 'Search Official ROM Sources',
+    sourcesSearchingButton: 'Querying Official Sources...',
+    sourcesTelegramHeading: 'Telegram Community Paths (A: Manual Drop · B: Signed rompilot.json)',
+    sourcesTelegramHelp:
+      'Path A: Download files in your own Telegram app and drop them into Step 3 below. Path B: Verify an opt-in maintainer-signed rompilot.json manifest against pinned publisher keys. Path C (user client) is disabled.',
+    sourcesTelegramManifestLabel: 'Signed Maintainer Manifest JSON (rompilot.json)',
+    sourcesTelegramVerifyButton: 'Verify Signed Maintainer Manifest',
     diagnosticsHeading: 'Opt-In Offline Diagnostics & Incident Triage (OFF by Default)',
     rehearsalHeading: 'Simulator Only — Rehearsal Planner, Journal & Fault Injection',
     lifelineHeading: 'Simulator Only — USB Stock Restore (Not Implemented on Hardware)',
@@ -245,6 +270,20 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
     dropCheckResetButton: 'परिणाम साफ़ करें',
     dropCheckNeedsScanNotice:
       'कृपया पहले ऊपर अपना फ़ोन स्कैन करें ताकि फ़ाइल को सही कोडनेम, मॉडल, ABI और पैच से मिलाया जा सके।',
+    sourcesHeading: 'आधिकारिक ROM स्रोत व अनुरक्षक मैनिफ़ेस्ट (चरण 4)',
+    sourcesSubtitle:
+      'कनेक्टर केवल आधिकारिक HTTPS बिल्ड खोजते हैं (LineageOS, crDroid, /e/OS, GrapheneOS/CalyxOS)। फ़ाइल का भरोसा हमेशा चरण 3 जाँच द्वारा तय होता है।',
+    sourcesRuleNotice:
+      'केवल अनुमति-सूचीबद्ध HTTPS होस्ट; विफल स्रोत "Unavailable" दिखते हैं ("कोई ROM नहीं" नहीं); Telegram स्क्रैपिंग (t.me/s/) प्रतिबंधित है।',
+    sourcesCodenameLabel: 'स्रोत खोज डिवाइस कोडनेम',
+    sourcesPixelHintLabel: 'Google Pixel आधिकारिक वेब इंस्टॉलर लिंक दिखाएँ (GrapheneOS / CalyxOS)',
+    sourcesSearchButton: 'आधिकारिक ROM स्रोत खोजें',
+    sourcesSearchingButton: 'आधिकारिक स्रोत खोजे जा रहे हैं...',
+    sourcesTelegramHeading: 'Telegram पथ (A: मैनुअल फ़ाइल ड्रॉप · B: हस्ताक्षरित rompilot.json)',
+    sourcesTelegramHelp:
+      'पथ A: Telegram से फ़ाइल डाउनलोड कर नीचे चरण 3 में डालें। पथ B: पिन की गई पब्लिशर कुंजी से हस्ताक्षरित rompilot.json सत्यापित करें। पथ C अक्षम है।',
+    sourcesTelegramManifestLabel: 'हस्ताक्षरित अनुरक्षक मैनिफ़ेस्ट JSON (rompilot.json)',
+    sourcesTelegramVerifyButton: 'हस्ताक्षरित अनुरक्षक मैनिफ़ेस्ट सत्यापित करें',
     diagnosticsHeading: 'ऑप्ट-इन ऑफ़लाइन डायग्नोस्टिक्स व इन्सिडेंट प्लेबुक (डिफ़ॉल्ट बंद)',
     rehearsalHeading: 'केवल सिम्युलेटर — रिहर्सल योजना, जर्नल व फ़ॉल्ट परीक्षण',
     lifelineHeading: 'केवल सिम्युलेटर — USB स्टॉक रिस्टोर (हार्डवेयर पर अभी लागू नहीं)',

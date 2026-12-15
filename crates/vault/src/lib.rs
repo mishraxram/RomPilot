@@ -102,9 +102,24 @@ impl DownloadSpec {
         expected_sha256: impl Into<String>,
         expected_bytes: u64,
     ) -> Result<Self, VaultError> {
+        Self::new_with_suffixes(url, allowed_hosts, &[], expected_sha256, expected_bytes)
+    }
+
+    /// Validates `url` as HTTPS against `allowed_hosts` and leading-dot `allowed_host_suffixes`.
+    pub fn new_with_suffixes(
+        url: impl Into<String>,
+        allowed_hosts: &[&str],
+        allowed_host_suffixes: &[&str],
+        expected_sha256: impl Into<String>,
+        expected_bytes: u64,
+    ) -> Result<Self, VaultError> {
         let url = url.into();
         let expected_sha256 = expected_sha256.into();
-        let host = validate_https_allowlisted_url(&url, allowed_hosts)?;
+        let host = validate_https_allowlisted_url_with_suffixes(
+            &url,
+            allowed_hosts,
+            allowed_host_suffixes,
+        )?;
         if !is_valid_sha256_hex(&expected_sha256) {
             return Err(VaultError::HashMismatch {
                 expected: "64 lowercase hex chars".to_string(),
@@ -765,7 +780,13 @@ fn part_path_for(dest: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-fn validate_https_allowlisted_url(url: &str, allowed_hosts: &[&str]) -> Result<String, VaultError> {
+/// Validates an HTTPS URL strictly against exact `allowed_hosts` (and optional leading-dot host
+/// suffixes such as `".dl.sourceforge.net"`), rejecting HTTP, credentials, custom ports, and off-list hosts.
+pub fn validate_https_allowlisted_url_with_suffixes(
+    url: &str,
+    allowed_hosts: &[&str],
+    allowed_host_suffixes: &[&str],
+) -> Result<String, VaultError> {
     let rest = url
         .strip_prefix("https://")
         .ok_or_else(|| VaultError::UntrustedUrl("only https:// URLs are permitted".to_string()))?;
@@ -791,11 +812,16 @@ fn validate_https_allowlisted_url(url: &str, allowed_hosts: &[&str]) -> Result<S
     } else {
         authority.to_ascii_lowercase()
     };
-    if host.is_empty()
-        || !allowed_hosts
-            .iter()
-            .any(|allowed| allowed.eq_ignore_ascii_case(&host))
-    {
+
+    let exact_match = allowed_hosts
+        .iter()
+        .any(|allowed| allowed.eq_ignore_ascii_case(&host));
+    let suffix_match = allowed_host_suffixes.iter().any(|suffix| {
+        let lower = suffix.to_ascii_lowercase();
+        lower.starts_with('.') && host.len() > lower.len() && host.ends_with(&lower)
+    });
+
+    if host.is_empty() || (!exact_match && !suffix_match) {
         return Err(VaultError::UntrustedUrl(format!(
             "host '{host}' is not in the download allowlist"
         )));
@@ -804,7 +830,14 @@ fn validate_https_allowlisted_url(url: &str, allowed_hosts: &[&str]) -> Result<S
     Ok(host)
 }
 
-fn is_valid_sha256_hex(digest: &str) -> bool {
+pub fn validate_https_allowlisted_url(
+    url: &str,
+    allowed_hosts: &[&str],
+) -> Result<String, VaultError> {
+    validate_https_allowlisted_url_with_suffixes(url, allowed_hosts, &[])
+}
+
+pub fn is_valid_sha256_hex(digest: &str) -> bool {
     digest.len() == 64
         && digest
             .bytes()

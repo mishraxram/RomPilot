@@ -7,13 +7,14 @@ import {
   toErrorMessage,
   trustLevelBannerClass,
 } from '../preview';
-import type { DropCheckResultDto, ScoutScanViewState } from '../types';
+import type { DropCheckPrefill, DropCheckResultDto, ScoutScanViewState } from '../types';
 
 export interface DropCheckScreenProps {
   locale: UiLocale;
   scanResult: ScoutScanViewState | null;
   resetCounter: number;
   bundleJson: string;
+  prefill?: DropCheckPrefill | null;
 }
 
 export function DropCheckScreen({
@@ -21,11 +22,13 @@ export function DropCheckScreen({
   scanResult,
   resetCounter,
   bundleJson,
+  prefill = null,
 }: DropCheckScreenProps) {
   const [prevResetCounter, setPrevResetCounter] = useState(resetCounter);
   const [prevScanCodename, setPrevScanCodename] = useState<string | null>(
     scanResult?.data.report.profile.codename ?? null,
   );
+  const [prevPrefillSeq, setPrevPrefillSeq] = useState<number>(0);
   const [filePathInput, setFilePathInput] = useState('');
   const [sourceUrlInput, setSourceUrlInput] = useState('');
   const [expectedShaInput, setExpectedShaInput] = useState('');
@@ -46,6 +49,14 @@ export function DropCheckScreen({
     setInspectError(null);
     setShowSharePreview(false);
     setCopyStatus(null);
+  }
+  if (prefill && prefill.seq !== prevPrefillSeq) {
+    setPrevPrefillSeq(prefill.seq);
+    if (prefill.filePath !== undefined) setFilePathInput(prefill.filePath);
+    if (prefill.sourceUrl !== undefined) setSourceUrlInput(prefill.sourceUrl);
+    if (prefill.expectedSha256 !== undefined) setExpectedShaInput(prefill.expectedSha256);
+    setResult(null);
+    setInspectError(null);
   }
 
   const runInspection = useCallback(
