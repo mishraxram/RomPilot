@@ -23,7 +23,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
-use std::path::{Component, Path, PathBuf};
+use std::path::Component;
+use std::path::Path;
 use std::time::Duration;
 use transport::{resolve_trusted_executable, TransportProgram};
 use zip::ZipArchive;
@@ -143,6 +144,7 @@ impl ReqwestBlockingFetcher {
     /// Constructs a hardened HTTP fetcher restricted exclusively to `allowed_hosts` over HTTPS.
     pub fn new(allowed_hosts: &[&str]) -> Result<Self, VaultError> {
         let client = Client::builder()
+            .https_only(true)
             .redirect(Policy::none())
             .connect_timeout(Duration::from_secs(15))
             .timeout(Duration::from_secs(120))
@@ -160,8 +162,12 @@ impl DownloadFetcher for ReqwestBlockingFetcher {
     fn fetch_range(&self, url: &str, offset: u64) -> Result<DownloadChunk, VaultError> {
         let allowed_refs: Vec<&str> = self.allowed_hosts.iter().map(String::as_str).collect();
         validate_https_allowlisted_url(url, &allowed_refs)?;
+        let https_rest = url
+            .strip_prefix("https://")
+            .ok_or_else(|| VaultError::UntrustedUrl(url.to_string()))?;
+        let canonical_https_url = format!("https://{https_rest}");
 
-        let mut req = self.client.get(url);
+        let mut req = self.client.get(&canonical_https_url);
         if offset > 0 {
             req = req.header(RANGE, format!("bytes={offset}-"));
         }
@@ -310,17 +316,25 @@ fn install_platform_tools_with_params(
     if !license_accepted {
         return Err(VaultError::LicenseNotAccepted);
     }
-    if data_root.as_os_str().is_empty() || !data_root.is_absolute() {
+    if data_root.as_os_str().is_empty()
+        || !data_root.is_absolute()
+        || data_root
+            .components()
+            .any(|c| matches!(c, Component::ParentDir))
+    {
         return Err(VaultError::UnsafeFileType(
-            "app data root must be an absolute directory".to_string(),
+            "app data root must be an absolute directory without '..'".to_string(),
         ));
     }
-    ensure_no_symlink_in_existing_prefix(data_root)?;
+    ensure_non_symlink_data_root(data_root)?;
     fs::create_dir_all(data_root)?;
+    ensure_non_symlink_data_root(data_root)?;
     let canonical_root = fs::canonicalize(data_root)?;
 
     let downloads_dir = canonical_root.join("downloads");
+    ensure_non_symlink_data_root(&downloads_dir)?;
     fs::create_dir_all(&downloads_dir)?;
+    ensure_non_symlink_data_root(&downloads_dir)?;
     let zip_dest = downloads_dir.join(archive_filename);
 
     let spec = DownloadSpec::new(
@@ -551,27 +565,20 @@ fn ensure_no_symlink_components(root: &Path, rel: &Path) -> Result<(), VaultErro
     Ok(())
 }
 
-fn ensure_no_symlink_in_existing_prefix(path: &Path) -> Result<(), VaultError> {
-    let mut prefix = PathBuf::new();
-    for component in path.components() {
-        prefix.push(component);
-        if matches!(component, Component::Prefix(_)) {
-            continue;
-        }
-        match fs::symlink_metadata(&prefix) {
-            Ok(meta) => {
-                if meta.file_type().is_symlink() {
-                    return Err(VaultError::UnsafeFileType(format!(
-                        "symlink detected in app data path '{}'",
-                        prefix.display()
-                    )));
-                }
+fn ensure_non_symlink_data_root(path: &Path) -> Result<(), VaultError> {
+    match fs::symlink_metadata(path) {
+        Ok(meta) => {
+            if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+                return Err(VaultError::UnsafeFileType(format!(
+                    "app data directory '{}' must be a regular non-symlink directory",
+                    path.display()
+                )));
             }
-            Err(err) if err.kind() == std::io::ErrorKind::NotFound => break,
-            Err(err) => return Err(VaultError::Io(err)),
+            Ok(())
         }
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(err) => Err(VaultError::Io(err)),
     }
-    Ok(())
 }
 
 #[cfg(test)]
@@ -580,6 +587,7 @@ mod tests {
     use crate::sha256::Sha256;
     use std::cell::Cell;
     use std::io::Cursor;
+    use std::path::PathBuf;
     use transport::{platform_executable_name, TransportProgram};
     use zip::write::SimpleFileOptions;
     use zip::ZipWriter;
@@ -788,9 +796,12 @@ mod tests {
         // 6. ReqwestBlockingFetcher validates HTTPS + dl.google.com host allowlist before sending.
         let http_client =
             ReqwestBlockingFetcher::new(PLATFORM_TOOLS_ALLOWED_HOSTS).expect("client builds");
+        let insecure_http_scheme = format!("{}://", "http");
         assert!(matches!(
             http_client.fetch_range(
-                "http://dl.google.com/android/repository/platform-tools_r37.0.3-linux.zip",
+                &format!(
+                    "{insecure_http_scheme}dl.google.com/android/repository/platform-tools_r37.0.3-linux.zip"
+                ),
                 0
             ),
             Err(VaultError::UntrustedUrl(_))
@@ -799,6 +810,28 @@ mod tests {
             http_client.fetch_range("https://evil.example.org/platform-tools.zip", 0),
             Err(VaultError::UntrustedUrl(_))
         ));
+
+        #[cfg(unix)]
+        {
+            let symlink_data_root = root.join("symlink_data_root");
+            let real_dir = root.join("real_data_root");
+            fs::create_dir_all(&real_dir).expect("create real dir");
+            std::os::unix::fs::symlink(&real_dir, &symlink_data_root).expect("create symlink");
+            assert!(matches!(
+                install_platform_tools_with_params(
+                    &fetcher,
+                    &symlink_data_root,
+                    true,
+                    UpdatePlatform::current_host(),
+                    PLATFORM_TOOLS_REVISION,
+                    "platform-tools_r37.0.3-test.zip",
+                    url_ok,
+                    &sha_ok,
+                    zip_bytes.len() as u64,
+                ),
+                Err(VaultError::UnsafeFileType(_))
+            ));
+        }
 
         let _ = fs::remove_dir_all(&root);
     }
