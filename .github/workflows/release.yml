@@ -47,7 +47,7 @@ jobs:
             args: ""
           - os: windows-latest
             args: ""
-          - os: macos-latest
+          - os: macos-15
             args: "--target universal-apple-darwin"
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
