@@ -16,6 +16,8 @@ export interface TranslationDictionary {
   platformToolsInstallButton: string;
   platformToolsInstallingButton: string;
   scoutLimitsHeading: string;
+  usbConnectHeading: string;
+  usbDebuggingOffReminder: string;
   pairingHeading: string;
   discoveryHeading: string;
   reportHeading: string;
@@ -70,7 +72,7 @@ export interface TranslationDictionary {
 export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
   en: {
     appSubtitle:
-      'v0.0.1 Pre-Alpha — Read-Only Phone Scout (Wireless ADB Discovery, Fastboot Probe & SHA-256 Checks)',
+      'v0.0.1 Pre-Alpha — Read-Only Phone Scout (USB Cable & Wi-Fi ADB Discovery, Fastboot Probe & SHA-256 Checks)',
     languageLabel: 'Language / भाषा:',
     languageEnglish: 'English',
     languageHindi: 'हिन्दी',
@@ -79,17 +81,20 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
       'Safe End-User Flow: read-only Scout discovery, offline signed-bundle checks, and artifact SHA-256 verification only. Real-phone bootloader unlock, backup restore, and flashing are NOT implemented yet.',
     activeModeLabel: 'Active Transport:',
     modeSimulator: 'Simulator (crates/sim)',
-    modeLive: 'Live Wireless ADB (Read-Only)',
+    modeLive: 'Live USB Cable / Wi-Fi ADB (Read-Only)',
     liveModeNoticePrefix:
-      'Live Read-Only Mode active: adb/fastboot run strictly via resolved absolute paths when you click Pair, Discover, Inspect USB, or Scan Device.',
+      'Live Read-Only Mode active: USB cable and Wi-Fi devices are polled every 2 seconds via resolved platform-tools (no adb tcpip, no silent drivers). Scans always target one device with -s.',
     platformToolsHeading: 'Google Android SDK Platform-Tools (r37.0.3)',
     platformToolsLicenseLabel:
       'I accept Google’s Android SDK License terms (https://developer.android.com/studio/terms) for downloading adb & fastboot.',
     platformToolsInstallButton: 'Download & Verify Google Platform-Tools (r37.0.3)',
     platformToolsInstallingButton: 'Downloading & Verifying SHA-256...',
     scoutLimitsHeading: 'Read-Only Capabilities & Honest Scope',
-    pairingHeading: 'Wireless Pairing (WIFI:T:ADB QR & Pairing Code)',
-    discoveryHeading: 'Device Discovery, Read-Only USB Fastboot & Scan',
+    usbConnectHeading: 'Option 1: Connect with a USB Cable (Works on Android < 11 & Needed for Flashing)',
+    usbDebuggingOffReminder:
+      'Session hygiene: when your session ends, remember to turn USB debugging off in Developer options on your phone.',
+    pairingHeading: 'Option 2: Connect over Wi-Fi (Android 11+ QR & Pairing Code)',
+    discoveryHeading: 'Live Device Polling (Every 2s), Read-Only Scan & USB Bootloader',
     reportHeading: 'Redacted Scout Report & Offline Exports',
     oracleHeading: 'Compatibility Verdict & Local Artifact / Update Verification',
     vaultHeading: 'Local Artifact SHA-256 Check & Honest Backup Scope',
@@ -149,7 +154,7 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
   },
   hi: {
     appSubtitle:
-      'v0.0.1 प्री-अल्फ़ा — रीड-ऑनली फ़ोन स्काउट (वायरलेस ADB जांच, फ़ास्टबूट प्रोब और SHA-256 सत्यापन)',
+      'v0.0.1 प्री-अल्फ़ा — रीड-ऑनली फ़ोन स्काउट (USB केबल व Wi-Fi ADB जांच, फ़ास्टबूट प्रोब और SHA-256 सत्यापन)',
     languageLabel: 'Language / भाषा:',
     languageEnglish: 'English',
     languageHindi: 'हिन्दी',
@@ -158,17 +163,20 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
       'सुरक्षित सामान्य उपयोग: केवल रीड-ऑनली स्काउट जांच, ऑफ़लाइन हस्ताक्षरित बंडल सत्यापन और फ़ाइल SHA-256 जांच सक्रिय हैं। वास्तविक फ़ोन पर अनलॉक, रिस्टोर या फ़्लैशिंग अभी लागू नहीं है।',
     activeModeLabel: 'सक्रिय मोड:',
     modeSimulator: 'सिम्युलेटर (crates/sim)',
-    modeLive: 'लाइव वायरलेस ADB (रीड-ऑनली)',
+    modeLive: 'लाइव USB केबल / Wi-Fi ADB (रीड-ऑनली)',
     liveModeNoticePrefix:
-      'लाइव रीड-ऑनली मोड सक्रिय है: Pair, Discover, Inspect USB या Scan Device दबाने पर केवल सत्यापित पूर्ण पाथ से adb/fastboot चलते हैं।',
+      'लाइव रीड-ऑनली मोड सक्रिय है: Connect स्क्रीन खुले रहने पर हर 2 सेकंड में adb devices -l जांचा जाता है और सभी स्कैन -s से चलते हैं।',
     platformToolsHeading: 'Google Android SDK Platform-Tools (r37.0.3)',
     platformToolsLicenseLabel:
       'मैं adb और fastboot डाउनलोड करने के लिए Google की Android SDK लाइसेंस शर्तों (https://developer.android.com/studio/terms) को स्वीकार करता/करती हूँ।',
     platformToolsInstallButton: 'Google Platform-Tools (r37.0.3) डाउनलोड व सत्यापित करें',
     platformToolsInstallingButton: 'डाउनलोड व SHA-256 जांच जारी...',
     scoutLimitsHeading: 'रीड-ऑनली क्षमताएँ और स्पष्ट सीमाएँ',
-    pairingHeading: 'वायरलेस पेयरिंग (WIFI:T:ADB QR और पेयरिंग कोड)',
-    discoveryHeading: 'डिवाइस खोज, रीड-ऑनली USB फ़ास्टबूट व स्कैन',
+    usbConnectHeading: 'विकल्प 1: USB केबल से जोड़ें (Android 11 से पुराने फ़ोन और फ़्लैशिंग के लिए आवश्यक)',
+    usbDebuggingOffReminder:
+      'सत्र समाप्त होने पर कृपया फ़ोन की Developer options में जाकर USB debugging बंद कर दें।',
+    pairingHeading: 'विकल्प 2: Wi-Fi से जोड़ें (Android 11+ QR और पेयरिंग कोड)',
+    discoveryHeading: 'लाइव डिवाइस पोलिंग (हर 2 सेकंड), रीड-ऑनली स्कैन व USB फ़ास्टबूट',
     reportHeading: 'गोपनीयता-शोधित स्काउट रिपोर्ट व ऑफ़लाइन निर्यात',
     oracleHeading: 'संगतता निर्णय और स्थानीय फ़ाइल / अपडेट सत्यापन',
     vaultHeading: 'स्थानीय फ़ाइल SHA-256 जांच व स्पष्ट बैकअप सीमा',

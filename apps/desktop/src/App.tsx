@@ -46,6 +46,13 @@ export default function App() {
     };
   }, []);
 
+  function handleScanResultChange(next: ScoutScanViewState | null) {
+    setScanResult(next);
+    if (next === null) {
+      setOracleView(null);
+    }
+  }
+
   function clearTransientState() {
     setScanResult(null);
     setOracleView(null);
@@ -78,7 +85,7 @@ export default function App() {
         </div>
         <div className="header-badges">
           <span className="badge">v0.0.1 Pre-Alpha</span>
-          <span className="badge">Read-Only Wireless ADB &amp; Fastboot Probe</span>
+          <span className="badge">Read-Only USB / Wi-Fi ADB &amp; Fastboot Probe</span>
           <span className="badge">Flashing Not Implemented Yet</span>
         </div>
         <div className="mode-bar" role="group" aria-label={t(locale, 'languageLabel')}>
@@ -109,7 +116,7 @@ export default function App() {
         locale={locale}
         useSimulator={useSimulator}
         scanResult={scanResult}
-        onScanResultChange={setScanResult}
+        onScanResultChange={handleScanResultChange}
         onSensitiveTokensChange={setSensitiveTokens}
       />
 

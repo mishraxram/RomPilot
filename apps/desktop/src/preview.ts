@@ -176,9 +176,43 @@ export function buildOfflinePreviewScan(
 
 export function formatConnectionState(state: DeviceConnectionState): string {
   if (typeof state === 'string') {
+    if (state === 'Device') {
+      return 'device (ready)';
+    }
+    if (state === 'NoPermissions') {
+      return 'no permissions';
+    }
     return state.toLowerCase();
   }
   return `unknown (${state.Unknown})`;
+}
+
+export function isDeviceReadyForAndroidScan(state: DeviceConnectionState): boolean {
+  return state === 'Device';
+}
+
+export function connectionStateGuidance(state: DeviceConnectionState): string {
+  if (typeof state !== 'string') {
+    return `Device reported unknown ADB state "${state.Unknown}". Check cable, USB debugging toggle, or replug.`;
+  }
+  switch (state) {
+    case 'Device':
+      return 'Ready to scan cleanly (strictly read-only -s targeted probes).';
+    case 'Unauthorized':
+      return 'Unlock the phone screen and tap Allow on the "Allow USB debugging?" dialog.';
+    case 'Authorizing':
+      return 'Authorizing connection — wait a moment or check your phone screen and tap Allow.';
+    case 'NoPermissions':
+      return 'Linux USB permission blocked (no permissions). Run the udev/plugdev fix below, replug your cable, and keep polling open.';
+    case 'Offline':
+      return 'Device is offline — replug the USB data cable, try another port, or toggle USB debugging off and back on.';
+    case 'Recovery':
+      return 'Phone is in Recovery mode (mode shown only; do not scan as booted Android).';
+    case 'Sideload':
+      return 'Phone is in ADB Sideload mode (mode shown only; do not scan as booted Android).';
+    case 'Bootloader':
+      return 'Phone is in Bootloader mode — use Inspect USB Bootloader (Read-Only) instead.';
+  }
 }
 
 export function formatMdnsType(serviceType: MdnsServiceType): string {

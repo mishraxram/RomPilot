@@ -13,11 +13,12 @@ compile_error!(
 use executor::InterruptPoint;
 use probe::{
     build_incident_triage_report, build_opt_in_diagnostics_bundle, discover_devices,
-    discover_fastboot_devices, discover_mdns_services, pair_and_connect_with_code,
-    pair_from_qr_mdns, probe_fastboot_read_only, render_qr_svg, scan_read_only_for, DeviceProfile,
-    DiagnosticsBundle, DiagnosticsRequest, DiscoveredDevice, FastbootDevice, FastbootProbeReport,
+    discover_devices_dedup, discover_fastboot_devices, discover_mdns_services,
+    pair_and_connect_with_code, pair_from_qr_mdns, probe_fastboot_read_only, render_qr_svg,
+    scan_read_only_for, DeviceConnectionState, DeviceProfile, DiagnosticsBundle,
+    DiagnosticsRequest, DiscoveredDevice, FastbootDevice, FastbootProbeReport,
     IncidentTriageReport, IncidentTriageRequest, MdnsService, PairingOutcome, PairingQrPayload,
-    ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
+    ProbeError, ProbeReport, ScoutEvidenceItem, ScoutReport, TransportMode,
 };
 #[cfg(any(test, feature = "dev-sim"))]
 use registry::DeviceFamily;
@@ -104,6 +105,7 @@ pub struct ScoutDiscoveryResponse {
     pub devices: Vec<DiscoveredDevice>,
     pub mdns_services: Vec<MdnsService>,
     pub m_dns_error_or_note: Option<String>,
+    pub merged_duplicates_count: usize,
 }
 
 /// Exportable v0.1 Scout scan result containing the structured report, JSON, and Markdown.
@@ -320,30 +322,50 @@ fn run_discovery(
     transport: &dyn Transport,
     is_simulator: bool,
 ) -> Result<ScoutDiscoveryResponse, String> {
-    let devices = discover_devices(transport).map_err(|err| err.to_string())?;
+    let dedup = discover_devices_dedup(transport).map_err(|err| err.to_string())?;
+    let merged_note = (dedup.merged_duplicates_count > 0).then(|| {
+        format!(
+            "Merged {} duplicate Wi-Fi entry(ies) by hardware serial; preferring USB cable.",
+            dedup.merged_duplicates_count
+        )
+    });
     match discover_mdns_services(transport) {
         Ok(mdns_services) => {
-            let note = if is_simulator {
+            let base_note = if is_simulator {
                 Some(
                     "Simulator mode: queried SimTransport::default() (no real hardware accessed)."
                         .to_string(),
                 )
-            } else if mdns_services.is_empty() {
-                Some("No wireless ADB mDNS services currently advertised.".to_string())
+            } else if mdns_services.is_empty() && dedup.devices.is_empty() {
+                Some("No USB devices or wireless ADB mDNS services detected yet.".to_string())
             } else {
                 None
             };
+            let combined_note = match (merged_note, base_note) {
+                (Some(a), Some(b)) => Some(format!("{a} {b}")),
+                (Some(a), None) => Some(a),
+                (None, b) => b,
+            };
             Ok(ScoutDiscoveryResponse {
-                devices,
+                devices: dedup.devices,
                 mdns_services,
-                m_dns_error_or_note: note,
+                m_dns_error_or_note: combined_note,
+                merged_duplicates_count: dedup.merged_duplicates_count,
             })
         }
-        Err(err) => Ok(ScoutDiscoveryResponse {
-            devices,
-            mdns_services: Vec::new(),
-            m_dns_error_or_note: Some(format!("mDNS discovery note: {err}")),
-        }),
+        Err(err) => {
+            let err_note = format!("mDNS discovery note: {err}");
+            let combined_note = match merged_note {
+                Some(a) => Some(format!("{a} {err_note}")),
+                None => Some(err_note),
+            };
+            Ok(ScoutDiscoveryResponse {
+                devices: dedup.devices,
+                mdns_services: Vec::new(),
+                m_dns_error_or_note: combined_note,
+                merged_duplicates_count: dedup.merged_duplicates_count,
+            })
+        }
     }
 }
 
@@ -453,34 +475,28 @@ fn pair_wireless_from_qr_with_root(
     pair_from_qr_mdns(&transport, &qr).map_err(|err| err.to_string())
 }
 
-fn detect_adb_transport_mode(target: Option<&str>) -> TransportMode {
-    match target {
-        None => TransportMode::WirelessAdb,
-        Some(t)
-            if t.contains(':')
-                || t.contains("._adb-tls-connect._tcp")
-                || t.contains("._adb._tcp") =>
-        {
-            TransportMode::WirelessAdb
-        }
-        Some(_) => TransportMode::UsbAdb,
-    }
-}
-
 /// Runs a read-only v0.1 Scout scan and returns the redacted report alongside JSON and Markdown.
 #[tauri::command]
 fn run_scout_scan(
     app: tauri::AppHandle,
     target: Option<String>,
+    transport_mode: Option<TransportMode>,
     pairing_method: Option<String>,
     use_simulator: bool,
 ) -> Result<ScoutScanResultDto, String> {
     let data_root = app.path().app_local_data_dir().ok();
-    run_scout_scan_with_root(target, pairing_method, use_simulator, data_root.as_deref())
+    run_scout_scan_with_root(
+        target,
+        transport_mode,
+        pairing_method,
+        use_simulator,
+        data_root.as_deref(),
+    )
 }
 
 fn run_scout_scan_with_root(
     target: Option<String>,
+    transport_mode: Option<TransportMode>,
     pairing_method: Option<String>,
     use_simulator: bool,
     data_root: Option<&Path>,
@@ -495,11 +511,12 @@ fn run_scout_scan_with_root(
         .map(str::trim)
         .filter(|value| !value.is_empty())
         .map(str::to_string);
-    let mode = detect_adb_transport_mode(normalized_target.as_deref());
 
     if use_simulator {
         #[cfg(any(test, feature = "dev-sim"))]
         {
+            let mode = transport_mode.unwrap_or(TransportMode::WirelessAdb);
+            validate_android_scan_mode(mode)?;
             let report = if normalized_target.is_none() && normalized_method.is_none() {
                 let outcome = run_fake_scout_scan(SimulatedPhone::default())
                     .map_err(|err| err.to_string())?;
@@ -508,7 +525,7 @@ fn run_scout_scan_with_root(
                 let transport = CountingTransport::new(SimTransport::default());
                 let probe_report =
                     scan_read_only_for(&transport, normalized_target.as_deref(), mode)
-                        .map_err(|err| err.to_string())?;
+                        .map_err(format_scout_scan_error)?;
                 build_scout_report(
                     probe_report,
                     false,
@@ -536,16 +553,108 @@ fn run_scout_scan_with_root(
         }
     }
 
-    let transport = CountingTransport::new(scout_transport_for_data_root(data_root));
-    let probe_report = scan_read_only_for(&transport, normalized_target.as_deref(), mode)
-        .map_err(|err| err.to_string())?;
+    let transport = scout_transport_for_data_root(data_root);
+    run_live_scout_scan_with_transport(
+        transport,
+        normalized_target,
+        transport_mode,
+        normalized_method,
+    )
+}
+
+fn validate_android_scan_mode(mode: TransportMode) -> Result<TransportMode, String> {
+    match mode {
+        TransportMode::UsbAdb | TransportMode::WirelessAdb => Ok(mode),
+        TransportMode::Fastboot => Err(
+            "Device is in Fastboot mode; use Inspect USB Bootloader (Read-Only) rather than Android ADB scan."
+                .to_string(),
+        ),
+        TransportMode::Unknown => Err(
+            "Refusing to scan device with Unknown ADB transport mode; wait for discovery to classify USB or Wi-Fi."
+                .to_string(),
+        ),
+    }
+}
+
+fn ensure_discovered_state_scannable(device: &DiscoveredDevice) -> Result<(), String> {
+    match &device.state {
+        DeviceConnectionState::Device => Ok(()),
+        DeviceConnectionState::Recovery => Err(
+            "Device is in Recovery mode; showing mode only and refusing booted Android scan."
+                .to_string(),
+        ),
+        DeviceConnectionState::Sideload => Err(
+            "Device is in ADB Sideload mode; showing mode only and refusing booted Android scan."
+                .to_string(),
+        ),
+        DeviceConnectionState::Bootloader => Err(
+            "Device is in Bootloader mode; use Inspect USB Bootloader (Read-Only) instead."
+                .to_string(),
+        ),
+        DeviceConnectionState::NoPermissions => Err(
+            "Device reports Linux `no permissions`; configure udev/plugdev permissions, replug USB, and retry."
+                .to_string(),
+        ),
+        DeviceConnectionState::Unauthorized => Err(
+            "Device is unauthorized; unlock the phone and tap Allow on the USB debugging dialog."
+                .to_string(),
+        ),
+        DeviceConnectionState::Authorizing => Err(
+            "Device is still authorizing; wait or confirm the USB debugging dialog until state becomes Ready."
+                .to_string(),
+        ),
+        DeviceConnectionState::Offline => Err(
+            "Device is offline; replug the USB cable or toggle USB debugging off and back on."
+                .to_string(),
+        ),
+        DeviceConnectionState::Unknown(raw) => Err(format!(
+            "Device is in '{raw}' state and cannot be scanned as booted Android."
+        )),
+    }
+}
+
+fn format_scout_scan_error(err: ProbeError) -> String {
+    match err {
+        ProbeError::Transport(TransportError::Disconnected) => {
+            "Device disconnected mid-scan; check the USB cable or connection and retry (no partial scan or verdict recorded)."
+                .to_string()
+        }
+        other => other.to_string(),
+    }
+}
+
+fn run_live_scout_scan_with_transport<T: Transport>(
+    inner: T,
+    target: Option<String>,
+    passed_mode: Option<TransportMode>,
+    pairing_method: Option<String>,
+) -> Result<ScoutScanResultDto, String> {
+    let target = target.ok_or_else(|| {
+        "Select a ready USB or Wi-Fi device first so every read-only ADB command targets one device with -s."
+            .to_string()
+    })?;
+
+    let transport = CountingTransport::new(inner);
+    let discovered = discover_devices(&transport).map_err(format_scout_scan_error)?;
+    let matched = discovered
+        .iter()
+        .find(|dev| dev.target == target)
+        .ok_or_else(|| {
+            "Selected device is no longer connected; reconnect and wait for polling before scanning (no partial scan or verdict recorded)."
+                .to_string()
+        })?;
+    ensure_discovered_state_scannable(matched)?;
+
+    let mode = validate_android_scan_mode(passed_mode.unwrap_or(matched.transport_mode))?;
+    let probe_report =
+        scan_read_only_for(&transport, Some(&target), mode).map_err(format_scout_scan_error)?;
     let report = build_scout_report(
         probe_report,
         true,
         transport.count(),
         transport.all_commands_read_only(),
-        normalized_method,
-        normalized_target.as_deref(),
+        pairing_method,
+        Some(&target),
     );
     let json_export = report.to_pretty_json().map_err(|err| err.to_string())?;
     let markdown_export = report.to_markdown();
@@ -1225,8 +1334,10 @@ mod tests {
     };
     #[allow(unused_imports)]
     use executor::InterruptPoint;
+    use probe::TransportMode;
     use registry::{BootloaderUnlockMethod, DeviceFamily};
     use sim::{SimFirstFlightFault, SimOracleScenario, SimVaultScenario, SimulatedPhone};
+    use transport::{CommandOutput, CommandSpec, Transport, TransportError};
 
     #[test]
     fn sim_scan_returns_fail_closed_redacted_read_only_response() {
@@ -1333,7 +1444,7 @@ mod tests {
     fn simulator_scout_scan_produces_redacted_json_and_markdown_exports() {
         let raw_serial = SimulatedPhone::default().fake_serial;
 
-        let default_scan = run_scout_scan_with_root(None, None, true, None)
+        let default_scan = run_scout_scan_with_root(None, None, None, true, None)
             .expect("default simulator scout scan should succeed");
         assert!(!default_scan.report.hardware_verified);
         assert!(default_scan.report.read_only_verified);
@@ -1349,6 +1460,7 @@ mod tests {
 
         let targeted_scan = run_scout_scan_with_root(
             Some(SimulatedPhone::default().connect_endpoint),
+            Some(TransportMode::WirelessAdb),
             Some("qr_mdns".to_string()),
             true,
             None,
@@ -1367,8 +1479,13 @@ mod tests {
         assert!(!targeted_scan.json_export.contains(&raw_serial));
         assert!(!targeted_scan.markdown_export.contains(&raw_serial));
 
-        let unknown_target =
-            run_scout_scan_with_root(Some("10.0.0.99:5555".to_string()), None, true, None);
+        let unknown_target = run_scout_scan_with_root(
+            Some("10.0.0.99:5555".to_string()),
+            Some(TransportMode::WirelessAdb),
+            None,
+            true,
+            None,
+        );
         assert!(unknown_target.is_err());
     }
 
@@ -1970,5 +2087,172 @@ mod tests {
         assert_eq!(status.revision, vault::PLATFORM_TOOLS_REVISION);
         assert_eq!(status.license_terms_url, vault::ANDROID_SDK_TERMS_URL);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    struct UsbDiscoveryAndScanMock {
+        adb_devices_stdout: String,
+        disconnect_on_battery: bool,
+        commands: std::sync::Arc<std::sync::Mutex<Vec<CommandSpec>>>,
+    }
+
+    impl Transport for UsbDiscoveryAndScanMock {
+        fn execute(&self, spec: &CommandSpec) -> Result<CommandOutput, TransportError> {
+            spec.validate_scout_safe()?;
+            self.commands.lock().expect("lock").push(spec.clone());
+            let refs: Vec<&str> = spec.args().iter().map(String::as_str).collect();
+            match (spec.program(), refs.as_slice()) {
+                (transport::TransportProgram::Adb, ["devices", "-l"]) => Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: self.adb_devices_stdout.clone(),
+                    stderr: String::new(),
+                }),
+                (transport::TransportProgram::Adb, ["mdns", "services"]) => Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: "List of mdns services\n".to_string(),
+                    stderr: String::new(),
+                }),
+                (transport::TransportProgram::Adb, ["-s", _, "shell", "getprop", key]) => {
+                    let out = match *key {
+                        "ro.product.device" => "flame\n",
+                        "ro.product.model" => "Pixel 4\n",
+                        "ro.serialno" => "USBOLD123\n",
+                        "ro.boot.flash.locked" => "1\n",
+                        "ro.build.ab_update" => "true\n",
+                        _ => "",
+                    };
+                    Ok(CommandOutput {
+                        status_code: 0,
+                        stdout: out.to_string(),
+                        stderr: String::new(),
+                    })
+                }
+                (
+                    transport::TransportProgram::Adb,
+                    ["-s", target, "shell", "dumpsys", "battery"],
+                ) => {
+                    if self.disconnect_on_battery {
+                        Err(TransportError::NonZeroExit {
+                            program: "adb".to_string(),
+                            code: 1,
+                            stderr: format!("adb: device '{target}' not found"),
+                        })
+                    } else {
+                        Ok(CommandOutput {
+                            status_code: 0,
+                            stdout: "level: 78\n".to_string(),
+                            stderr: String::new(),
+                        })
+                    }
+                }
+                _ => Err(TransportError::Disconnected),
+            }
+        }
+    }
+
+    impl Clone for UsbDiscoveryAndScanMock {
+        fn clone(&self) -> Self {
+            Self {
+                adb_devices_stdout: self.adb_devices_stdout.clone(),
+                disconnect_on_battery: self.disconnect_on_battery,
+                commands: std::sync::Arc::clone(&self.commands),
+            }
+        }
+    }
+
+    #[test]
+    fn live_usb_discovery_merges_wifi_duplicate_requires_target_s_and_refuses_recovery_or_disconnect(
+    ) {
+        let merged_mock = UsbDiscoveryAndScanMock {
+            adb_devices_stdout: concat!(
+                "List of devices attached\n",
+                "192.168.1.40:41234\tdevice product:flame model:Pixel_4 device:flame transport_id:2\n",
+                "USBOLD123\tdevice usb:1-2 product:flame model:Pixel_4 device:flame transport_id:1\n",
+                "REC999\trecovery usb:1-3 transport_id:3\n",
+                "SIDE999\tsideload usb:1-4 transport_id:4\n",
+                "NOPERM999\tno permissions (user in plugdev group?) usb:1-5\n",
+            )
+            .to_string(),
+            disconnect_on_battery: false,
+            commands: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
+
+        let discovery = super::run_discovery(&merged_mock, false).expect("discovery runs");
+        assert_eq!(discovery.merged_duplicates_count, 1);
+        assert_eq!(discovery.devices.len(), 4);
+        assert_eq!(discovery.devices[0].transport_mode, TransportMode::UsbAdb);
+        assert!(!discovery.devices[0].is_wireless);
+
+        // Missing target must fail before issuing bare getprop without -s.
+        assert!(
+            super::run_live_scout_scan_with_transport(merged_mock.clone(), None, None, None)
+                .is_err()
+        );
+
+        // Recovery / sideload / no permissions must be refused cleanly without scanning as Android.
+        for bad_target in ["REC999", "SIDE999", "NOPERM999"] {
+            assert!(
+                super::run_live_scout_scan_with_transport(
+                    merged_mock.clone(),
+                    Some(bad_target.to_string()),
+                    None,
+                    None,
+                )
+                .is_err(),
+                "{bad_target} must not be scanned as booted Android"
+            );
+        }
+
+        // USB scan passes transport_mode through cleanly and targets -s USBOLD123 on all queries.
+        let usb_scan = super::run_live_scout_scan_with_transport(
+            merged_mock.clone(),
+            Some("USBOLD123".to_string()),
+            Some(TransportMode::UsbAdb),
+            None,
+        )
+        .expect("USB scan succeeds");
+        assert_eq!(
+            usb_scan.report.profile.transport_mode,
+            TransportMode::UsbAdb
+        );
+        assert_eq!(usb_scan.report.target_display, "[REDACTED]");
+        assert!(!usb_scan.json_export.contains("USBOLD123"));
+        assert!(!usb_scan.markdown_export.contains("USBOLD123"));
+
+        let cmds = merged_mock.commands.lock().expect("lock");
+        let targeted_cmds: Vec<_> = cmds
+            .iter()
+            .filter(|c| {
+                matches!(
+                    c.action_kind(),
+                    transport::TransportAction::AdbGetprop
+                        | transport::TransportAction::AdbDumpsysBattery
+                )
+            })
+            .collect();
+        assert!(!targeted_cmds.is_empty());
+        assert!(
+            targeted_cmds
+                .iter()
+                .all(|c| c.args().first().map(String::as_str) == Some("-s")),
+            "all getprop/dumpsys queries must pass -s <target>"
+        );
+
+        // Unplugging mid-scan returns explicit error with zero partial report and scrubbed serial.
+        let unplugged_mock = UsbDiscoveryAndScanMock {
+            adb_devices_stdout:
+                "List of devices attached\nUSBOLD123\tdevice usb:1-2 product:flame model:Pixel_4 device:flame\n"
+                    .to_string(),
+            disconnect_on_battery: true,
+            commands: std::sync::Arc::new(std::sync::Mutex::new(Vec::new())),
+        };
+        let err = super::run_live_scout_scan_with_transport(
+            unplugged_mock,
+            Some("USBOLD123".to_string()),
+            Some(TransportMode::UsbAdb),
+            None,
+        )
+        .expect_err("mid-scan USB disconnect must fail cleanly");
+        assert!(err.contains("disconnected mid-scan"));
+        assert!(!err.contains("USBOLD123"));
     }
 }
