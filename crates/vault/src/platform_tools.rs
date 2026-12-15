@@ -370,24 +370,26 @@ fn install_platform_tools_with_params(
         return Err(err);
     }
 
-    // Write license marker inside staging before atomic promotion.
-    let marker = LicenseAcceptanceMarker {
-        license_id: ANDROID_SDK_LICENSE_ID.to_string(),
-        terms_url: ANDROID_SDK_TERMS_URL.to_string(),
-        revision: revision.to_string(),
-        platform: platform.as_str().to_string(),
-        archive_sha256: verified.sha256,
-    };
-    let marker_json = serde_json::to_string_pretty(&marker).map_err(|err| {
-        VaultError::InvalidUpdateManifest(format!("license marker serialize error: {err}"))
-    })?;
-    let mut marker_file = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(canonical_staging.join(LICENSE_MARKER_FILENAME))?;
-    marker_file.write_all(marker_json.as_bytes())?;
-    marker_file.write_all(b"\n")?;
-    marker_file.sync_all()?;
+    // Write license marker inside staging before atomic promotion; drop handle before rename (required on Windows).
+    {
+        let marker = LicenseAcceptanceMarker {
+            license_id: ANDROID_SDK_LICENSE_ID.to_string(),
+            terms_url: ANDROID_SDK_TERMS_URL.to_string(),
+            revision: revision.to_string(),
+            platform: platform.as_str().to_string(),
+            archive_sha256: verified.sha256,
+        };
+        let marker_json = serde_json::to_string_pretty(&marker).map_err(|err| {
+            VaultError::InvalidUpdateManifest(format!("license marker serialize error: {err}"))
+        })?;
+        let mut marker_file = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(canonical_staging.join(LICENSE_MARKER_FILENAME))?;
+        marker_file.write_all(marker_json.as_bytes())?;
+        marker_file.write_all(b"\n")?;
+        marker_file.sync_all()?;
+    }
 
     // Verify both required binaries exist as valid executables inside staging.
     if resolve_trusted_executable(TransportProgram::Adb, Some(&canonical_staging)).is_err()
@@ -521,6 +523,7 @@ fn extract_platform_tools_zip(file: File, staging_root: &Path) -> Result<(), Vau
         let mut out = opts.open(&dest_path)?;
         out.write_all(&contents)?;
         out.sync_all()?;
+        drop(out);
     }
 
     Ok(())
@@ -552,6 +555,9 @@ fn ensure_no_symlink_in_existing_prefix(path: &Path) -> Result<(), VaultError> {
     let mut prefix = PathBuf::new();
     for component in path.components() {
         prefix.push(component);
+        if matches!(component, Component::Prefix(_)) {
+            continue;
+        }
         match fs::symlink_metadata(&prefix) {
             Ok(meta) => {
                 if meta.file_type().is_symlink() {
