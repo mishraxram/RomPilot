@@ -108,12 +108,14 @@ pub struct ScoutDiscoveryResponse {
     pub merged_duplicates_count: usize,
 }
 
-/// Exportable v0.1 Scout scan result containing the structured report, JSON, and Markdown.
+/// Exportable v0.1 Scout scan result containing the structured report, JSON, Markdown,
+/// and scrubbed shareable Markdown for community/maintainer sharing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ScoutScanResultDto {
     pub report: ScoutReport,
     pub json_export: String,
     pub markdown_export: String,
+    pub share_markdown_export: String,
 }
 
 /// Fail-closed v0.2 Oracle evaluation response including signature verification status.
@@ -538,10 +540,12 @@ fn run_scout_scan_with_root(
 
             let json_export = report.to_pretty_json().map_err(|err| err.to_string())?;
             let markdown_export = report.to_markdown();
+            let share_markdown_export = report.to_shareable_markdown();
             return Ok(ScoutScanResultDto {
                 report,
                 json_export,
                 markdown_export,
+                share_markdown_export,
             });
         }
         #[cfg(not(any(test, feature = "dev-sim")))]
@@ -658,11 +662,13 @@ fn run_live_scout_scan_with_transport<T: Transport>(
     );
     let json_export = report.to_pretty_json().map_err(|err| err.to_string())?;
     let markdown_export = report.to_markdown();
+    let share_markdown_export = report.to_shareable_markdown();
 
     Ok(ScoutScanResultDto {
         report,
         json_export,
         markdown_export,
+        share_markdown_export,
     })
 }
 
@@ -1478,6 +1484,10 @@ mod tests {
         );
         assert!(!targeted_scan.json_export.contains(&raw_serial));
         assert!(!targeted_scan.markdown_export.contains(&raw_serial));
+        assert!(!targeted_scan.share_markdown_export.contains(&raw_serial));
+        assert!(!targeted_scan
+            .share_markdown_export
+            .contains(&SimulatedPhone::default().connect_endpoint));
 
         let unknown_target = run_scout_scan_with_root(
             Some("10.0.0.99:5555".to_string()),
@@ -2254,5 +2264,66 @@ mod tests {
         .expect_err("mid-scan USB disconnect must fail cleanly");
         assert!(err.contains("disconnected mid-scan"));
         assert!(!err.contains("USBOLD123"));
+    }
+
+    #[test]
+    #[ignore = "Requires a physical authorized Android device attached via USB/Wi-Fi"]
+    fn physical_usb_scout_readonly_smoke() {
+        let transport = transport::ProcessTransport::scout_readonly();
+        let discovery = super::run_discovery(&transport, false)
+            .expect("live adb/mdns discovery should succeed");
+        let ready = discovery
+            .devices
+            .iter()
+            .find(|d| d.state == probe::DeviceConnectionState::Device)
+            .expect("at least one authorized Android device in ready state should be attached");
+
+        let scan = super::run_live_scout_scan_with_transport(
+            transport,
+            Some(ready.target.clone()),
+            Some(ready.transport_mode),
+            None,
+        )
+        .expect("read-only live scout scan should succeed");
+
+        assert!(scan.report.hardware_verified);
+        assert!(scan.report.read_only_verified);
+        assert!(scan.report.redacted);
+        assert!(scan.report.commands_executed > 0);
+        assert!(!scan.report.profile.codename.is_empty());
+        assert!(!scan.share_markdown_export.contains(&ready.target));
+        assert!(
+            scan.report
+                .warnings
+                .iter()
+                .all(|w| !w.contains(&ready.target)),
+            "warnings must not expose raw device target"
+        );
+        if ready.transport_mode == TransportMode::UsbAdb {
+            assert!(!scan.json_export.contains(&ready.target));
+            assert!(!scan.markdown_export.contains(&ready.target));
+        }
+
+        println!(
+            "LIVE_SMOKE_OK codename={} model={} sku={:?} android={:?} patch={:?} unlocked={:?} battery={:?} ab_slots={:?} transport={:?} merged_dups={} mdns_services={} mdns_note={:?} commands_executed={} hardware_verified={} read_only_verified={} redacted={} target_display_redacted={} warnings={:?}",
+            scan.report.profile.codename,
+            scan.report.profile.model,
+            scan.report.profile.sku,
+            scan.report.profile.android_version,
+            scan.report.profile.security_patch,
+            scan.report.profile.bootloader_unlocked,
+            scan.report.profile.battery_percent,
+            scan.report.profile.ab_slots,
+            scan.report.profile.transport_mode,
+            discovery.merged_duplicates_count,
+            discovery.mdns_services.len(),
+            discovery.m_dns_error_or_note,
+            scan.report.commands_executed,
+            scan.report.hardware_verified,
+            scan.report.read_only_verified,
+            scan.report.redacted,
+            scan.report.target_display == "[REDACTED]",
+            scan.report.warnings,
+        );
     }
 }

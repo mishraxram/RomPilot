@@ -305,6 +305,15 @@ describe('App (Step 1 Stabilize UI)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Download Markdown' }));
     expect(createObjectUrlMock).toHaveBeenCalledTimes(2);
     expect(revokeObjectUrlMock).toHaveBeenCalledTimes(2);
+
+    const shareBtn = screen.getByRole('button', { name: 'Share Redacted Report' });
+    expect(shareBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(shareBtn);
+    expect(shareBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('heading', { name: 'Shareable Redacted Report Preview' })).toBeInTheDocument();
+    expect(screen.getByText(/Serials & IMEIs: Redacted/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Download Shareable (.md)' }));
+    expect(createObjectUrlMock).toHaveBeenCalledTimes(3);
   });
 
   it('evaluates bundles fail-closed using pinned keys and verifies local SHA-256 & signed updates without unpinned keys', async () => {
@@ -665,7 +674,8 @@ describe('App (Step 1 Stabilize UI)', () => {
             evidence: [],
           },
           json_export: '{"redacted":true}',
-          markdown_export: '# USB Report',
+          markdown_export:
+            '# USB Report\n- **Target:** `192.168.1.40:41234`\n- **Codename:** `gta7lite`\n',
         };
       },
     });
@@ -701,6 +711,12 @@ describe('App (Step 1 Stabilize UI)', () => {
         pairingMethod: null,
         useSimulator: false,
       });
+
+      // Open Share Redacted Report preview and confirm LAN IPs are scrubbed before sharing.
+      fireEvent.click(screen.getByRole('button', { name: 'Share Redacted Report' }));
+      const sharePre = screen.getByLabelText('Shareable Redacted Report Preview');
+      expect(sharePre.textContent).toContain('[IP_REDACTED]');
+      expect(sharePre.textContent).not.toContain('192.168.1.40');
 
       // Unplugging mid-scan clears report cleanly and shows explicit error (no partial verdict).
       shouldFailScan = true;
