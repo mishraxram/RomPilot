@@ -2,6 +2,7 @@ import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App, {
   type ArtifactVerifyDto,
+  type DropCheckResultDto,
   type IncidentTriageReport,
   type OptInDiagnosticsDto,
   type OracleEvaluationDto,
@@ -727,5 +728,141 @@ describe('App (Step 1 Stabilize UI)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('stages and inspects dropped ROMs via Drop & Check with L1/L0 boundaries, 5 summary rows, and redacted export', async () => {
+    (window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> }).__TAURI_INTERNALS__ = {};
+    mockInvoke.mockImplementation(async (command: string): Promise<unknown> => {
+      if (command === 'get_runtime_mode') {
+        return baseRuntimeMode();
+      }
+      if (command === 'get_platform_tools_status') {
+        return {
+          ...unprovisionedToolsStatus(),
+          installed: true,
+          license_accepted: true,
+          adb_path: '/usr/bin/adb',
+        };
+      }
+      if (command === 'discover_scout_devices') {
+        return {
+          devices: [
+            {
+              target: 'USBBLUE1',
+              display_target: '[REDACTED]',
+              state: 'Device',
+              product: 'bluejay',
+              model: 'Pixel_6a',
+              device: 'bluejay',
+              transport_mode: 'UsbAdb',
+              is_wireless: false,
+            },
+          ],
+          merged_duplicates_count: 0,
+          mdns_services: [],
+          m_dns_error_or_note: null,
+        } satisfies ScoutDiscoveryResponse;
+      }
+      if (command === 'run_scout_scan') {
+        return {
+          report: {
+            schema_version: 'rompilot.scout.v1',
+            generated_by: 'rompilot-desktop/0.0.1',
+            hardware_verified: true,
+            read_only_verified: true,
+            commands_executed: 20,
+            pairing_method: null,
+            target_display: '[REDACTED]',
+            profile: {
+              codename: 'bluejay',
+              model: 'Pixel 6a',
+              sku: 'GX7AS',
+              android_version: '15',
+              security_patch: '2026-05-01',
+              bootloader_unlocked: true,
+              battery_percent: 88,
+              ab_slots: true,
+              anti_rollback_index: 4,
+              transport_mode: 'UsbAdb',
+              properties: { 'ro.product.cpu.abi': 'arm64-v8a' },
+            },
+            warnings: [],
+            redacted: true,
+            verdict_kind: 'UnknownDevice',
+            verdict_reason: 'Unverified',
+            evidence: [],
+          },
+          json_export: '{}',
+          markdown_export: '# Report\n',
+        } satisfies ScoutScanResultDto;
+      }
+      if (command === 'inspect_local_artifact') {
+        return {
+          report: {
+            trust_level: 'L1FitsUnknownOrigin',
+            trust_label: 'L1 Fits, unknown origin',
+            headline: 'L1 Fits, unknown origin: OTA ZIP claims to fit Pixel 6a (bluejay) — Expert lane only.',
+            may_flash_guided: false,
+            may_flash_expert_only: true,
+            artifact_kind: 'OtaZip',
+            staged_sha256: 'a'.repeat(64),
+            staged_bytes: 2048,
+            redacted_file_label: '<FILE>.zip',
+            device_row: { label: 'Device', status: 'Fit', detail: 'OTA pre-device matches bluejay.' },
+            firmware_row: { label: 'Firmware', status: 'Inspected', detail: 'ota-type=AB' },
+            rollback_row: { label: 'Rollback', status: 'OK', detail: 'Security patch >= current' },
+            origin_row: { label: 'Origin', status: 'Unknown Origin (L1)', detail: 'No official hash or pinned key verified.' },
+            not_checked_row: { label: 'Not Checked', status: 'Honest Limits', detail: 'Cannot confirm malware absence.' },
+            malware_notice:
+              'A file check can show that a file says it is for your phone and matches a published hash. It cannot prove an unknown ROM is free of malware.',
+            expert_warning:
+              'Unknown origin (L1): An unverified ROM can read everything on the phone. Expert lane only.',
+            warnings: ['Internal CERT signature not pinned.'],
+          },
+          share_markdown_export:
+            '# RomPilot Drop & Check Report\n- Verdict: **L1 Fits, unknown origin**\n- Redacted File: `<FILE>.zip`\n',
+        } satisfies DropCheckResultDto;
+      }
+      return null;
+    });
+
+    render(<App />);
+
+    const inspectBtn = screen.getByRole('button', { name: 'Stage & Inspect Local File (Read-Only)' });
+    expect(inspectBtn).toBeDisabled();
+
+    // Wait for USB device discovery & scan it cleanly.
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Scan Selected Device' })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Scan Selected Device' }));
+    await waitFor(() => expect(inspectBtn).toBeEnabled());
+
+    fireEvent.change(screen.getByLabelText('Local ROM / .img / Add-on File Path'), {
+      target: { value: '/home/alice/Downloads/my_secret_rom.zip' },
+    });
+    fireEvent.click(inspectBtn);
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/L1 Fits, unknown origin: OTA ZIP claims to fit Pixel 6a/i),
+      ).toBeInTheDocument(),
+    );
+
+    expect(screen.getByText('Expert Lane Only (Unlocked + Stock Required)')).toBeInTheDocument();
+    expect(screen.getByText('Device — Fit')).toBeInTheDocument();
+    expect(screen.getByText('Firmware — Inspected')).toBeInTheDocument();
+    expect(screen.getByText('Rollback — OK')).toBeInTheDocument();
+    expect(screen.getByText('Origin — Unknown Origin (L1)')).toBeInTheDocument();
+    expect(screen.getByText('Not Checked — Honest Limits')).toBeInTheDocument();
+    expect(
+      screen.getByText(/An unverified ROM can read everything on the phone/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Share Redacted Check Report' }));
+    const sharePreview = screen.getByLabelText('Shareable Redacted Drop Check Preview');
+    expect(sharePreview.textContent).toContain('<FILE>.zip');
+    expect(sharePreview.textContent).not.toContain('my_secret_rom');
+    expect(sharePreview.textContent).not.toContain('/home/alice');
   });
 });

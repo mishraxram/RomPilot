@@ -843,6 +843,7 @@ dependencies = [
 name = "executor"
 version = "0.0.1"
 dependencies = [
+ "inspect",
  "planner",
  "probe",
  "registry",
@@ -1589,6 +1590,19 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f4200d433cbd5178df7797c9c2e75b348b728e39631cf14520d1e2fc424201f4"
 dependencies = [
  "cfb",
+]
+
+[[package]]
+name = "inspect"
+version = "0.0.1"
+dependencies = [
+ "probe",
+ "registry",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+ "vault",
+ "zip",
 ]
 
 [[package]]
@@ -2355,6 +2369,7 @@ checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 name = "planner"
 version = "0.0.1"
 dependencies = [
+ "inspect",
  "probe",
  "registry",
  "serde",
@@ -2583,6 +2598,7 @@ name = "rompilot-desktop"
 version = "0.0.1"
 dependencies = [
  "executor",
+ "inspect",
  "probe",
  "registry",
  "serde",
@@ -2593,6 +2609,7 @@ dependencies = [
  "transport",
  "vault",
  "verdict",
+ "zip",
 ]
 
 [[package]]

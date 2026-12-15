@@ -56,7 +56,7 @@ registry/            recipes (YAML) + JSON Schema
 |---|---|
 | S1 | Unknown device, state or response means refuse |
 | S2 | Codename and model/SKU must match the recipe in Android **and** fastboot |
-| S3 | No file is flashed unless its SHA-256 matches a signed registry entry |
+| S3 | Guided installs require L3 (signed registry/pinned project key) or L2 (official HTTPS source hash); L1 (metadata fits, unknown origin) is allowed only in the guarded expert lane; L0 is refused without override ([D-011](docs/adr/0011-drop-and-check-trust-levels-and-expert-lane.md)) |
 | S4 | A verified stock restore image is on disk before the first destructive step |
 | S5 | Battery ≥ 60 %, enough host disk, stable USB connection |
 | S6 | Check anti-rollback data; never downgrade past it |

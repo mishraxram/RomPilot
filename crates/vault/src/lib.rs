@@ -59,6 +59,8 @@ pub enum VaultError {
     UnsafeArchiveEntry(String),
     #[error("unsafe symlink or non-regular file rejected: {0}")]
     UnsafeFileType(String),
+    #[error("artifact exceeds size budget ({actual} bytes > max {max_bytes} bytes)")]
+    ArtifactTooLarge { max_bytes: u64, actual: u64 },
     #[error("verified stock restore image required before destructive step (S4): {0}")]
     MissingStockRestore(String),
     #[error("backup verification failed: {0}")]
@@ -339,9 +341,30 @@ pub fn stage_verified_file_for_flash(
     expected_bytes: Option<u64>,
     label: &str,
 ) -> Result<VerifiedFlashStage, VaultError> {
-    let (mut src_file, sha256, bytes) =
+    let (src_file, sha256, bytes) =
         open_verified_for_flash(source_path, expected_sha256, expected_bytes)?;
+    copy_open_file_to_private_stage(src_file, Some(&sha256), Some(bytes), None, label)
+}
 
+/// Copies an untrusted local file cleanly (rejecting symlinks, special files, and sizes exceeding
+/// `max_bytes`) into a private `0700` read-only staging copy while computing its SHA-256 in one pass.
+/// Eliminates check-then-swap gaps between inspection and downstream consumers (Step 3 / D-011).
+pub fn stage_file_for_inspection(
+    source_path: &Path,
+    max_bytes: u64,
+    label: &str,
+) -> Result<VerifiedFlashStage, VaultError> {
+    let (src_file, _) = open_regular_non_symlink_bounded(source_path, Some(max_bytes))?;
+    copy_open_file_to_private_stage(src_file, None, None, Some(max_bytes), label)
+}
+
+fn copy_open_file_to_private_stage(
+    mut src_file: File,
+    expected_sha256: Option<&str>,
+    expected_bytes: Option<u64>,
+    max_bytes: Option<u64>,
+    label: &str,
+) -> Result<VerifiedFlashStage, VaultError> {
     let safe_label: String = label
         .chars()
         .map(|ch| {
@@ -378,7 +401,7 @@ pub fn stage_verified_file_for_flash(
     dir_builder.create(&stage_dir)?;
 
     let staged_path = stage_dir.join(leaf);
-    let write_res: Result<(), VaultError> = (|| {
+    let write_res: Result<(String, u64), VaultError> = (|| {
         let mut opts = OpenOptions::new();
         opts.write(true).create_new(true);
         #[cfg(unix)]
@@ -395,42 +418,56 @@ pub fn stage_verified_file_for_flash(
             if n == 0 {
                 break;
             }
+            let next_total = copied.saturating_add(n as u64);
+            if let Some(cap) = max_bytes {
+                if next_total > cap {
+                    return Err(VaultError::ArtifactTooLarge {
+                        max_bytes: cap,
+                        actual: next_total,
+                    });
+                }
+            }
             hasher.update(&buf[..n]);
             dst.write_all(&buf[..n])?;
-            copied = copied.saturating_add(n as u64);
+            copied = next_total;
         }
         let copied_sha = hasher.finalize_hex();
-        if copied != bytes {
-            return Err(VaultError::TruncatedFile {
-                expected: bytes,
-                actual: copied,
-            });
+        if let Some(expected) = expected_bytes {
+            if copied != expected {
+                return Err(VaultError::TruncatedFile {
+                    expected,
+                    actual: copied,
+                });
+            }
         }
-        if copied_sha != sha256 {
-            return Err(VaultError::HashMismatch {
-                expected: sha256.clone(),
-                actual: copied_sha,
-            });
+        if let Some(expected) = expected_sha256 {
+            if copied_sha != expected {
+                return Err(VaultError::HashMismatch {
+                    expected: expected.to_string(),
+                    actual: copied_sha,
+                });
+            }
         }
         dst.sync_all()?;
         drop(dst);
         let mut perms = fs::metadata(&staged_path)?.permissions();
         perms.set_readonly(true);
         fs::set_permissions(&staged_path, perms)?;
-        Ok(())
+        Ok((copied_sha, copied))
     })();
 
-    if let Err(err) = write_res {
-        let _ = fs::remove_dir_all(&stage_dir);
-        return Err(err);
+    match write_res {
+        Ok((sha256, bytes)) => Ok(VerifiedFlashStage {
+            dir: stage_dir,
+            file_path: staged_path,
+            sha256,
+            bytes,
+        }),
+        Err(err) => {
+            let _ = fs::remove_dir_all(&stage_dir);
+            Err(err)
+        }
     }
-
-    Ok(VerifiedFlashStage {
-        dir: stage_dir,
-        file_path: staged_path,
-        sha256,
-        bytes,
-    })
 }
 
 /// Opens `path` cleanly (rejecting symlinks and non-regular files), verifies SHA-256 and
@@ -446,22 +483,7 @@ pub fn open_verified_for_flash(
             actual: expected_sha256.to_string(),
         });
     }
-    let link_meta = fs::symlink_metadata(path)?;
-    if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
-        return Err(VaultError::UnsafeFileType(path.display().to_string()));
-    }
-    let mut file = File::open(path)?;
-    let open_meta = file.metadata()?;
-    if !open_meta.file_type().is_file() {
-        return Err(VaultError::UnsafeFileType(path.display().to_string()));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::MetadataExt;
-        if link_meta.dev() != open_meta.dev() || link_meta.ino() != open_meta.ino() {
-            return Err(VaultError::UnsafeFileType(path.display().to_string()));
-        }
-    }
+    let (mut file, _) = open_regular_non_symlink_bounded(path, None)?;
     let (actual_sha, actual_len) = hash_open_file(&mut file)?;
     if let Some(expected) = expected_bytes {
         if actual_len != expected {
@@ -480,12 +502,15 @@ pub fn open_verified_for_flash(
     Ok((file, actual_sha, actual_len))
 }
 
-fn hash_regular_file(path: &Path) -> Result<(String, u64), VaultError> {
+fn open_regular_non_symlink_bounded(
+    path: &Path,
+    max_bytes: Option<u64>,
+) -> Result<(File, u64), VaultError> {
     let link_meta = fs::symlink_metadata(path)?;
     if link_meta.file_type().is_symlink() || !link_meta.file_type().is_file() {
         return Err(VaultError::UnsafeFileType(path.display().to_string()));
     }
-    let mut file = File::open(path)?;
+    let file = File::open(path)?;
     let open_meta = file.metadata()?;
     if !open_meta.file_type().is_file() {
         return Err(VaultError::UnsafeFileType(path.display().to_string()));
@@ -497,6 +522,20 @@ fn hash_regular_file(path: &Path) -> Result<(String, u64), VaultError> {
             return Err(VaultError::UnsafeFileType(path.display().to_string()));
         }
     }
+    let len = open_meta.len();
+    if let Some(cap) = max_bytes {
+        if len > cap {
+            return Err(VaultError::ArtifactTooLarge {
+                max_bytes: cap,
+                actual: len,
+            });
+        }
+    }
+    Ok((file, len))
+}
+
+fn hash_regular_file(path: &Path) -> Result<(String, u64), VaultError> {
+    let (mut file, _) = open_regular_non_symlink_bounded(path, None)?;
     Ok(hash_open_file(&mut file)?)
 }
 
@@ -1105,7 +1144,28 @@ mod tests {
                 open_verified_for_flash(&link, &sha, Some(bytes.len() as u64)),
                 Err(VaultError::UnsafeFileType(_))
             ));
+            assert!(matches!(
+                super::stage_file_for_inspection(&link, 1024, "link"),
+                Err(VaultError::UnsafeFileType(_))
+            ));
         }
+
+        let staged_inspect = super::stage_file_for_inspection(&src, 1024, "inspect-boot")
+            .expect("inspection staging succeeds");
+        assert_eq!(staged_inspect.sha256(), sha);
+        assert_eq!(staged_inspect.bytes(), bytes.len() as u64);
+        assert!(fs::metadata(staged_inspect.path())
+            .expect("staged inspect meta")
+            .permissions()
+            .readonly());
+        let staged_inspect_path = staged_inspect.path().to_path_buf();
+        drop(staged_inspect);
+        assert!(!staged_inspect_path.exists());
+
+        assert!(matches!(
+            super::stage_file_for_inspection(&src, 8, "too-big"),
+            Err(VaultError::ArtifactTooLarge { max_bytes: 8, .. })
+        ));
 
         let _ = fs::remove_dir_all(&dir);
     }

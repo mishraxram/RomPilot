@@ -5,6 +5,7 @@ import { defaultPreviewRuntimeMode, hasTauriRuntime } from './preview';
 import { ConnectScanScreen } from './screens/ConnectScanScreen';
 import { DeveloperSimScreen } from './screens/DeveloperSimScreen';
 import { DiagnosticsIncidentScreen } from './screens/DiagnosticsIncidentScreen';
+import { DropCheckScreen } from './screens/DropCheckScreen';
 import { PlatformToolsBanner } from './screens/PlatformToolsBanner';
 import { VerdictScreen } from './screens/VerdictScreen';
 import type { OracleViewState, RuntimeMode, RuntimeModeDto, ScoutScanViewState } from './types';
@@ -118,6 +119,13 @@ export default function App() {
         scanResult={scanResult}
         onScanResultChange={handleScanResultChange}
         onSensitiveTokensChange={setSensitiveTokens}
+      />
+
+      <DropCheckScreen
+        locale={locale}
+        scanResult={scanResult}
+        resetCounter={resetCounter}
+        bundleJson={bundleJsonInput}
       />
 
       <VerdictScreen
