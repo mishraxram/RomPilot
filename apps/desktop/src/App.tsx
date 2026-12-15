@@ -124,6 +124,7 @@ export interface RomEntry {
 }
 
 export interface DeviceRecipe {
+  format_version?: string | null;
   codename: string;
   models: string[];
   skus: string[];
@@ -519,6 +520,86 @@ export interface IncidentTriageReport {
   summary: string;
   markdown: string;
   json: string;
+}
+
+export interface RegistryCompatibilityReport {
+  bundle_schema_version: string;
+  bundle_version: number;
+  key_id: string;
+  trust_tier: string;
+  supported_format_major: number;
+  stable_format_version: string;
+  recipes_count: number;
+  versioned_recipes_count: number;
+  legacy_unversioned_recipes_count: number;
+  experimental_recipes_count: number;
+  attested_recipes_count: number;
+  backwards_compatible: boolean;
+  summary: string;
+}
+
+export interface UpdateArtifactEntry {
+  platform: 'linux' | 'macos' | 'windows';
+  filename: string;
+  url: string;
+  sha256: string;
+  bytes: number;
+}
+
+export interface VerifiedUpdatePlan {
+  schema_version: string;
+  key_id: string;
+  trust_tier: string;
+  channel: 'stable' | 'beta';
+  app_version: string;
+  manifest_version: number;
+  issued_at: string;
+  expires_at?: string | null;
+  release_notes_url?: string | null;
+  summary: string;
+  artifact: UpdateArtifactEntry;
+  needs_user_confirmation: boolean;
+}
+
+export interface GaReadinessReport {
+  schema_version: string;
+  registry_format_version: string;
+  registry_format_stable: boolean;
+  auto_update_signature_verified: boolean;
+  beta_window_opt_in_runs: number;
+  beta_window_unrecovered_bricks: number;
+  zero_unrecovered_bricks: boolean;
+  software_gates_passed: boolean;
+  hardware_tested_units: number;
+  hardware_beta_window_satisfied: boolean;
+  external_audit_completed: boolean;
+  signing_secrets_configured: boolean;
+  production_ga_ready: boolean;
+  blocking_reasons: string[];
+  summary: string;
+}
+
+export interface SimGaCheckResult {
+  id: string;
+  passed: boolean;
+  detail: string;
+}
+
+export interface SimGaReadinessReport {
+  registry_report: RegistryCompatibilityReport;
+  verified_update_plan: VerifiedUpdatePlan;
+  ga_report: GaReadinessReport;
+  checks: SimGaCheckResult[];
+  registry_v1_compat_verified: boolean;
+  signed_updater_verified: boolean;
+  updater_adversarial_gates_verified: boolean;
+  beta_zero_brick_gate_enforced: boolean;
+  staged_update_verified: boolean;
+  simulator_ga_passed: boolean;
+  hardware_tested_units: number;
+  external_audit_completed: boolean;
+  production_ga_ready: boolean;
+  summary: string;
 }
 
 type RuntimeMode = 'simulator' | 'live';
@@ -1542,9 +1623,19 @@ function buildOfflinePreviewPublicBetaSuite(): SimPublicBetaSuiteReport {
 }
 
 function buildOfflinePreviewIncidentTriage(req: IncidentTriageRequest): IncidentTriageReport {
+  const cleanAppVersion = scrubPreviewDiagnosticText(req.app_version, req.sensitive_tokens);
+  const cleanHostOs = scrubPreviewDiagnosticText(req.host_os, req.sensitive_tokens);
+  const cleanFamily = scrubPreviewDiagnosticText(req.device_family, req.sensitive_tokens);
+  const cleanCodename = scrubPreviewDiagnosticText(req.codename, req.sensitive_tokens);
   const cleanStep = scrubPreviewDiagnosticText(req.failing_step, req.sensitive_tokens);
   const cleanSymptom = scrubPreviewDiagnosticText(req.symptom, req.sensitive_tokens);
-  const scrubbed = cleanStep.changed || cleanSymptom.changed;
+  const scrubbed =
+    cleanAppVersion.changed ||
+    cleanHostOs.changed ||
+    cleanFamily.changed ||
+    cleanCodename.changed ||
+    cleanStep.changed ||
+    cleanSymptom.changed;
   const freeze_recipe_recommended = req.severity === 'P0';
   const never_relock_bootloader_rule =
     'NEVER relock the bootloader while firmware or boot state is unhealthy (Safety Invariant S7).';
@@ -1567,8 +1658,8 @@ function buildOfflinePreviewIncidentTriage(req: IncidentTriageRequest): Incident
     '- offline_only: true',
     `- severity: ${req.severity}`,
     `- freeze_recipe_recommended: ${freeze_recipe_recommended}`,
-    `- device_family: \`${req.device_family}\``,
-    `- codename: \`${req.codename}\``,
+    `- device_family: \`${cleanFamily.text}\``,
+    `- codename: \`${cleanCodename.text}\``,
     `- failing_step: \`${cleanStep.text}\``,
     `- symptom: ${cleanSymptom.text}`,
     `- scrubbed: ${scrubbed}`,
@@ -1585,10 +1676,10 @@ function buildOfflinePreviewIncidentTriage(req: IncidentTriageRequest): Incident
     freeze_recipe_recommended,
     never_relock_bootloader_rule,
     safe_recovery_steps,
-    app_version: req.app_version,
-    host_os: req.host_os,
-    device_family: req.device_family,
-    codename: req.codename,
+    app_version: cleanAppVersion.text,
+    host_os: cleanHostOs.text,
+    device_family: cleanFamily.text,
+    codename: cleanCodename.text,
     bootloader_unlocked: req.bootloader_unlocked,
     failing_step: cleanStep.text,
     symptom: cleanSymptom.text,
@@ -1597,9 +1688,109 @@ function buildOfflinePreviewIncidentTriage(req: IncidentTriageRequest): Incident
 
   return {
     ...basePayload,
-    summary: `Incident triage (${req.severity}, freeze_recipe=${freeze_recipe_recommended}): ${req.device_family} / ${req.codename} at step '${cleanStep.text}' (offline redacted).`,
+    summary: `Incident triage (${req.severity}, freeze_recipe=${freeze_recipe_recommended}): ${cleanFamily.text} / ${cleanCodename.text} at step '${cleanStep.text}' (offline redacted).`,
     markdown,
     json: JSON.stringify(basePayload, null, 2),
+  };
+}
+
+function buildOfflinePreviewGaSuite(): SimGaReadinessReport {
+  return {
+    registry_report: {
+      bundle_schema_version: 'rompilot.registry.v1',
+      bundle_version: 10,
+      key_id: 'sim-ga-registry-key',
+      trust_tier: 'pinned_production_key',
+      supported_format_major: 1,
+      stable_format_version: '1.0.0',
+      recipes_count: 2,
+      versioned_recipes_count: 1,
+      legacy_unversioned_recipes_count: 1,
+      experimental_recipes_count: 2,
+      attested_recipes_count: 0,
+      backwards_compatible: true,
+      summary:
+        'Verified rompilot.registry.v1 bundle v10 (2 recipes: 1 tagged v1.x, 1 legacy-compatible, 0 hardware-attested).',
+    },
+    verified_update_plan: {
+      schema_version: 'rompilot.update.v1',
+      key_id: 'sim-ga-updater-key',
+      trust_tier: 'pinned_production_key',
+      channel: 'stable',
+      app_version: '1.0.0',
+      manifest_version: 5,
+      issued_at: '2026-12-15T00:00:00Z',
+      expires_at: '2028-01-01T00:00:00Z',
+      release_notes_url: 'https://github.com/virtual-atharvv/RomPilot/releases/tag/v1.0.0',
+      summary: 'RomPilot v1.0.0 GA with frozen registry format and signed updater.',
+      artifact: {
+        platform: 'linux',
+        filename: 'RomPilot_1.0.0_amd64.AppImage',
+        url: 'https://github.com/virtual-atharvv/RomPilot/releases/download/v1.0.0/RomPilot_1.0.0_amd64.AppImage',
+        sha256: 'd'.repeat(64),
+        bytes: 44,
+      },
+      needs_user_confirmation: true,
+    },
+    ga_report: {
+      schema_version: 'rompilot.ga_readiness.v1',
+      registry_format_version: '1.0.0',
+      registry_format_stable: true,
+      auto_update_signature_verified: true,
+      beta_window_opt_in_runs: 100,
+      beta_window_unrecovered_bricks: 0,
+      zero_unrecovered_bricks: true,
+      software_gates_passed: true,
+      hardware_tested_units: 0,
+      hardware_beta_window_satisfied: false,
+      external_audit_completed: false,
+      signing_secrets_configured: false,
+      production_ga_ready: false,
+      blocking_reasons: [
+        'Physical hardware beta gate incomplete: 0/100 real opt-in units tested.',
+        'Independent external human security audit of executor & trust path is pending.',
+        'Maintainer release signing & notarisation secrets (APPLE_*, WINDOWS_*, ROMPILOT_RELEASE_SIGNING_KEY) are not configured in this environment.',
+      ],
+      summary:
+        'v1.0 GA software gates PASSED (registry 1.0.0, signed updater verified, 0 unrecovered bricks across 100 beta window runs); production GA remains BLOCKED on physical hardware (0/100 units), external audit (false), and signing secrets (false).',
+    },
+    checks: [
+      {
+        id: 'registry-v1-compat',
+        passed: true,
+        detail:
+          'Verified rompilot.registry.v1 mixed 1.0.0 + legacy v0.x bundle and rejected breaking 2.0.0 schema.',
+      },
+      {
+        id: 'signed-updater-stage',
+        passed: true,
+        detail:
+          'Verified domain-separated Ed25519 manifest, resumed chunked download, SHA-256 check, and 0700 TOCTOU stage.',
+      },
+      {
+        id: 'updater-adversarial',
+        passed: true,
+        detail:
+          'Rejected tampered payload, revoked key, SemVer downgrade, Beta channel leak, expired manifest, HTTP URL, and cross-domain bundle.',
+      },
+      {
+        id: 'beta-zero-brick-gate',
+        passed: true,
+        detail:
+          'Passed 100/100 simulator beta runs with 0 unrecovered bricks, failed closed on injected brick, and preserved hardware_tested_units == 0.',
+      },
+    ],
+    registry_v1_compat_verified: true,
+    signed_updater_verified: true,
+    updater_adversarial_gates_verified: true,
+    beta_zero_brick_gate_enforced: true,
+    staged_update_verified: true,
+    simulator_ga_passed: true,
+    hardware_tested_units: 0,
+    external_audit_completed: false,
+    production_ga_ready: false,
+    summary:
+      'v1.0 GA simulator checks 4/4 passed (registry 1.0.0 + updater Ed25519/SHA-256 + 100-run zero-brick gate); production_ga_ready: false (0/100 real beta units tested, external audit pending).',
   };
 }
 
@@ -1722,6 +1913,17 @@ export default function App() {
   const [incidentStatus, setIncidentStatus] = useState<string | null>(null);
   const [isIncidentBusy, setIsIncidentBusy] = useState(false);
 
+  const [gaSuite, setGaSuite] = useState<SimGaReadinessReport | null>(null);
+  const [gaError, setGaError] = useState<string | null>(null);
+  const [isGaBusy, setIsGaBusy] = useState(false);
+
+  const [gaManifestInput, setGaManifestInput] = useState('');
+  const [gaKeyInput, setGaKeyInput] = useState('');
+  const [gaUpdatePlan, setGaUpdatePlan] = useState<VerifiedUpdatePlan | null>(null);
+  const [gaRegistryCompat, setGaRegistryCompat] = useState<RegistryCompatibilityReport | null>(null);
+  const [gaVerifierError, setGaVerifierError] = useState<string | null>(null);
+  const [isGaVerifying, setIsGaVerifying] = useState(false);
+
   function toErrorMessage(error: unknown): string {
     return error instanceof Error ? error.message : String(error);
   }
@@ -1772,6 +1974,11 @@ export default function App() {
     setIncidentReport(null);
     setIncidentError(null);
     setIncidentStatus(null);
+    setGaSuite(null);
+    setGaError(null);
+    setGaUpdatePlan(null);
+    setGaRegistryCompat(null);
+    setGaVerifierError(null);
   }
 
   async function handleGenerateQr() {
@@ -2690,6 +2897,94 @@ export default function App() {
       setIncidentStatus('Copied redacted Incident Playbook Markdown to clipboard.');
     } catch (error: unknown) {
       setIncidentStatus(`Incident copy failed: ${toErrorMessage(error)}`);
+    }
+  }
+
+  async function handleRunGaReadinessSuite() {
+    setIsGaBusy(true);
+    setGaError(null);
+
+    if (!hasTauriRuntime()) {
+      setGaSuite(buildOfflinePreviewGaSuite());
+      setIsGaBusy(false);
+      return;
+    }
+
+    try {
+      const report = await invoke<SimGaReadinessReport>('run_sim_ga_readiness_suite');
+      setGaSuite(report);
+    } catch (error: unknown) {
+      setGaSuite(null);
+      setGaError(`v1.0 GA readiness suite failed: ${toErrorMessage(error)}`);
+    } finally {
+      setIsGaBusy(false);
+    }
+  }
+
+  async function handleVerifyUpdateManifest() {
+    setGaVerifierError(null);
+    setGaUpdatePlan(null);
+    setGaRegistryCompat(null);
+
+    const manifestJson = gaManifestInput.trim();
+    const keyHex = gaKeyInput.trim();
+    if (!manifestJson || !keyHex) {
+      setGaVerifierError('Both signed update manifest JSON and verifying key hex are required.');
+      return;
+    }
+    if (!hasTauriRuntime()) {
+      setGaVerifierError(
+        'Ed25519 update signature & SemVer verification requires the Tauri desktop runtime.',
+      );
+      return;
+    }
+
+    setIsGaVerifying(true);
+    try {
+      const plan = await invoke<VerifiedUpdatePlan>('verify_signed_update_manifest', {
+        manifestJson,
+        verifyingKeyHex: keyHex,
+      });
+      setGaUpdatePlan(plan);
+    } catch (error: unknown) {
+      setGaVerifierError(`Update manifest refused (fail-closed): ${toErrorMessage(error)}`);
+    } finally {
+      setIsGaVerifying(false);
+    }
+  }
+
+  async function handleCheckRegistryCompat() {
+    setGaVerifierError(null);
+    setGaRegistryCompat(null);
+    setGaUpdatePlan(null);
+
+    const bundleJson = gaManifestInput.trim();
+    const keyHex = gaKeyInput.trim();
+    if (!bundleJson || !keyHex) {
+      setGaVerifierError('Both signed registry bundle JSON and verifying key hex are required.');
+      return;
+    }
+    if (!hasTauriRuntime()) {
+      setGaVerifierError(
+        'Registry 1.0.0 signature & schema compatibility verification requires the Tauri desktop runtime.',
+      );
+      return;
+    }
+
+    setIsGaVerifying(true);
+    try {
+      const compat = await invoke<RegistryCompatibilityReport>(
+        'check_registry_format_compatibility',
+        {
+          bundleJson,
+          verifyingKeyHex: keyHex,
+        },
+      );
+      setGaRegistryCompat(compat);
+    } catch (error: unknown) {
+      setGaVerifierError(`Registry bundle refused (fail-closed): ${toErrorMessage(error)}`);
+    } finally {
+      setIsGaVerifying(false);
     }
   }
 
@@ -4772,6 +5067,148 @@ export default function App() {
               </div>
               {incidentStatus && <p className="panel-hint">{incidentStatus}</p>}
               <pre className="export-preview">{incidentReport.markdown}</pre>
+            </div>
+          )}
+        </div>
+      </section>
+
+      <section className="card" aria-labelledby="ga-heading">
+        <h2 id="ga-heading">{t(locale, 'gaHeading')}</h2>
+        <p className="notice notice-preview">{t(locale, 'gaHonestyNotice')}</p>
+
+        <div className="pills-row" style={{ marginTop: '0.65rem' }}>
+          <span className="pill">{t(locale, 'gaPillRegistry')}</span>
+          <span className="pill">{t(locale, 'gaPillUpdater')}</span>
+          <span className="pill">{t(locale, 'gaPillGate')}</span>
+        </div>
+
+        <div className="actions-row" style={{ marginTop: '0.75rem' }}>
+          <button
+            type="button"
+            className="primary-button"
+            disabled={isGaBusy}
+            onClick={handleRunGaReadinessSuite}
+          >
+            {isGaBusy ? t(locale, 'gaRunningButton') : t(locale, 'gaRunButton')}
+          </button>
+        </div>
+
+        {gaError && (
+          <p className="notice notice-error" role="alert">
+            {gaError}
+          </p>
+        )}
+
+        {gaSuite && (
+          <div className="panel-block" style={{ marginTop: '0.85rem' }}>
+            <p className="notice notice-tauri">{gaSuite.summary}</p>
+            <div className="pills-row" style={{ marginTop: '0.5rem' }}>
+              <span className="pill">
+                Simulator GA Suite: {gaSuite.simulator_ga_passed ? 'Passed' : 'Failed'}
+              </span>
+              <span className="pill">
+                Registry Stable: {gaSuite.registry_report.stable_format_version}
+              </span>
+              <span className="pill">
+                Signed Update Plan: v{gaSuite.verified_update_plan.app_version}
+              </span>
+              <span className="pill">
+                Beta Unrecovered Bricks: {gaSuite.ga_report.beta_window_unrecovered_bricks}
+              </span>
+              <span className="pill">
+                Production GA Ready:{' '}
+                {gaSuite.production_ga_ready ? 'Yes' : 'No (Hardware/Audit/Secrets Pending)'}
+              </span>
+            </div>
+            <ul className="evidence-list" style={{ marginTop: '0.6rem' }}>
+              {gaSuite.checks.map((chk) => (
+                <li key={chk.id}>
+                  <strong>{chk.id}</strong> — {chk.passed ? 'PASS' : 'FAIL'}: {chk.detail}
+                </li>
+              ))}
+            </ul>
+            {gaSuite.ga_report.blocking_reasons.length > 0 && (
+              <ul className="evidence-list" style={{ marginTop: '0.5rem' }}>
+                {gaSuite.ga_report.blocking_reasons.map((reason, idx) => (
+                  <li key={`${idx}-${reason}`}>GA Blocker: {reason}</li>
+                ))}
+              </ul>
+            )}
+          </div>
+        )}
+
+        <div className="panel-block" style={{ marginTop: '1rem' }}>
+          <h3>{t(locale, 'gaUpdaterHeading')}</h3>
+          <div style={{ marginTop: '0.65rem' }}>
+            <label className="field-label" htmlFor="ga-manifest-input">
+              {t(locale, 'gaUpdaterManifestLabel')}
+              <textarea
+                id="ga-manifest-input"
+                className="text-input"
+                rows={4}
+                value={gaManifestInput}
+                onChange={(e) => setGaManifestInput(e.target.value)}
+                placeholder='{"schema_version":"rompilot.update.v1",...}'
+              />
+            </label>
+          </div>
+          <div style={{ marginTop: '0.5rem' }}>
+            <label className="field-label" htmlFor="ga-key-input">
+              {t(locale, 'gaUpdaterKeyLabel')}
+              <input
+                id="ga-key-input"
+                type="text"
+                className="text-input"
+                value={gaKeyInput}
+                onChange={(e) => setGaKeyInput(e.target.value)}
+                placeholder="64 lowercase hex characters"
+              />
+            </label>
+          </div>
+          <div className="actions-row" style={{ marginTop: '0.65rem' }}>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={isGaVerifying}
+              onClick={handleVerifyUpdateManifest}
+            >
+              {isGaVerifying ? t(locale, 'gaUpdaterCheckingButton') : t(locale, 'gaUpdaterCheckButton')}
+            </button>
+            <button
+              type="button"
+              className="secondary-button"
+              disabled={isGaVerifying}
+              onClick={handleCheckRegistryCompat}
+            >
+              {isGaVerifying
+                ? t(locale, 'gaRegistryCheckingButton')
+                : t(locale, 'gaRegistryCheckButton')}
+            </button>
+          </div>
+
+          {gaVerifierError && (
+            <p className="notice notice-error" role="alert">
+              {gaVerifierError}
+            </p>
+          )}
+
+          {gaUpdatePlan && (
+            <div style={{ marginTop: '0.7rem' }}>
+              <p className="notice notice-tauri">
+                Verified Update Plan: v{gaUpdatePlan.app_version} ({gaUpdatePlan.channel}, key{' '}
+                {gaUpdatePlan.key_id}, trust tier {gaUpdatePlan.trust_tier}) — explicit confirmation{' '}
+                {gaUpdatePlan.needs_user_confirmation ? 'required' : 'granted'}.
+              </p>
+              <p className="panel-hint">
+                Artifact: {gaUpdatePlan.artifact.filename} ({gaUpdatePlan.artifact.bytes} bytes,
+                SHA-256 {gaUpdatePlan.artifact.sha256})
+              </p>
+            </div>
+          )}
+
+          {gaRegistryCompat && (
+            <div style={{ marginTop: '0.7rem' }}>
+              <p className="notice notice-tauri">{gaRegistryCompat.summary}</p>
             </div>
           )}
         </div>

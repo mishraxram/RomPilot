@@ -596,6 +596,7 @@ pub(crate) fn setup_family_fixtures(
             tested_units: 0,
             notes: "Synthetic v0.7 Fleet simulator recipe; 0 physical units tested.".to_string(),
         },
+        format_version: Some(registry::STABLE_REGISTRY_FORMAT_VERSION.to_string()),
     };
 
     let signer = EphemeralSigningKey::from_seed(next_ephemeral_sim_seed());

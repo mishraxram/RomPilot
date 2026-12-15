@@ -1982,6 +1982,7 @@ mod tests {
             unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
             variant_constraints: VariantConstraints::default(),
             hardware_attestation: HardwareAttestation::default(),
+            format_version: None,
         };
 
         signed_ff_test_registry(vec![recipe])
@@ -2391,6 +2392,7 @@ mod tests {
                 blocked_project_ids: Vec::new(),
             },
             hardware_attestation: HardwareAttestation::default(),
+            format_version: None,
         };
         let registry = signed_ff_test_registry(vec![recipe]);
 

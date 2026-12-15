@@ -44,6 +44,20 @@ export interface TranslationDictionary {
   betaPillLedgerStatus: string;
   betaPillLocales: string;
   betaPillPlaybook: string;
+  gaHeading: string;
+  gaHonestyNotice: string;
+  gaRunButton: string;
+  gaRunningButton: string;
+  gaPillRegistry: string;
+  gaPillUpdater: string;
+  gaPillGate: string;
+  gaUpdaterHeading: string;
+  gaUpdaterManifestLabel: string;
+  gaUpdaterKeyLabel: string;
+  gaUpdaterCheckButton: string;
+  gaUpdaterCheckingButton: string;
+  gaRegistryCheckButton: string;
+  gaRegistryCheckingButton: string;
 }
 
 export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
@@ -100,6 +114,21 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
     betaPillLedgerStatus: 'Real Beta Opt-In Units: 0 (Sim 100 Ready)',
     betaPillLocales: 'UI Locales: English + हिन्दी',
     betaPillPlaybook: 'Incident Playbook: S7 & P0 Freeze Active',
+    gaHeading: 'v1.0 General Availability (GA) — Stable Registry 1.0.0, Signed Updater & Exit Gate',
+    gaHonestyNotice:
+      'v1.0 GA software freezes the 1.0.0 registry schema, enforces Ed25519 + SHA-256 anti-rollback auto-updates, and gates GA on zero unrecovered bricks in the final beta window. Production GA stays BLOCKED until 100 physical beta installs, external audit, and release signing secrets complete.',
+    gaRunButton: 'Run v1.0 GA Readiness Simulation',
+    gaRunningButton: 'Running v1.0 GA Readiness Suite...',
+    gaPillRegistry: 'Registry Format: 1.0.0 Frozen',
+    gaPillUpdater: 'Auto-Update: Ed25519 + SemVer Monotonic',
+    gaPillGate: 'GA Exit Gate: Zero-Brick Beta Window',
+    gaUpdaterHeading: 'Offline Signed Auto-Update & Registry 1.0.0 Verifier',
+    gaUpdaterManifestLabel: 'Signed Update Manifest JSON (rompilot.update.v1) or Bundle JSON',
+    gaUpdaterKeyLabel: 'Ed25519 Verifying Public Key (64 hex chars)',
+    gaUpdaterCheckButton: 'Verify Signed Update Manifest',
+    gaUpdaterCheckingButton: 'Verifying Update Manifest...',
+    gaRegistryCheckButton: 'Check Registry 1.0.0 Compatibility',
+    gaRegistryCheckingButton: 'Checking Registry Compatibility...',
   },
   hi: {
     appSubtitle: 'रीड-ऑनली वायरलेस Android संगतता जाँचकर्ता और प्रमाण-आधारित रिपोर्ट उपकरण',
@@ -154,6 +183,21 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
     betaPillLedgerStatus: 'वास्तविक बीटा ऑप्ट-इन: 0 (सिम 100 तैयार)',
     betaPillLocales: 'UI भाषाएँ: English + हिन्दी',
     betaPillPlaybook: 'इन्सिडेंट प्लेबुक: S7 व P0 फ़्रीज़ सक्रिय',
+    gaHeading: 'v1.0 सामान्य उपलब्धता (GA) — स्थिर रजिस्ट्री 1.0.0, हस्ताक्षरित अपडेटर व निकास द्वार',
+    gaHonestyNotice:
+      'v1.0 GA सॉफ़्टवेयर 1.0.0 रजिस्ट्री प्रारूप स्थिर करता है, Ed25519 + SHA-256 एंटी-रोलबैक ऑटो-अपडेट लागू करता है, और अंतिम बीटा विंडो में शून्य अनरिकवर्ड ब्रिक की शर्त रखता है। 100 वास्तविक बीटा इंस्टॉल, बाहरी ऑडिट व साइनिंग कुंजियों तक प्रोडक्शन GA बंद रहेगा।',
+    gaRunButton: 'v1.0 GA तत्परता सिम्युलेशन चलाएँ',
+    gaRunningButton: 'v1.0 GA तत्परता जाँच चल रही है...',
+    gaPillRegistry: 'रजिस्ट्री प्रारूप: 1.0.0 स्थिर',
+    gaPillUpdater: 'ऑटो-अपडेट: Ed25519 + SemVer मोनोटोनिक',
+    gaPillGate: 'GA निकास द्वार: शून्य-ब्रिक बीटा विंडो',
+    gaUpdaterHeading: 'ऑफ़लाइन हस्ताक्षरित ऑटो-अपडेट और रजिस्ट्री 1.0.0 सत्यापनकर्ता',
+    gaUpdaterManifestLabel: 'हस्ताक्षरित अपडेट मैनिफ़ेस्ट JSON (rompilot.update.v1) या बंडल JSON',
+    gaUpdaterKeyLabel: 'Ed25519 सत्यापन पब्लिक कुंजी (64 हेक्स अक्षर)',
+    gaUpdaterCheckButton: 'हस्ताक्षरित अपडेट सत्यापित करें',
+    gaUpdaterCheckingButton: 'अपडेट सत्यापन जारी...',
+    gaRegistryCheckButton: 'रजिस्ट्री 1.0.0 संगतता जाँचें',
+    gaRegistryCheckingButton: 'रजिस्ट्री संगतता जाँच जारी...',
   },
 };
 

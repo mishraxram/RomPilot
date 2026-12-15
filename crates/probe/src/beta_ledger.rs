@@ -10,6 +10,8 @@ use std::fmt::Write as _;
 
 pub const BETA_LEDGER_SCHEMA_VERSION: &str = "rompilot.beta_ledger.v1";
 pub const INCIDENT_REPORT_SCHEMA_VERSION: &str = "rompilot.incident_report.v1";
+pub const GA_READINESS_SCHEMA_VERSION: &str = "rompilot.ga_readiness.v1";
+pub const MIN_GA_HARDWARE_BETA_UNITS: u32 = 100;
 pub const BETA_PRIVACY_NOTICE: &str = "Public beta outcome counts & incident triage drafts are opt-in and offline-only. Unconsented runs are never recorded. Serials, IMEIs, MACs, IPs, unlock keys, and OS user paths are scrubbed before export.";
 
 /// Outcome class for an explicitly consented public-beta execution record.
@@ -570,6 +572,212 @@ pub fn build_incident_triage_report(
     })
 }
 
+/// Inputs evaluated by [`evaluate_ga_readiness`] before declaring `v1.0 General Availability`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GaReadinessInput {
+    pub beta_report: BetaSuccessRateReport,
+    pub registry_format_stable: bool,
+    pub registry_format_version: String,
+    pub auto_update_signature_verified: bool,
+    pub external_audit_completed: bool,
+    pub signing_secrets_configured: bool,
+}
+
+/// Fail-closed `v1.0 GA` exit-gate evaluation separating software checks from physical hardware readiness.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GaReadinessReport {
+    pub schema_version: String,
+    pub registry_format_version: String,
+    pub registry_format_stable: bool,
+    pub auto_update_signature_verified: bool,
+    pub beta_window_opt_in_runs: usize,
+    pub beta_window_unrecovered_bricks: usize,
+    pub zero_unrecovered_bricks: bool,
+    pub software_gates_passed: bool,
+    pub hardware_tested_units: u32,
+    pub hardware_beta_window_satisfied: bool,
+    pub external_audit_completed: bool,
+    pub signing_secrets_configured: bool,
+    pub production_ga_ready: bool,
+    pub blocking_reasons: Vec<String>,
+    pub summary: String,
+}
+
+fn is_valid_stable_1x_format_version(raw: &str) -> bool {
+    let mut parts = raw.split('.');
+    let Some(major) = parts.next() else {
+        return false;
+    };
+    let Some(minor) = parts.next() else {
+        return false;
+    };
+    let Some(patch) = parts.next() else {
+        return false;
+    };
+    if parts.next().is_some() {
+        return false;
+    }
+    let valid_part = |p: &str| {
+        !p.is_empty()
+            && p.bytes().all(|b| b.is_ascii_digit())
+            && (p.len() == 1 || !p.starts_with('0'))
+    };
+    major == "1" && valid_part(minor) && valid_part(patch)
+}
+
+/// Evaluates `v1.0 GA` release readiness (`roadmap.md` §3):
+/// fails closed if the final beta window has zero executed installs, inconsistent counters,
+/// any unrecovered brick (`unrecovered_failures > 0`), unstable/non-1.x.y registry schema,
+/// unverified auto-update pipeline, `< 100` physical executed beta installs,
+/// missing external audit, or missing maintainer release signing secrets.
+pub fn evaluate_ga_readiness(input: &GaReadinessInput) -> GaReadinessReport {
+    let reg_ver_clean = scrub_diagnostic_text(input.registry_format_version.trim(), &[]);
+    let registry_version_valid = is_valid_stable_1x_format_version(&reg_ver_clean);
+    let registry_format_effective = input.registry_format_stable && registry_version_valid;
+
+    let report = &input.beta_report;
+    let total_outcomes = report
+        .clean_successes
+        .saturating_add(report.recovered_to_stock)
+        .saturating_add(report.blocked_by_precondition)
+        .saturating_add(report.unrecovered_failures);
+    let executed_installs = report
+        .clean_successes
+        .saturating_add(report.recovered_to_stock)
+        .saturating_add(report.unrecovered_failures);
+    let per_family_unrecovered: usize = report
+        .per_family
+        .values()
+        .map(|f| f.unrecovered_failures)
+        .sum();
+    let per_family_hardware_units: usize = report
+        .per_family
+        .values()
+        .map(|f| f.hardware_attested_count)
+        .sum();
+    let per_family_attempts: usize = report.per_family.values().map(|f| f.opt_in_attempts).sum();
+    let report_consistent = total_outcomes == report.opt_in_records
+        && (report.hardware_tested_units as usize).saturating_add(report.simulator_only_records)
+            == report.opt_in_records
+        && per_family_attempts == report.opt_in_records
+        && per_family_unrecovered == report.unrecovered_failures
+        && per_family_hardware_units == report.hardware_tested_units as usize;
+
+    let beta_window_has_runs = executed_installs > 0 && report.opt_in_records > 0;
+    let zero_unrecovered_bricks = report_consistent
+        && beta_window_has_runs
+        && report.unrecovered_failures == 0
+        && per_family_unrecovered == 0
+        && !report.p0_incident_triggered;
+    let software_gates_passed = registry_format_effective
+        && input.auto_update_signature_verified
+        && zero_unrecovered_bricks;
+    let hardware_beta_window_satisfied = report_consistent
+        && report.hardware_tested_units >= MIN_GA_HARDWARE_BETA_UNITS
+        && executed_installs >= MIN_GA_HARDWARE_BETA_UNITS as usize
+        && zero_unrecovered_bricks;
+    let production_ga_ready = software_gates_passed
+        && hardware_beta_window_satisfied
+        && input.external_audit_completed
+        && input.signing_secrets_configured;
+
+    let mut blocking_reasons = Vec::new();
+    if !registry_format_effective {
+        blocking_reasons.push(
+            "Registry schema format is not locked to a verified stable 1.x.y contract.".to_string(),
+        );
+    }
+    if !input.auto_update_signature_verified {
+        blocking_reasons.push(
+            "Signed auto-update manifest & Ed25519 anti-rollback verification has not passed."
+                .to_string(),
+        );
+    }
+    if !report_consistent {
+        blocking_reasons.push(
+            "CRITICAL (GA Exit Gate): BetaSuccessRateReport counters are internally inconsistent; failing closed."
+                .to_string(),
+        );
+    } else if !beta_window_has_runs {
+        blocking_reasons.push(
+            "Final beta window contains 0 executed installs (blocked-only runs cannot satisfy zero-brick exit gate)."
+                .to_string(),
+        );
+    } else if !zero_unrecovered_bricks {
+        blocking_reasons.push(format!(
+            "CRITICAL (GA Exit Gate): final beta window recorded {} unrecovered failure(s) (P0 freeze required until resolved).",
+            report.unrecovered_failures.max(per_family_unrecovered)
+        ));
+    }
+    if report.hardware_tested_units < MIN_GA_HARDWARE_BETA_UNITS {
+        blocking_reasons.push(format!(
+            "Physical hardware beta gate incomplete: {}/{} real opt-in units tested.",
+            report.hardware_tested_units, MIN_GA_HARDWARE_BETA_UNITS
+        ));
+    }
+    if !input.external_audit_completed {
+        blocking_reasons.push(
+            "Independent external human security audit of executor & trust path is pending."
+                .to_string(),
+        );
+    }
+    if !input.signing_secrets_configured {
+        blocking_reasons.push(
+            "Maintainer release signing & notarisation secrets (APPLE_*, WINDOWS_*, ROMPILOT_RELEASE_SIGNING_KEY) are not configured in this environment."
+                .to_string(),
+        );
+    }
+
+    let summary = if production_ga_ready {
+        format!(
+            "v1.0 GA READY: stable registry {} verified, signed auto-update verified, {} beta runs with 0 unrecovered bricks across {} hardware units, external audit & release secrets confirmed.",
+            reg_ver_clean,
+            report.opt_in_records,
+            report.hardware_tested_units,
+        )
+    } else if software_gates_passed {
+        format!(
+            "v1.0 GA software gates PASSED (registry {}, signed updater verified, 0 unrecovered bricks across {} beta window runs); production GA remains BLOCKED on physical hardware ({}/{} units), external audit ({}), and signing secrets ({}).",
+            reg_ver_clean,
+            report.opt_in_records,
+            report.hardware_tested_units,
+            MIN_GA_HARDWARE_BETA_UNITS,
+            input.external_audit_completed,
+            input.signing_secrets_configured,
+        )
+    } else {
+        format!(
+            "v1.0 GA BLOCKED: {} blocking issue(s) (unrecovered bricks: {}, registry stable: {}, updater verified: {}).",
+            blocking_reasons.len(),
+            report.unrecovered_failures,
+            registry_format_effective,
+            input.auto_update_signature_verified,
+        )
+    };
+
+    GaReadinessReport {
+        schema_version: GA_READINESS_SCHEMA_VERSION.to_string(),
+        registry_format_version: if reg_ver_clean.is_empty() {
+            "unknown".to_string()
+        } else {
+            reg_ver_clean
+        },
+        registry_format_stable: registry_format_effective,
+        auto_update_signature_verified: input.auto_update_signature_verified,
+        beta_window_opt_in_runs: report.opt_in_records,
+        beta_window_unrecovered_bricks: report.unrecovered_failures,
+        zero_unrecovered_bricks,
+        software_gates_passed,
+        hardware_tested_units: report.hardware_tested_units,
+        hardware_beta_window_satisfied,
+        external_audit_completed: input.external_audit_completed,
+        signing_secrets_configured: input.signing_secrets_configured,
+        production_ga_ready,
+        blocking_reasons,
+        summary,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::{
@@ -677,5 +885,134 @@ mod tests {
             assert!(!report.json.contains(leaked));
             assert!(!report.markdown.contains(leaked));
         }
+    }
+
+    #[test]
+    fn ga_readiness_enforces_zero_brick_beta_window_and_honest_hardware_gate() {
+        let mut ledger = BetaInstallLedger::new();
+        for _ in 0..10 {
+            ledger
+                .record(&BetaOutcomeInput {
+                    opt_in_consented: true,
+                    device_family: "pixel".to_string(),
+                    codename: "sim-beta".to_string(),
+                    rom_project: "LineageOS".to_string(),
+                    rom_version: "24.0".to_string(),
+                    outcome: BetaOutcomeKind::CleanSuccess,
+                    resumed_from_interruption: false,
+                    hardware_attested: false,
+                })
+                .expect("record sim run");
+        }
+        let sim_only = super::evaluate_ga_readiness(&super::GaReadinessInput {
+            beta_report: ledger.publish_report(),
+            registry_format_stable: true,
+            registry_format_version: "1.0.0".to_string(),
+            auto_update_signature_verified: true,
+            external_audit_completed: false,
+            signing_secrets_configured: false,
+        });
+        assert!(sim_only.zero_unrecovered_bricks);
+        assert!(sim_only.software_gates_passed);
+        assert!(!sim_only.hardware_beta_window_satisfied);
+        assert!(!sim_only.production_ga_ready);
+
+        // One unrecovered brick flips zero-brick gate AND software_gates_passed to false.
+        ledger
+            .record(&BetaOutcomeInput {
+                opt_in_consented: true,
+                device_family: "pixel".to_string(),
+                codename: "sim-beta".to_string(),
+                rom_project: "LineageOS".to_string(),
+                rom_version: "24.0".to_string(),
+                outcome: BetaOutcomeKind::UnrecoveredFailure,
+                resumed_from_interruption: false,
+                hardware_attested: false,
+            })
+            .expect("record brick");
+        let bricked = super::evaluate_ga_readiness(&super::GaReadinessInput {
+            beta_report: ledger.publish_report(),
+            registry_format_stable: true,
+            registry_format_version: "1.0.0".to_string(),
+            auto_update_signature_verified: true,
+            external_audit_completed: true,
+            signing_secrets_configured: true,
+        });
+        assert!(!bricked.zero_unrecovered_bricks);
+        assert!(!bricked.software_gates_passed);
+        assert!(!bricked.production_ga_ready);
+        assert!(bricked
+            .blocking_reasons
+            .iter()
+            .any(|msg| msg.contains("CRITICAL (GA Exit Gate)")));
+
+        // 100 clean real hardware units + audit + secrets passes production GA readiness cleanly.
+        let mut real_ledger = BetaInstallLedger::new();
+        for _ in 0..100 {
+            real_ledger
+                .record(&BetaOutcomeInput {
+                    opt_in_consented: true,
+                    device_family: "pixel".to_string(),
+                    codename: "bluejay".to_string(),
+                    rom_project: "LineageOS".to_string(),
+                    rom_version: "24.0".to_string(),
+                    outcome: BetaOutcomeKind::CleanSuccess,
+                    resumed_from_interruption: false,
+                    hardware_attested: true,
+                })
+                .expect("record real unit");
+        }
+        let full_ga = super::evaluate_ga_readiness(&super::GaReadinessInput {
+            beta_report: real_ledger.publish_report(),
+            registry_format_stable: true,
+            registry_format_version: "1.0.0".to_string(),
+            auto_update_signature_verified: true,
+            external_audit_completed: true,
+            signing_secrets_configured: true,
+        });
+        assert!(full_ga.production_ga_ready);
+        assert!(full_ga.blocking_reasons.is_empty());
+
+        // 100 BlockedByPrecondition-only runs (0 executed installs) fail closed.
+        let mut blocked_only = BetaInstallLedger::new();
+        for _ in 0..100 {
+            blocked_only
+                .record(&BetaOutcomeInput {
+                    opt_in_consented: true,
+                    device_family: "pixel".to_string(),
+                    codename: "sim-beta".to_string(),
+                    rom_project: "LineageOS".to_string(),
+                    rom_version: "24.0".to_string(),
+                    outcome: BetaOutcomeKind::BlockedByPrecondition,
+                    resumed_from_interruption: false,
+                    hardware_attested: false,
+                })
+                .expect("record blocked");
+        }
+        let blocked_eval = super::evaluate_ga_readiness(&super::GaReadinessInput {
+            beta_report: blocked_only.publish_report(),
+            registry_format_stable: true,
+            registry_format_version: "1.0.0".to_string(),
+            auto_update_signature_verified: true,
+            external_audit_completed: false,
+            signing_secrets_configured: false,
+        });
+        assert!(!blocked_eval.zero_unrecovered_bricks);
+        assert!(!blocked_eval.software_gates_passed);
+
+        // Inconsistent counters in deserialized BetaSuccessRateReport fail closed.
+        let mut tampered_report = real_ledger.publish_report();
+        tampered_report.simulator_only_records = 999;
+        let tampered_eval = super::evaluate_ga_readiness(&super::GaReadinessInput {
+            beta_report: tampered_report,
+            registry_format_stable: true,
+            registry_format_version: "1.0.0".to_string(),
+            auto_update_signature_verified: true,
+            external_audit_completed: true,
+            signing_secrets_configured: true,
+        });
+        assert!(!tampered_eval.zero_unrecovered_bricks);
+        assert!(!tampered_eval.hardware_beta_window_satisfied);
+        assert!(!tampered_eval.production_ga_ready);
     }
 }

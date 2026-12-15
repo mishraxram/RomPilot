@@ -3,12 +3,14 @@
 pub mod armor;
 pub mod beta;
 pub mod fleet;
+pub mod ga;
 
 pub use armor::{run_sim_armor_suite, SimArmorCheckResult, SimArmorSuiteReport};
 pub use beta::{run_sim_public_beta_suite, SimPublicBetaSuiteReport};
 pub use fleet::{
     run_sim_fleet_family, run_sim_fleet_suite, SimFleetFamilyGateResult, SimFleetSuiteReport,
 };
+pub use ga::{run_sim_ga_readiness_suite, SimGaCheckResult, SimGaReadinessReport};
 
 use executor::first_flight::{execute_first_flight_install, FirstFlightConfig, FirstFlightOutcome};
 use executor::lifeline::{execute_lifeline_restore, LifelineOutcome, LifelineRestoreConfig};
@@ -569,6 +571,7 @@ pub fn build_signed_sim_oracle_bundle() -> Result<(SignedRegistryBundle, String)
             unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
             variant_constraints: VariantConstraints::default(),
             hardware_attestation: HardwareAttestation::default(),
+            format_version: None,
         },
         DeviceRecipe {
             codename: "sim-blocked".to_string(),
@@ -594,6 +597,7 @@ pub fn build_signed_sim_oracle_bundle() -> Result<(SignedRegistryBundle, String)
             unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
             variant_constraints: VariantConstraints::default(),
             hardware_attestation: HardwareAttestation::default(),
+            format_version: None,
         },
         DeviceRecipe {
             codename: "sim-norom".to_string(),
@@ -607,6 +611,7 @@ pub fn build_signed_sim_oracle_bundle() -> Result<(SignedRegistryBundle, String)
             unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
             variant_constraints: VariantConstraints::default(),
             hardware_attestation: HardwareAttestation::default(),
+            format_version: None,
         },
     ];
 
@@ -1722,6 +1727,7 @@ fn setup_sim_bluejay_stock_dir(
         unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
         variant_constraints: VariantConstraints::default(),
         hardware_attestation: HardwareAttestation::default(),
+        format_version: None,
     };
 
     let signer = EphemeralSigningKey::from_seed(next_ephemeral_sim_seed());
@@ -2358,6 +2364,7 @@ fn setup_sim_first_flight_dirs(
         unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
         variant_constraints: VariantConstraints::default(),
         hardware_attestation: HardwareAttestation::default(),
+        format_version: None,
     };
 
     let signer = EphemeralSigningKey::from_seed(next_ephemeral_sim_seed());

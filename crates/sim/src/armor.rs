@@ -89,6 +89,7 @@ fn armor_sample_recipe() -> DeviceRecipe {
             blocked_project_ids: Vec::new(),
         },
         hardware_attestation: HardwareAttestation::default(),
+        format_version: None,
     }
 }
 
