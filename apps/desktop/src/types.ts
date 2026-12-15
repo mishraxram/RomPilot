@@ -658,3 +658,48 @@ export interface OracleViewState {
   scenarioLabel: string | null;
   dto: OracleEvaluationDto;
 }
+
+export type InspectTrustLevel =
+  | 'L3Verified'
+  | 'L2SourceMatched'
+  | 'L1FitsUnknownOrigin'
+  | 'L0Refused';
+
+export type InspectArtifactKind =
+  | 'OtaZip'
+  | 'FastbootZip'
+  | 'LegacyZip'
+  | 'BareImage'
+  | 'AddonZip'
+  | 'Unknown';
+
+export interface InspectRow {
+  label: string;
+  status: string;
+  detail: string;
+}
+
+export interface InspectionReport {
+  trust_level: InspectTrustLevel;
+  trust_label: string;
+  headline: string;
+  may_flash_guided: boolean;
+  may_flash_expert_only: boolean;
+  artifact_kind: InspectArtifactKind;
+  staged_sha256: string;
+  staged_bytes: number;
+  redacted_file_label: string;
+  device_row: InspectRow;
+  firmware_row: InspectRow;
+  rollback_row: InspectRow;
+  origin_row: InspectRow;
+  not_checked_row: InspectRow;
+  malware_notice: string;
+  expert_warning: string | null;
+  warnings: string[];
+}
+
+export interface DropCheckResultDto {
+  report: InspectionReport;
+  share_markdown_export: string;
+}

@@ -14,3 +14,4 @@ This directory records key architectural and licensing decisions for RomPilot. S
 | D-008 | Stable registry 1.0.0 schema, signed auto-updater, and zero-brick GA gate | Accepted | [0008-stable-registry-and-signed-updater.md](./0008-stable-registry-and-signed-updater.md) |
 | D-009 | Audited Ed25519/SHA-256, compiled-in pinned keys, licensed platform-tools, & release isolation | Accepted | [0009-stabilize-audited-crypto-pinned-keys-and-platform-tools.md](./0009-stabilize-audited-crypto-pinned-keys-and-platform-tools.md) |
 | D-010 | Discovery over USB or Wi-Fi; flashing over USB only | Accepted (amends D-001) | [0010-wired-usb-and-wifi-discovery-usb-only-flashing.md](./0010-wired-usb-and-wifi-discovery-usb-only-flashing.md) |
+| D-011 | Drop-and-check trust levels (L3/L2/L1/L0) and expert lane | Accepted (amends S3) | [0011-drop-and-check-trust-levels-and-expert-lane.md](./0011-drop-and-check-trust-levels-and-expert-lane.md) |

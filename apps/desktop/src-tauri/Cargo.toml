@@ -24,6 +24,7 @@ serde.workspace = true
 serde_json.workspace = true
 transport.workspace = true
 executor = { workspace = true, optional = true }
+inspect.workspace = true
 probe.workspace = true
 registry.workspace = true
 sim = { workspace = true, optional = true }
@@ -35,3 +36,4 @@ executor.workspace = true
 registry = { path = "../../../crates/registry", features = ["test-signing"] }
 sim.workspace = true
 vault = { path = "../../../crates/vault", features = ["test-signing"] }
+zip.workspace = true

@@ -49,6 +49,19 @@ export const PREVIEW_QR_SVG =
 export const VAULT_BACKUP_LIMITATION_NOTICE =
   'Media and shared files only (/sdcard/DCIM, Pictures, Documents, Download). Android app data, system settings, accounts, and keystore secrets are NOT backed up. Bootloader unlocking erases all data on the phone.';
 
+export const DROP_CHECK_MALWARE_DISCLAIMER =
+  'A file check can show that a file says it is for your phone and matches a published hash. It cannot prove an unknown ROM is free of malware.';
+
+export function trustLevelBannerClass(trustLevel: string): string {
+  if (trustLevel === 'L3Verified' || trustLevel === 'L2SourceMatched') {
+    return 'notice notice-live';
+  }
+  if (trustLevel === 'L1FitsUnknownOrigin') {
+    return 'notice notice-preview';
+  }
+  return 'notice notice-error';
+}
+
 export const REHEARSAL_CONSENT_STATEMENT =
   'I understand that unlocking the bootloader and flashing a custom ROM erases all apps, settings, and user files on this phone, and that RomPilot backs up media/shared files only.';
 

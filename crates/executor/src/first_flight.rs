@@ -6,14 +6,16 @@ use crate::{
     format_vault_error_without_host_paths, record_phase, ExecutionJournal, ExecutorError,
     JournalContext, StepPhase,
 };
+use inspect::{InspectionReport, TrustLevel};
+use planner::EXPERT_LANE_CONFIRMATION_PHRASE;
 use probe::{
     discover_devices, discover_fastboot_devices, extract_motorola_unlock_data,
     probe_fastboot_read_only, redact_target, scan_read_only_for, DeviceConnectionState,
-    FastbootDevice, FastbootProbeReport, ProbeError, ProbeReport, TransportMode,
+    DeviceProfile, FastbootDevice, FastbootProbeReport, ProbeError, ProbeReport, TransportMode,
 };
 use registry::{
-    BootloaderUnlockMethod, RecipeActionKind, Registry, RomEntry, SignatureStatus, UnlockPolicy,
-    VariantConstraints,
+    BootloaderUnlockMethod, RecipeActionKind, Registry, RomEntry, SignatureStatus,
+    StockRestoreSpec, UnlockPolicy, VariantConstraints,
 };
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -57,6 +59,93 @@ impl fmt::Debug for FirstFlightConfig {
             )
             .finish()
     }
+}
+
+/// Validates ADR `D-011` / amended S3: guided installs may ONLY use `L3Verified` or `L2SourceMatched`.
+pub fn validate_guided_inspection_gate(report: &InspectionReport) -> Result<(), String> {
+    if report.may_flash_guided
+        && matches!(
+            report.trust_level,
+            TrustLevel::L3Verified | TrustLevel::L2SourceMatched
+        )
+    {
+        Ok(())
+    } else {
+        Err(format!(
+            "Artifact trust tier '{}' cannot enter guided install (S3, D-011).",
+            report.trust_level.label()
+        ))
+    }
+}
+
+/// Validates every Expert lane invariant from `docs/next/03_DROP_AND_CHECK.md` before `L1` could
+/// ever be considered in a non-automatic future Step 5+ session.
+pub fn validate_expert_lane_prerequisites(
+    profile: &DeviceProfile,
+    stock_dir: &Path,
+    stock_spec: &StockRestoreSpec,
+    report: &InspectionReport,
+    typed_confirmation: &str,
+    requested_partitions: &[String],
+) -> Result<(), String> {
+    if report.trust_level != TrustLevel::L1FitsUnknownOrigin {
+        return Err(format!(
+            "Expert lane requires TrustLevel::L1FitsUnknownOrigin (got '{}').",
+            report.trust_level.label()
+        ));
+    }
+    if profile.bootloader_unlocked != Some(true) {
+        return Err(
+            "Expert lane requires the bootloader to already be unlocked by the user.".to_string(),
+        );
+    }
+    if typed_confirmation.trim() != EXPERT_LANE_CONFIRMATION_PHRASE {
+        return Err(format!(
+            "Expert lane requires exact typed confirmation '{EXPERT_LANE_CONFIRMATION_PHRASE}' after reading the ROM malware warning."
+        ));
+    }
+
+    for part in requested_partitions {
+        let lower = part.trim().to_ascii_lowercase();
+        let forbidden = [
+            "bootloader",
+            "abl",
+            "xbl",
+            "tz",
+            "hyp",
+            "devcfg",
+            "rpm",
+            "modem",
+            "radio",
+            "efs",
+            "persist",
+            "gpt",
+            "partition",
+        ];
+        if forbidden
+            .iter()
+            .any(|bad| lower == *bad || lower.starts_with(&format!("{bad}_")))
+        {
+            return Err(format!(
+                "Expert lane strictly forbids critical partition '{part}' writes (S8, D-011)."
+            ));
+        }
+    }
+
+    stock_spec
+        .validate()
+        .map_err(|err| format!("Verified stock restore spec invalid (S4): {err}"))?;
+    for part in &stock_spec.partitions {
+        let path = stock_dir.join(&part.image_filename);
+        open_verified_for_flash(&path, &part.sha256, Some(part.bytes)).map_err(|err| {
+            format!(
+                "Expert lane requires verified stock restore image on disk (S4): {}",
+                format_vault_error_without_host_paths(&err)
+            )
+        })?;
+    }
+
+    Ok(())
 }
 
 /// Terminal, interactive, resumable, or recovered outcome of [`execute_first_flight_install`].
@@ -2554,6 +2643,100 @@ mod tests {
         )
         .expect("spoofed journal returns Refused");
         assert!(matches!(spoofed, FirstFlightOutcome::Refused { .. }));
+
+        // Verify Step 3 / D-011 guided vs expert-lane gates enforce S3 & S8 boundaries cleanly.
+        let l1_report = inspect::InspectionReport {
+            trust_level: inspect::TrustLevel::L1FitsUnknownOrigin,
+            trust_label: "L1 Fits, unknown origin".to_string(),
+            headline: "L1".to_string(),
+            may_flash_guided: false,
+            may_flash_expert_only: true,
+            artifact_kind: inspect::ArtifactKind::OtaZip,
+            staged_sha256: "a".repeat(64),
+            staged_bytes: 123,
+            redacted_file_label: "<FILE>.zip".to_string(),
+            device_row: inspect::InspectRow {
+                label: "Device".to_string(),
+                status: "Fit".to_string(),
+                detail: "fit".to_string(),
+            },
+            firmware_row: inspect::InspectRow {
+                label: "Firmware".to_string(),
+                status: "Inspected".to_string(),
+                detail: "ok".to_string(),
+            },
+            rollback_row: inspect::InspectRow {
+                label: "Rollback".to_string(),
+                status: "OK".to_string(),
+                detail: "ok".to_string(),
+            },
+            origin_row: inspect::InspectRow {
+                label: "Origin".to_string(),
+                status: "Unknown".to_string(),
+                detail: "unknown".to_string(),
+            },
+            not_checked_row: inspect::InspectRow {
+                label: "Not Checked".to_string(),
+                status: "Limits".to_string(),
+                detail: "not checked".to_string(),
+            },
+            malware_notice: inspect::MALWARE_DISCLAIMER.to_string(),
+            expert_warning: Some(inspect::L1_EXPERT_WARNING.to_string()),
+            warnings: Vec::new(),
+        };
+        assert!(super::validate_guided_inspection_gate(&l1_report).is_err());
+
+        let moto_profile = probe::DeviceProfile {
+            codename: "sim-moto-fleet".to_string(),
+            model: "RomPilot Sim Moto".to_string(),
+            sku: Some("SIM-MOTO-RETUS".to_string()),
+            android_version: Some("15".to_string()),
+            security_patch: Some("2026-10-05".to_string()),
+            bootloader_unlocked: Some(true),
+            battery_percent: Some(90),
+            ab_slots: Some(true),
+            anti_rollback_index: Some(2),
+            transport_mode: probe::TransportMode::UsbAdb,
+            properties: std::collections::BTreeMap::new(),
+        };
+        let moto_stock_spec = registry
+            .find_matching(
+                "sim-moto-fleet",
+                "RomPilot Sim Moto",
+                Some("SIM-MOTO-RETUS"),
+            )
+            .expect("moto recipe")
+            .stock_restore
+            .clone()
+            .expect("moto stock spec");
+
+        assert!(super::validate_expert_lane_prerequisites(
+            &moto_profile,
+            &stock_dir,
+            &moto_stock_spec,
+            &l1_report,
+            "wrong phrase",
+            &["boot".to_string()],
+        )
+        .is_err());
+        assert!(super::validate_expert_lane_prerequisites(
+            &moto_profile,
+            &stock_dir,
+            &moto_stock_spec,
+            &l1_report,
+            planner::EXPERT_LANE_CONFIRMATION_PHRASE,
+            &["modem".to_string()],
+        )
+        .is_err());
+        assert!(super::validate_expert_lane_prerequisites(
+            &moto_profile,
+            &stock_dir,
+            &moto_stock_spec,
+            &l1_report,
+            planner::EXPERT_LANE_CONFIRMATION_PHRASE,
+            &["boot".to_string()],
+        )
+        .is_ok());
 
         let _ = fs::remove_dir_all(&dir);
     }

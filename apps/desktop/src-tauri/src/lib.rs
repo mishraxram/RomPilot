@@ -11,6 +11,10 @@ compile_error!(
 
 #[cfg(any(test, feature = "dev-sim"))]
 use executor::InterruptPoint;
+use inspect::{
+    inspect_staged_file, redacted_file_label, InspectLimits, InspectRequest, InspectionReport,
+    OfficialSourceHashMatch, PairedRomContext, VerifiedRegistryMatch,
+};
 use probe::{
     build_incident_triage_report, build_opt_in_diagnostics_bundle, discover_devices,
     discover_devices_dedup, discover_fastboot_devices, discover_mdns_services,
@@ -53,9 +57,10 @@ use tauri::Manager;
 use transport::{CommandOutput, CommandSpec, ProcessTransport, Transport, TransportError};
 use vault::{
     check_platform_tools_status, install_platform_tools as install_platform_tools_core,
-    open_verified_for_flash, verify_signed_update_manifest as verify_signed_update_manifest_core,
-    PlatformToolsStatus, ReqwestBlockingFetcher, UpdatePlatform, UpdateTrustPolicy,
-    VerifiedUpdatePlan, BACKUP_LIMITATION_NOTICE, PLATFORM_TOOLS_ALLOWED_HOSTS,
+    open_verified_for_flash, stage_file_for_inspection,
+    verify_signed_update_manifest as verify_signed_update_manifest_core, PlatformToolsStatus,
+    ReqwestBlockingFetcher, UpdatePlatform, UpdateTrustPolicy, VerifiedUpdatePlan,
+    BACKUP_LIMITATION_NOTICE, PLATFORM_TOOLS_ALLOWED_HOSTS,
 };
 use verdict::{assess, OracleAssessment};
 
@@ -144,6 +149,12 @@ pub struct ArtifactVerifyDto {
     pub bytes: Option<u64>,
     pub message: String,
     pub backup_limitation_notice: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DropCheckResultDto {
+    pub report: InspectionReport,
+    pub share_markdown_export: String,
 }
 
 struct CountingTransport<T> {
@@ -959,6 +970,121 @@ async fn verify_local_artifact_sha256(
     .map_err(|err| format!("Verification worker failed: {err}"))
 }
 
+/// Inspects a user-dropped ROM/fastboot/legacy/image/add-on artifact purely read-only by first
+/// streaming it into a private `0700` stage with single-pass SHA-256 (Step 3 / D-011).
+#[tauri::command]
+async fn inspect_local_artifact(
+    file_path: String,
+    profile: DeviceProfile,
+    official_source_url: Option<String>,
+    official_expected_sha256: Option<String>,
+    paired_rom: Option<PairedRomContext>,
+    bundle_json: Option<String>,
+) -> Result<DropCheckResultDto, String> {
+    let trimmed_path = file_path.trim().to_string();
+    if trimmed_path.is_empty() || trimmed_path.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err("Provide a clean local file path without '..' traversal.".to_string());
+    }
+
+    let official_source_match = match (
+        official_source_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        official_expected_sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(url), Some(sha)) => Some(OfficialSourceHashMatch {
+            project: "Official HTTPS Source".to_string(),
+            version: "User-Supplied Hash".to_string(),
+            source_url: url.to_string(),
+            expected_sha256: sha.to_ascii_lowercase(),
+        }),
+        (None, None) => None,
+        _ => {
+            return Err(
+                "Provide both the official https:// source URL and expected 64-char SHA-256 hash to check L2 Source-matched trust, or leave both blank."
+                    .to_string(),
+            );
+        }
+    };
+
+    // Only pinned production registry bundles may elevate an artifact to L3Verified.
+    let verified_registry = if let Some(bundle) = bundle_json
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if bundle.len() > MAX_SIGNED_BUNDLE_BYTES {
+            return Err(
+                "Signed registry bundle exceeds maximum allowed size of 4 MiB.".to_string(),
+            );
+        }
+        let now_utc = current_utc_rfc3339()?;
+        let policy = RegistryTrustPolicy::production_pinned(Some(now_utc));
+        match Registry::from_signed_bundle_with_policy(bundle, None, &policy) {
+            Ok((reg, TrustTier::PinnedProductionKey)) => Some(reg),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = Path::new(&trimmed_path);
+        let stage = stage_file_for_inspection(path, MAX_LOCAL_ARTIFACT_BYTES, "drop-check")
+            .map_err(|err| redact_local_path_in_error(&err.to_string(), path))?;
+
+        let registry_match = verified_registry.as_ref().and_then(|reg| {
+            let recipe =
+                reg.find_matching(&profile.codename, &profile.model, profile.sku.as_deref())?;
+            let rom = recipe
+                .roms
+                .iter()
+                .find(|entry| entry.sha256.eq_ignore_ascii_case(stage.sha256()))?;
+            Some(VerifiedRegistryMatch {
+                codename: recipe.codename.clone(),
+                project: rom.project.clone(),
+                version: rom.version.clone(),
+                sha256: rom.sha256.clone(),
+                key_id: reg.key_id().unwrap_or("pinned").to_string(),
+                signature_verified: true,
+            })
+        });
+
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_string);
+        let label = redacted_file_label(path);
+        let report = inspect_staged_file(
+            stage.path(),
+            &label,
+            &InspectRequest {
+                staged_sha256: stage.sha256().to_string(),
+                staged_bytes: stage.bytes(),
+                file_extension_hint: ext,
+                profile,
+                paired_rom,
+                registry_match,
+                official_source_match,
+                limits: InspectLimits::default(),
+            },
+        )
+        .map_err(|err| redact_local_path_in_error(&err.to_string(), path))?;
+
+        let share_markdown_export = report.to_shareable_markdown();
+        Ok(DropCheckResultDto {
+            report,
+            share_markdown_export,
+        })
+    })
+    .await
+    .map_err(|err| format!("Drop-and-check inspection worker failed: {err}"))?
+}
+
 /// Runs the offline `v0.8 Armor` security gate suite across all safety pillars.
 #[cfg(any(test, feature = "dev-sim"))]
 #[tauri::command]
@@ -1275,6 +1401,7 @@ fn configure_invoke_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Build
         run_sim_oracle_scenario,
         run_sim_vault_check,
         verify_local_artifact_sha256,
+        inspect_local_artifact,
         build_sim_rehearsal_plan,
         run_sim_rehearsal_single,
         run_sim_rehearsal_matrix,
@@ -1308,6 +1435,7 @@ fn configure_invoke_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Build
         run_scout_scan,
         evaluate_oracle_verdict,
         verify_local_artifact_sha256,
+        inspect_local_artifact,
         inspect_usb_fastboot_devices,
         export_opt_in_diagnostics,
         generate_incident_triage_report,
@@ -1610,6 +1738,123 @@ mod tests {
             "0".repeat(64),
         ))
         .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drop_check_inspects_private_staged_ota_and_edited_rom_drops_to_l1() {
+        use super::inspect_local_artifact;
+        use std::io::Write;
+        use std::path::PathBuf;
+        use zip::write::SimpleFileOptions;
+
+        let dir =
+            std::env::temp_dir().join(format!("rompilot-tauri-drop-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create drop check dir");
+
+        let make_zip = |name: &str, device: &str, payload: &[u8]| -> (PathBuf, String) {
+            let mut cur = std::io::Cursor::new(Vec::new());
+            {
+                let mut w = zip::ZipWriter::new(&mut cur);
+                w.start_file(
+                    "META-INF/com/android/metadata",
+                    SimpleFileOptions::default(),
+                )
+                .expect("meta");
+                writeln!(
+                    w,
+                    "pre-device={device}\npost-build=test\npost-security-patch-level=2026-06-01"
+                )
+                .expect("write meta");
+                w.start_file("payload.bin", SimpleFileOptions::default())
+                    .expect("payload");
+                w.write_all(payload).expect("write payload");
+                w.finish().expect("finish zip");
+            }
+            let bytes = cur.into_inner();
+            let sha = vault::Sha256::digest_hex(&bytes);
+            let p = dir.join(name);
+            std::fs::write(&p, &bytes).expect("write zip");
+            (p, sha)
+        };
+
+        let profile = probe::DeviceProfile {
+            codename: "bluejay".to_string(),
+            model: "Pixel 6a".to_string(),
+            sku: Some("GX7AS".to_string()),
+            android_version: Some("15".to_string()),
+            security_patch: Some("2026-05-01".to_string()),
+            bootloader_unlocked: Some(true),
+            battery_percent: Some(90),
+            ab_slots: Some(true),
+            anti_rollback_index: Some(4),
+            transport_mode: TransportMode::UsbAdb,
+            properties: std::collections::BTreeMap::new(),
+        };
+
+        let (good_path, good_sha) =
+            make_zip("private_user_rom.zip", "bluejay", b"OFFICIAL_PAYLOAD");
+        let l2 = tauri::async_runtime::block_on(inspect_local_artifact(
+            good_path.to_string_lossy().to_string(),
+            profile.clone(),
+            Some("https://download.lineageos.org/api/v2/bluejay".to_string()),
+            Some(good_sha.clone()),
+            None,
+            None,
+        ))
+        .expect("L2 drop-check succeeds");
+        assert_eq!(l2.report.trust_level, inspect::TrustLevel::L2SourceMatched);
+        assert!(l2.report.may_flash_guided);
+        assert!(!l2.share_markdown_export.contains("private_user_rom"));
+        assert!(l2.share_markdown_export.contains("<FILE>.zip"));
+
+        // Edited payload with matching metadata + original L2 hash drops cleanly to L1!
+        let (edited_path, _) = make_zip("edited_rom.zip", "bluejay", b"EDITED_PAYLOAD!");
+        let l1 = tauri::async_runtime::block_on(inspect_local_artifact(
+            edited_path.to_string_lossy().to_string(),
+            profile.clone(),
+            Some("https://download.lineageos.org/api/v2/bluejay".to_string()),
+            Some(good_sha),
+            None,
+            None,
+        ))
+        .expect("edited drop-check returns L1");
+        assert_eq!(
+            l1.report.trust_level,
+            inspect::TrustLevel::L1FitsUnknownOrigin
+        );
+        assert!(!l1.report.may_flash_guided);
+
+        // Wrong device refuses cleanly as L0.
+        let (wrong_path, wrong_sha) = make_zip("wrong_oriole.zip", "oriole", b"ORIOLE_PAYLOAD");
+        let l0 = tauri::async_runtime::block_on(inspect_local_artifact(
+            wrong_path.to_string_lossy().to_string(),
+            profile.clone(),
+            Some("https://download.lineageos.org/wrong".to_string()),
+            Some(wrong_sha),
+            None,
+            None,
+        ))
+        .expect("wrong device returns L0 report");
+        assert_eq!(l0.report.trust_level, inspect::TrustLevel::L0Refused);
+
+        #[cfg(unix)]
+        {
+            let sym = dir.join("sym_drop.zip");
+            std::os::unix::fs::symlink(&good_path, &sym).expect("symlink");
+            let err = tauri::async_runtime::block_on(inspect_local_artifact(
+                sym.to_string_lossy().to_string(),
+                profile,
+                None,
+                None,
+                None,
+                None,
+            ))
+            .expect_err("symlink drop must fail cleanly");
+            assert!(!err.contains(&dir.to_string_lossy().to_string()));
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 

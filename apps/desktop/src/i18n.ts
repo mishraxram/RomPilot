@@ -29,6 +29,19 @@ export interface TranslationDictionary {
   shareRedactedDownloadButton: string;
   oracleHeading: string;
   vaultHeading: string;
+  dropCheckHeading: string;
+  dropCheckSubtitle: string;
+  dropCheckZonePrompt: string;
+  dropCheckFilePathLabel: string;
+  dropCheckSourceUrlLabel: string;
+  dropCheckExpectedShaLabel: string;
+  dropCheckPairedAndroidLabel: string;
+  dropCheckRunButton: string;
+  dropCheckRunningButton: string;
+  dropCheckShareButton: string;
+  dropCheckHideShareButton: string;
+  dropCheckResetButton: string;
+  dropCheckNeedsScanNotice: string;
   diagnosticsHeading: string;
   rehearsalHeading: string;
   lifelineHeading: string;
@@ -111,6 +124,22 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
     shareRedactedDownloadButton: 'Download Shareable (.md)',
     oracleHeading: 'Compatibility Verdict & Local Artifact / Update Verification',
     vaultHeading: 'Local Artifact SHA-256 Check & Honest Backup Scope',
+    dropCheckHeading: 'Drop & Check — Offline ROM / Image Compatibility Check (Step 3)',
+    dropCheckSubtitle:
+      'Drop or choose a local OTA .zip, fastboot .zip, legacy recovery .zip, bare .img, or add-on package. RomPilot hashes and inspects a private staged copy without flashing or executing scripts.',
+    dropCheckZonePrompt:
+      'Drag a ROM, fastboot, recovery, or image file onto this window — or enter its local path below:',
+    dropCheckFilePathLabel: 'Local ROM / .img / Add-on File Path',
+    dropCheckSourceUrlLabel: 'Optional Official HTTPS Source URL (for L2 verification)',
+    dropCheckExpectedShaLabel: 'Optional Official Expected SHA-256 (64 hex chars)',
+    dropCheckPairedAndroidLabel: 'Optional Paired ROM Android Version (for GApps / Add-ons)',
+    dropCheckRunButton: 'Stage & Inspect Local File (Read-Only)',
+    dropCheckRunningButton: 'Staging & Inspecting File...',
+    dropCheckShareButton: 'Share Redacted Check Report',
+    dropCheckHideShareButton: 'Hide Redacted Check Report',
+    dropCheckResetButton: 'Clear Check Result',
+    dropCheckNeedsScanNotice:
+      'Scan your phone above first so RomPilot can match this artifact against your real codename, model, ABI, and security patch.',
     diagnosticsHeading: 'Opt-In Offline Diagnostics & Incident Triage (OFF by Default)',
     rehearsalHeading: 'Simulator Only — Rehearsal Planner, Journal & Fault Injection',
     lifelineHeading: 'Simulator Only — USB Stock Restore (Not Implemented on Hardware)',
@@ -200,6 +229,22 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
     shareRedactedDownloadButton: 'साझा रिपोर्ट (.md) डाउनलोड करें',
     oracleHeading: 'संगतता निर्णय और स्थानीय फ़ाइल / अपडेट सत्यापन',
     vaultHeading: 'स्थानीय फ़ाइल SHA-256 जांच व स्पष्ट बैकअप सीमा',
+    dropCheckHeading: 'फ़ाइल जाँचें — ऑफ़लाइन ROM / इमेज संगतता परीक्षण (चरण 3)',
+    dropCheckSubtitle:
+      'स्थानीय OTA .zip, फ़ास्टबूट .zip, लिगेसी रिकवरी .zip, .img या ऐड-ऑन पैकेज डालें। RomPilot बिना किसी फ़्लैश या स्क्रिप्ट निष्पादन के निजी कॉपी की जाँच करता है।',
+    dropCheckZonePrompt:
+      'इस विंडो पर ROM या .img फ़ाइल खींचकर छोड़ें — या नीचे फ़ाइल पाथ दर्ज करें:',
+    dropCheckFilePathLabel: 'स्थानीय ROM / .img / ऐड-ऑन फ़ाइल पाथ',
+    dropCheckSourceUrlLabel: 'वैकल्पिक आधिकारिक HTTPS स्रोत URL (L2 जाँच के लिए)',
+    dropCheckExpectedShaLabel: 'वैकल्पिक आधिकारिक SHA-256 हैश (64 हेक्स वर्ण)',
+    dropCheckPairedAndroidLabel: 'वैकल्पिक पेयर्ड ROM Android संस्करण (GApps / ऐड-ऑन हेतु)',
+    dropCheckRunButton: 'निजी कॉपी बनाकर फ़ाइल जाँचें (रीड-ऑनली)',
+    dropCheckRunningButton: 'फ़ाइल जाँच जारी है...',
+    dropCheckShareButton: 'शोधित जाँच रिपोर्ट साझा करें',
+    dropCheckHideShareButton: 'शोधित जाँच रिपोर्ट छिपाएँ',
+    dropCheckResetButton: 'परिणाम साफ़ करें',
+    dropCheckNeedsScanNotice:
+      'कृपया पहले ऊपर अपना फ़ोन स्कैन करें ताकि फ़ाइल को सही कोडनेम, मॉडल, ABI और पैच से मिलाया जा सके।',
     diagnosticsHeading: 'ऑप्ट-इन ऑफ़लाइन डायग्नोस्टिक्स व इन्सिडेंट प्लेबुक (डिफ़ॉल्ट बंद)',
     rehearsalHeading: 'केवल सिम्युलेटर — रिहर्सल योजना, जर्नल व फ़ॉल्ट परीक्षण',
     lifelineHeading: 'केवल सिम्युलेटर — USB स्टॉक रिस्टोर (हार्डवेयर पर अभी लागू नहीं)',
