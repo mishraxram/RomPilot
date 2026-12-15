@@ -126,6 +126,7 @@ export interface ScoutScanResultDto {
   report: ScoutReport;
   json_export: string;
   markdown_export: string;
+  share_markdown_export?: string;
 }
 
 export type UnlockPolicy =

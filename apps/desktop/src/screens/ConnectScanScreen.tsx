@@ -14,6 +14,7 @@ import {
   hasTauriRuntime,
   isDeviceReadyForAndroidScan,
   PREVIEW_QR_SVG,
+  resolveShareableMarkdown,
   SIM_DEFAULT_CONNECT_ENDPOINT,
   SIM_DEFAULT_PAIR_CODE,
   SIM_DEFAULT_PAIR_ENDPOINT,
@@ -125,6 +126,7 @@ export function ConnectScanScreen({
   const [isScanning, setIsScanning] = useState(false);
   const [activeExportTab, setActiveExportTab] = useState<ExportTab>('markdown');
   const [exportStatus, setExportStatus] = useState<string | null>(null);
+  const [showSharePreview, setShowSharePreview] = useState(false);
 
   const [usbFastbootSnapshot, setUsbFastbootSnapshot] = useState<UsbFastbootSnapshotDto | null>(
     null,
@@ -354,6 +356,7 @@ export function ConnectScanScreen({
     setIsScanning(true);
     setScanError(null);
     setExportStatus(null);
+    setShowSharePreview(false);
     if (!hasTauriRuntime()) {
       onScanResultChange({
         source: 'browser-preview',
@@ -994,8 +997,62 @@ export function ConnectScanScreen({
                   >
                     Copy Markdown
                   </button>
+                  <button
+                    type="button"
+                    className="secondary-button"
+                    aria-expanded={showSharePreview}
+                    onClick={() => setShowSharePreview((prev) => !prev)}
+                  >
+                    {showSharePreview
+                      ? t(locale, 'shareRedactedHideButton')
+                      : t(locale, 'shareRedactedReportButton')}
+                  </button>
                 </div>
                 {exportStatus && <p className="panel-hint">{exportStatus}</p>}
+
+                {showSharePreview && (
+                  <div className="subblock" style={{ marginTop: '0.75rem' }}>
+                    <h3>{t(locale, 'shareRedactedPreviewHeading')}</h3>
+                    <p className="notice notice-live">{t(locale, 'shareRedactedNotice')}</p>
+                    <div className="pills-row">
+                      <span className="pill">Serials &amp; IMEIs: Redacted</span>
+                      <span className="pill">LAN IPs &amp; Home Paths: Scrubbed</span>
+                      <span className="pill">Private Keys: None</span>
+                    </div>
+                    <pre className="export-preview" aria-label={t(locale, 'shareRedactedPreviewHeading')}>
+                      {resolveShareableMarkdown(scanResult.data)}
+                    </pre>
+                    <div className="actions-row" style={{ marginTop: '0.5rem' }}>
+                      <button
+                        type="button"
+                        className="primary-button"
+                        onClick={() =>
+                          void copyTextToClipboard(
+                            resolveShareableMarkdown(scanResult.data),
+                            'Shareable redacted report',
+                            setExportStatus,
+                          )
+                        }
+                      >
+                        {t(locale, 'shareRedactedCopyButton')}
+                      </button>
+                      <button
+                        type="button"
+                        className="secondary-button"
+                        onClick={() =>
+                          exportTextFile(
+                            'rompilot-share-redacted-report.md',
+                            resolveShareableMarkdown(scanResult.data),
+                            'text/markdown;charset=utf-8',
+                            setExportStatus,
+                          )
+                        }
+                      >
+                        {t(locale, 'shareRedactedDownloadButton')}
+                      </button>
+                    </div>
+                  </div>
+                )}
 
                 <div className="mode-bar" role="tablist" aria-label="Report Export Preview">
                   <button

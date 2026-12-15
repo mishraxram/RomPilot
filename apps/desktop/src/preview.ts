@@ -171,7 +171,24 @@ export function buildOfflinePreviewScan(
     `- **Reason:** ${report.verdict_reason}`,
   ].join('\n');
 
-  return { report, json_export, markdown_export };
+  const share_markdown_export = scrubShareableText(markdown_export);
+  return { report, json_export, markdown_export, share_markdown_export };
+}
+
+export function scrubShareableText(raw: string): string {
+  const scrubbed = raw
+    .replace(/\/home\/[^\s/"'\\]+/gi, '<HOME>')
+    .replace(/\/Users\/[^\s/"'\\]+/gi, '<HOME>')
+    .replace(/[A-Za-z]:\\Users\\[^\s/"'\\]+/gi, '<HOME>')
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, '[IP_REDACTED]');
+  return `${scrubbed}\n\n---\n_Shareable redacted report: hardware serials, IMEIs, MACs, LAN IP endpoints, and OS user paths redacted._\n`;
+}
+
+export function resolveShareableMarkdown(dto: ScoutScanResultDto): string {
+  if (typeof dto.share_markdown_export === 'string' && dto.share_markdown_export.length > 0) {
+    return dto.share_markdown_export;
+  }
+  return scrubShareableText(dto.markdown_export);
 }
 
 export function formatConnectionState(state: DeviceConnectionState): string {

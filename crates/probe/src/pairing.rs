@@ -293,10 +293,9 @@ pub fn parse_mdns_services(stdout: &str) -> Result<Vec<MdnsService>, ProbeError>
     let mut services = Vec::new();
     for line in stdout.lines() {
         let trimmed = line.trim();
+        let lower = trimmed.to_ascii_lowercase();
         if trimmed.is_empty()
-            || trimmed
-                .to_ascii_lowercase()
-                .starts_with("list of mdns services")
+            || (lower.starts_with("list of ") && lower.contains("mdns services"))
             || trimmed.starts_with("* daemon ")
         {
             continue;
@@ -1007,5 +1006,22 @@ mod tests {
         assert_eq!(discovered.len(), 1);
         let services = discover_mdns_services(&code_transport).expect("discover_mdns works");
         assert_eq!(services.len(), 2);
+    }
+
+    #[test]
+    fn parse_mdns_services_handles_debian_discovered_header_and_empty_list() {
+        let debian_empty = "List of discovered mdns services\n";
+        let empty = parse_mdns_services(debian_empty).expect("Debian adb header should parse");
+        assert!(empty.is_empty());
+
+        let debian_populated = concat!(
+            "List of discovered mdns services\n",
+            "rompilot-654321\t_adb-tls-pairing._tcp.\t192.168.1.50:37123\n",
+        );
+        let parsed =
+            parse_mdns_services(debian_populated).expect("Debian adb mdns entries should parse");
+        assert_eq!(parsed.len(), 1);
+        assert_eq!(parsed[0].service_type, MdnsServiceType::TlsPairing);
+        assert_eq!(parsed[0].endpoint, "192.168.1.50:37123");
     }
 }

@@ -21,6 +21,12 @@ export interface TranslationDictionary {
   pairingHeading: string;
   discoveryHeading: string;
   reportHeading: string;
+  shareRedactedReportButton: string;
+  shareRedactedHideButton: string;
+  shareRedactedPreviewHeading: string;
+  shareRedactedNotice: string;
+  shareRedactedCopyButton: string;
+  shareRedactedDownloadButton: string;
   oracleHeading: string;
   vaultHeading: string;
   diagnosticsHeading: string;
@@ -96,6 +102,13 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
     pairingHeading: 'Option 2: Connect over Wi-Fi (Android 11+ QR & Pairing Code)',
     discoveryHeading: 'Live Device Polling (Every 2s), Read-Only Scan & USB Bootloader',
     reportHeading: 'Redacted Scout Report & Offline Exports',
+    shareRedactedReportButton: 'Share Redacted Report',
+    shareRedactedHideButton: 'Hide Share Preview',
+    shareRedactedPreviewHeading: 'Shareable Redacted Report Preview',
+    shareRedactedNotice:
+      'Preview before sharing: hardware serials, IMEIs, MACs, LAN IPv4/IPv6 endpoints, and OS home directories are scrubbed cleanly.',
+    shareRedactedCopyButton: 'Copy Shareable Report',
+    shareRedactedDownloadButton: 'Download Shareable (.md)',
     oracleHeading: 'Compatibility Verdict & Local Artifact / Update Verification',
     vaultHeading: 'Local Artifact SHA-256 Check & Honest Backup Scope',
     diagnosticsHeading: 'Opt-In Offline Diagnostics & Incident Triage (OFF by Default)',
@@ -178,6 +191,13 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
     pairingHeading: 'विकल्प 2: Wi-Fi से जोड़ें (Android 11+ QR और पेयरिंग कोड)',
     discoveryHeading: 'लाइव डिवाइस पोलिंग (हर 2 सेकंड), रीड-ऑनली स्कैन व USB फ़ास्टबूट',
     reportHeading: 'गोपनीयता-शोधित स्काउट रिपोर्ट व ऑफ़लाइन निर्यात',
+    shareRedactedReportButton: 'शोधित रिपोर्ट साझा करें',
+    shareRedactedHideButton: 'साझा पूर्वावलोकन छिपाएँ',
+    shareRedactedPreviewHeading: 'साझा करने योग्य शोधित रिपोर्ट पूर्वावलोकन',
+    shareRedactedNotice:
+      'साझा करने से पहले जाँच लें: सीरियल, IMEI, MAC, LAN IP और होम फ़ोल्डर पाथ हटाए गए हैं।',
+    shareRedactedCopyButton: 'साझा रिपोर्ट कॉपी करें',
+    shareRedactedDownloadButton: 'साझा रिपोर्ट (.md) डाउनलोड करें',
     oracleHeading: 'संगतता निर्णय और स्थानीय फ़ाइल / अपडेट सत्यापन',
     vaultHeading: 'स्थानीय फ़ाइल SHA-256 जांच व स्पष्ट बैकअप सीमा',
     diagnosticsHeading: 'ऑप्ट-इन ऑफ़लाइन डायग्नोस्टिक्स व इन्सिडेंट प्लेबुक (डिफ़ॉल्ट बंद)',
