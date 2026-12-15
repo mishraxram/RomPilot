@@ -5,7 +5,16 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = []
+test-signing = []
+dev-key-override = []
+
 [dependencies]
+ed25519-dalek.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
+
+[dev-dependencies]
+ed25519-dalek.workspace = true

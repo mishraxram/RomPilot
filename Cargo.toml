@@ -19,9 +19,13 @@ license = "GPL-3.0-only"
 repository = "https://github.com/virtual-atharvv/RomPilot"
 
 [workspace.dependencies]
+ed25519-dalek = { version = "2", default-features = false, features = ["fast", "std", "zeroize"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "native-tls"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+sha2 = "0.11.3"
 thiserror = "2"
+zip = { version = "2", default-features = false, features = ["deflate"] }
 transport = { path = "crates/transport" }
 probe = { path = "crates/probe" }
 registry = { path = "crates/registry" }

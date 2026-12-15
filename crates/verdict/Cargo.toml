@@ -5,8 +5,15 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 
+[features]
+default = []
+dev-key-override = ["registry/dev-key-override"]
+
 [dependencies]
 probe.workspace = true
 registry.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+
+[dev-dependencies]
+registry = { path = "../registry", features = ["test-signing"] }

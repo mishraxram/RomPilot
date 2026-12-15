@@ -2,9 +2,12 @@ use crate::{
     is_valid_sha256_hex, resumable_download_and_verify, stage_verified_file_for_flash,
     validate_https_allowlisted_url, DownloadFetcher, DownloadSpec, VaultError, VerifiedFlashStage,
 };
+use registry::pinned_keys::{production_update_pinned_keys, production_update_revoked_key_ids};
+#[cfg(any(test, feature = "test-signing"))]
+use registry::EphemeralSigningKey;
 use registry::{
-    parse_rfc3339_utc_components, validate_signing_metadata, EphemeralSigningKey,
-    PinnedVerifyingKey, TrustTier, VerifyingKey,
+    parse_rfc3339_utc_components, validate_signing_metadata, PinnedVerifyingKey, TrustTier,
+    VerifyingKey,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
@@ -151,6 +154,7 @@ impl SignedUpdateManifest {
     }
 
     /// Validates metadata, SemVer, and payload URLs/digests, then signs offline with Ed25519.
+    #[cfg(any(test, feature = "test-signing"))]
     #[allow(clippy::too_many_arguments)]
     pub fn sign_with(
         key_id: impl Into<String>,
@@ -225,6 +229,30 @@ impl Default for UpdateTrustPolicy {
                 .collect(),
             allow_prerelease: false,
             current_time_utc: None,
+            allow_unpinned_custom_key: false,
+        }
+    }
+}
+
+impl UpdateTrustPolicy {
+    /// Constructs a fail-closed production update policy wired to compiled-in release keys.
+    pub fn production_pinned(
+        current_app_version: impl Into<String>,
+        target_platform: UpdatePlatform,
+        current_time_utc: Option<String>,
+    ) -> Self {
+        Self {
+            pinned_keys: production_update_pinned_keys(),
+            revoked_key_ids: production_update_revoked_key_ids(),
+            current_app_version: current_app_version.into(),
+            min_manifest_version: 1,
+            target_platform,
+            allowed_hosts: DEFAULT_ALLOWED_UPDATE_HOSTS
+                .iter()
+                .map(|host| (*host).to_string())
+                .collect(),
+            allow_prerelease: false,
+            current_time_utc,
             allow_unpinned_custom_key: false,
         }
     }
@@ -513,7 +541,7 @@ pub fn verify_signed_update_manifest(
             }
         }
         (pinned_vk, TrustTier::PinnedProductionKey)
-    } else if policy.allow_unpinned_custom_key {
+    } else if cfg!(any(test, feature = "dev-key-override")) && policy.allow_unpinned_custom_key {
         let key_hex = supplied_key_hex.ok_or(VaultError::UpdateSignatureInvalid)?;
         let custom_vk = VerifyingKey::from_hex(key_hex.trim())
             .map_err(|_| VaultError::UpdateSignatureInvalid)?;
@@ -962,6 +990,8 @@ mod tests {
             Err(VaultError::InvalidUpdateManifest(_))
         ));
 
+        let valid_manifest_json = manifest.to_pretty_json().expect("json");
+
         // Wrong schema version rejected.
         let mut wrong_schema = manifest;
         wrong_schema.schema_version = format!("{UPDATE_MANIFEST_SCHEMA_VERSION}.legacy");
@@ -972,6 +1002,21 @@ mod tests {
                 &policy
             ),
             Err(VaultError::InvalidUpdateManifest(_))
+        ));
+
+        // Unknown-key update manifest fails closed against compiled-in production pinned policy.
+        let prod_policy = UpdateTrustPolicy::production_pinned(
+            "0.0.1",
+            UpdatePlatform::Linux,
+            Some("2026-12-15T12:00:00Z".to_string()),
+        );
+        assert!(matches!(
+            verify_signed_update_manifest(
+                &valid_manifest_json,
+                Some(&signer.verifying_key().to_hex()),
+                &prod_policy,
+            ),
+            Err(VaultError::UpdateUntrustedKey(ref kid)) if kid == "ga-updater-2026"
         ));
     }
 }
