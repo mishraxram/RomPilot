@@ -16,10 +16,10 @@ pub use platform_tools::{
 };
 pub use sha256::{hash_open_file, hash_path, Sha256};
 pub use updater::{
-    stage_verified_update_download, verify_signed_update_manifest, SignedUpdateManifest,
-    StagedUpdateInstall, UpdateArtifactEntry, UpdateChannel, UpdatePayload, UpdatePlatform,
-    UpdateTrustPolicy, VerifiedUpdatePlan, DEFAULT_ALLOWED_UPDATE_HOSTS,
-    UPDATE_MANIFEST_SCHEMA_VERSION, UPDATE_SIGNING_DOMAIN_TAG,
+    stage_verified_update_download, validate_semver, validate_update_payload,
+    verify_signed_update_manifest, SignedUpdateManifest, StagedUpdateInstall, UpdateArtifactEntry,
+    UpdateChannel, UpdatePayload, UpdatePlatform, UpdateTrustPolicy, VerifiedUpdatePlan,
+    DEFAULT_ALLOWED_UPDATE_HOSTS, UPDATE_MANIFEST_SCHEMA_VERSION, UPDATE_SIGNING_DOMAIN_TAG,
 };
 
 use registry::{Registry, RomEntry, SignatureStatus};
@@ -517,7 +517,8 @@ pub fn open_verified_for_flash(
     Ok((file, actual_sha, actual_len))
 }
 
-fn open_regular_non_symlink_bounded(
+/// Opens a regular non-symlink file, verifies `(dev, ino)` consistency, and enforces an optional size cap.
+pub fn open_regular_non_symlink_bounded(
     path: &Path,
     max_bytes: Option<u64>,
 ) -> Result<(File, u64), VaultError> {

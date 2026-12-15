@@ -352,6 +352,11 @@ impl PartialOrd for SemVer {
     }
 }
 
+/// Validates that `raw` is a clean strict `MAJOR.MINOR.PATCH[-PRERELEASE]` SemVer string.
+pub fn validate_semver(raw: &str) -> Result<(), VaultError> {
+    parse_semver(raw).map(|_| ())
+}
+
 fn parse_semver(raw: &str) -> Result<SemVer, VaultError> {
     if raw.is_empty()
         || raw != raw.trim()
@@ -441,7 +446,8 @@ fn is_safe_update_filename(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-fn validate_update_payload(
+/// Validates update payload summary, optional release-notes URL, and non-duplicate platform artifacts.
+pub fn validate_update_payload(
     payload: &UpdatePayload,
     allowed_hosts: &[&str],
 ) -> Result<(), VaultError> {

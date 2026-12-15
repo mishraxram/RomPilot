@@ -93,7 +93,8 @@ pub struct VerifiedPublisherManifest {
     pub build: RomSourceBuild,
 }
 
-fn validate_no_telegram_scraping_url(url: &str) -> Result<(), SourceError> {
+/// Rejects Telegram web scraping URLs (`t.me/s/` or `telegram.me/s/`).
+pub fn validate_no_telegram_scraping_url(url: &str) -> Result<(), SourceError> {
     let lower = url.trim().to_ascii_lowercase();
     if lower.contains("t.me/s/") || lower.contains("telegram.me/s/") {
         return Err(SourceError::ScrapingForbidden(
@@ -253,31 +254,6 @@ impl SignedPublisherManifest {
             serde_json::from_str(&self.payload_json).map_err(|err| {
                 SourceError::InvalidPublisherManifest(format!("invalid signed payload_json: {err}"))
             })?;
-        validate_no_telegram_scraping_url(&payload.download_url)?;
-
-        if let Some(target_codename) = expected_codename {
-            if !payload
-                .codename
-                .trim()
-                .eq_ignore_ascii_case(target_codename.trim())
-            {
-                return Err(SourceError::InvalidPublisherManifest(format!(
-                    "manifest targets '{}', scanned device is '{}'",
-                    payload.codename, target_codename
-                )));
-            }
-        }
-        if !is_valid_sha256_hex(&payload.sha256) {
-            return Err(SourceError::InvalidPublisherManifest(
-                "publisher payload sha256 must be 64 lowercase hex characters".to_string(),
-            ));
-        }
-        if payload.bytes == 0 {
-            return Err(SourceError::InvalidPublisherManifest(
-                "publisher payload bytes must be greater than zero".to_string(),
-            ));
-        }
-
         let allowed_hosts: Vec<&str> = policy
             .allowed_download_hosts
             .iter()
@@ -288,19 +264,12 @@ impl SignedPublisherManifest {
             .iter()
             .map(String::as_str)
             .collect();
-        validate_https_allowlisted_url_with_suffixes(
-            &payload.download_url,
+        let filename = validate_publisher_payload(
+            &payload,
+            expected_codename,
             &allowed_hosts,
             &allowed_suffixes,
         )?;
-
-        let filename = payload
-            .download_url
-            .rsplit('/')
-            .next()
-            .filter(|s| !s.is_empty() && *s != "download")
-            .unwrap_or("rom-package.zip")
-            .to_string();
 
         let claim_formatted = payload
             .maintainer_claim
@@ -339,6 +308,68 @@ impl SignedPublisherManifest {
             build,
         })
     }
+}
+
+/// Validates inner [`PublisherPayload`] fields (non-scraping, optional codename match,
+/// non-empty project/version, RFC 3339 UTC `published_at`, SHA-256, non-zero byte count,
+/// and allowlisted HTTPS host/suffix) and returns the sanitized fallback filename.
+pub fn validate_publisher_payload(
+    payload: &PublisherPayload,
+    expected_codename: Option<&str>,
+    allowed_download_hosts: &[&str],
+    allowed_download_host_suffixes: &[&str],
+) -> Result<String, SourceError> {
+    if payload.codename.trim().is_empty() {
+        return Err(SourceError::InvalidPublisherManifest(
+            "publisher payload codename must not be empty".to_string(),
+        ));
+    }
+    if payload.project.trim().is_empty() || payload.version.trim().is_empty() {
+        return Err(SourceError::InvalidPublisherManifest(
+            "publisher payload project and version must not be empty".to_string(),
+        ));
+    }
+    parse_rfc3339_utc_components(&payload.published_at)
+        .map_err(|err| SourceError::InvalidPublisherManifest(err.to_string()))?;
+    validate_no_telegram_scraping_url(&payload.download_url)?;
+
+    if let Some(target_codename) = expected_codename {
+        if !payload
+            .codename
+            .trim()
+            .eq_ignore_ascii_case(target_codename.trim())
+        {
+            return Err(SourceError::InvalidPublisherManifest(format!(
+                "manifest targets '{}', scanned device is '{}'",
+                payload.codename, target_codename
+            )));
+        }
+    }
+    if !is_valid_sha256_hex(&payload.sha256) {
+        return Err(SourceError::InvalidPublisherManifest(
+            "publisher payload sha256 must be 64 lowercase hex characters".to_string(),
+        ));
+    }
+    if payload.bytes == 0 {
+        return Err(SourceError::InvalidPublisherManifest(
+            "publisher payload bytes must be greater than zero".to_string(),
+        ));
+    }
+
+    validate_https_allowlisted_url_with_suffixes(
+        &payload.download_url,
+        allowed_download_hosts,
+        allowed_download_host_suffixes,
+    )?;
+
+    let filename = payload
+        .download_url
+        .rsplit('/')
+        .next()
+        .filter(|s| !s.is_empty() && *s != "download")
+        .unwrap_or("rom-package.zip")
+        .to_string();
+    Ok(filename)
 }
 
 #[cfg(test)]
