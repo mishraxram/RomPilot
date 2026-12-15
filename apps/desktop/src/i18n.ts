@@ -21,8 +21,40 @@ export interface TranslationDictionary {
   pairingHeading: string;
   discoveryHeading: string;
   reportHeading: string;
+  shareRedactedReportButton: string;
+  shareRedactedHideButton: string;
+  shareRedactedPreviewHeading: string;
+  shareRedactedNotice: string;
+  shareRedactedCopyButton: string;
+  shareRedactedDownloadButton: string;
   oracleHeading: string;
   vaultHeading: string;
+  dropCheckHeading: string;
+  dropCheckSubtitle: string;
+  dropCheckZonePrompt: string;
+  dropCheckFilePathLabel: string;
+  dropCheckSourceUrlLabel: string;
+  dropCheckExpectedShaLabel: string;
+  dropCheckPairedAndroidLabel: string;
+  dropCheckRunButton: string;
+  dropCheckRunningButton: string;
+  dropCheckShareButton: string;
+  dropCheckHideShareButton: string;
+  dropCheckResetButton: string;
+  dropCheckNeedsScanNotice: string;
+  sourcesHeading: string;
+  sourcesSubtitle: string;
+  sourcesRuleNotice: string;
+  sourcesCodenameLabel: string;
+  sourcesPixelHintLabel: string;
+  sourcesSearchButton: string;
+  sourcesSearchingButton: string;
+  sourcesTelegramHeading: string;
+  sourcesTelegramHelp: string;
+  sourcesTelegramManifestLabel: string;
+  sourcesTelegramVerifyButton: string;
+  sourcesMaintainerSignedBy: string;
+  sourcesMaintainerNotSafeSuffix: string;
   diagnosticsHeading: string;
   rehearsalHeading: string;
   lifelineHeading: string;
@@ -96,8 +128,47 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
     pairingHeading: 'Option 2: Connect over Wi-Fi (Android 11+ QR & Pairing Code)',
     discoveryHeading: 'Live Device Polling (Every 2s), Read-Only Scan & USB Bootloader',
     reportHeading: 'Redacted Scout Report & Offline Exports',
+    shareRedactedReportButton: 'Share Redacted Report',
+    shareRedactedHideButton: 'Hide Share Preview',
+    shareRedactedPreviewHeading: 'Shareable Redacted Report Preview',
+    shareRedactedNotice:
+      'Preview before sharing: hardware serials, IMEIs, MACs, LAN IPv4/IPv6 endpoints, and OS home directories are scrubbed cleanly.',
+    shareRedactedCopyButton: 'Copy Shareable Report',
+    shareRedactedDownloadButton: 'Download Shareable (.md)',
     oracleHeading: 'Compatibility Verdict & Local Artifact / Update Verification',
     vaultHeading: 'Local Artifact SHA-256 Check & Honest Backup Scope',
+    dropCheckHeading: 'Drop & Check — Offline ROM / Image Compatibility Check (Step 3)',
+    dropCheckSubtitle:
+      'Drop or choose a local OTA .zip, fastboot .zip, legacy recovery .zip, bare .img, or add-on package. RomPilot hashes and inspects a private staged copy without flashing or executing scripts.',
+    dropCheckZonePrompt:
+      'Drag a ROM, fastboot, recovery, or image file onto this window — or enter its local path below:',
+    dropCheckFilePathLabel: 'Local ROM / .img / Add-on File Path',
+    dropCheckSourceUrlLabel: 'Optional Official HTTPS Source URL (for L2 verification)',
+    dropCheckExpectedShaLabel: 'Optional Official Expected SHA-256 (64 hex chars)',
+    dropCheckPairedAndroidLabel: 'Optional Paired ROM Android Version (for GApps / Add-ons)',
+    dropCheckRunButton: 'Stage & Inspect Local File (Read-Only)',
+    dropCheckRunningButton: 'Staging & Inspecting File...',
+    dropCheckShareButton: 'Share Redacted Check Report',
+    dropCheckHideShareButton: 'Hide Redacted Check Report',
+    dropCheckResetButton: 'Clear Check Result',
+    dropCheckNeedsScanNotice:
+      'Scan your phone above first so RomPilot can match this artifact against your real codename, model, ABI, and security patch.',
+    sourcesHeading: 'Official ROM Sources & Maintainer Manifests (Step 4)',
+    sourcesSubtitle:
+      'Connectors only discover official HTTPS builds (LineageOS, crDroid, /e/OS, GrapheneOS/CalyxOS links) with TTL caching. Step 3 Drop & Check always decides file trust.',
+    sourcesRuleNotice:
+      'HTTPS allowlisted hosts only; failing feeds always show as Unavailable (never "no ROM"); Telegram scraping (t.me/s/) is forbidden.',
+    sourcesCodenameLabel: 'Source Lookup Codename',
+    sourcesPixelHintLabel: 'Include Google Pixel official installer links (GrapheneOS / CalyxOS)',
+    sourcesSearchButton: 'Search Official ROM Sources',
+    sourcesSearchingButton: 'Querying Official Sources...',
+    sourcesTelegramHeading: 'Telegram Community Paths (A: Manual Drop · B: Signed rompilot.json)',
+    sourcesTelegramHelp:
+      'Path A: Download files in your own Telegram app and drop them into Step 3 below. Path B: Verify an opt-in maintainer-signed rompilot.json manifest against pinned publisher keys. Path C (user client) is disabled.',
+    sourcesTelegramManifestLabel: 'Signed Maintainer Manifest JSON (rompilot.json)',
+    sourcesTelegramVerifyButton: 'Verify Signed Maintainer Manifest',
+    sourcesMaintainerSignedBy: 'Signed by',
+    sourcesMaintainerNotSafeSuffix: 'NOT vouched safe',
     diagnosticsHeading: 'Opt-In Offline Diagnostics & Incident Triage (OFF by Default)',
     rehearsalHeading: 'Simulator Only — Rehearsal Planner, Journal & Fault Injection',
     lifelineHeading: 'Simulator Only — USB Stock Restore (Not Implemented on Hardware)',
@@ -178,8 +249,47 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
     pairingHeading: 'विकल्प 2: Wi-Fi से जोड़ें (Android 11+ QR और पेयरिंग कोड)',
     discoveryHeading: 'लाइव डिवाइस पोलिंग (हर 2 सेकंड), रीड-ऑनली स्कैन व USB फ़ास्टबूट',
     reportHeading: 'गोपनीयता-शोधित स्काउट रिपोर्ट व ऑफ़लाइन निर्यात',
+    shareRedactedReportButton: 'शोधित रिपोर्ट साझा करें',
+    shareRedactedHideButton: 'साझा पूर्वावलोकन छिपाएँ',
+    shareRedactedPreviewHeading: 'साझा करने योग्य शोधित रिपोर्ट पूर्वावलोकन',
+    shareRedactedNotice:
+      'साझा करने से पहले जाँच लें: सीरियल, IMEI, MAC, LAN IP और होम फ़ोल्डर पाथ हटाए गए हैं।',
+    shareRedactedCopyButton: 'साझा रिपोर्ट कॉपी करें',
+    shareRedactedDownloadButton: 'साझा रिपोर्ट (.md) डाउनलोड करें',
     oracleHeading: 'संगतता निर्णय और स्थानीय फ़ाइल / अपडेट सत्यापन',
     vaultHeading: 'स्थानीय फ़ाइल SHA-256 जांच व स्पष्ट बैकअप सीमा',
+    dropCheckHeading: 'फ़ाइल जाँचें — ऑफ़लाइन ROM / इमेज संगतता परीक्षण (चरण 3)',
+    dropCheckSubtitle:
+      'स्थानीय OTA .zip, फ़ास्टबूट .zip, लिगेसी रिकवरी .zip, .img या ऐड-ऑन पैकेज डालें। RomPilot बिना किसी फ़्लैश या स्क्रिप्ट निष्पादन के निजी कॉपी की जाँच करता है।',
+    dropCheckZonePrompt:
+      'इस विंडो पर ROM या .img फ़ाइल खींचकर छोड़ें — या नीचे फ़ाइल पाथ दर्ज करें:',
+    dropCheckFilePathLabel: 'स्थानीय ROM / .img / ऐड-ऑन फ़ाइल पाथ',
+    dropCheckSourceUrlLabel: 'वैकल्पिक आधिकारिक HTTPS स्रोत URL (L2 जाँच के लिए)',
+    dropCheckExpectedShaLabel: 'वैकल्पिक आधिकारिक SHA-256 हैश (64 हेक्स वर्ण)',
+    dropCheckPairedAndroidLabel: 'वैकल्पिक पेयर्ड ROM Android संस्करण (GApps / ऐड-ऑन हेतु)',
+    dropCheckRunButton: 'निजी कॉपी बनाकर फ़ाइल जाँचें (रीड-ऑनली)',
+    dropCheckRunningButton: 'फ़ाइल जाँच जारी है...',
+    dropCheckShareButton: 'शोधित जाँच रिपोर्ट साझा करें',
+    dropCheckHideShareButton: 'शोधित जाँच रिपोर्ट छिपाएँ',
+    dropCheckResetButton: 'परिणाम साफ़ करें',
+    dropCheckNeedsScanNotice:
+      'कृपया पहले ऊपर अपना फ़ोन स्कैन करें ताकि फ़ाइल को सही कोडनेम, मॉडल, ABI और पैच से मिलाया जा सके।',
+    sourcesHeading: 'आधिकारिक ROM स्रोत व अनुरक्षक मैनिफ़ेस्ट (चरण 4)',
+    sourcesSubtitle:
+      'कनेक्टर केवल आधिकारिक HTTPS बिल्ड खोजते हैं (LineageOS, crDroid, /e/OS, GrapheneOS/CalyxOS)। फ़ाइल का भरोसा हमेशा चरण 3 जाँच द्वारा तय होता है।',
+    sourcesRuleNotice:
+      'केवल अनुमति-सूचीबद्ध HTTPS होस्ट; विफल स्रोत "Unavailable" दिखते हैं ("कोई ROM नहीं" नहीं); Telegram स्क्रैपिंग (t.me/s/) प्रतिबंधित है।',
+    sourcesCodenameLabel: 'स्रोत खोज डिवाइस कोडनेम',
+    sourcesPixelHintLabel: 'Google Pixel आधिकारिक वेब इंस्टॉलर लिंक दिखाएँ (GrapheneOS / CalyxOS)',
+    sourcesSearchButton: 'आधिकारिक ROM स्रोत खोजें',
+    sourcesSearchingButton: 'आधिकारिक स्रोत खोजे जा रहे हैं...',
+    sourcesTelegramHeading: 'Telegram पथ (A: मैनुअल फ़ाइल ड्रॉप · B: हस्ताक्षरित rompilot.json)',
+    sourcesTelegramHelp:
+      'पथ A: Telegram से फ़ाइल डाउनलोड कर नीचे चरण 3 में डालें। पथ B: पिन की गई पब्लिशर कुंजी से हस्ताक्षरित rompilot.json सत्यापित करें। पथ C अक्षम है।',
+    sourcesTelegramManifestLabel: 'हस्ताक्षरित अनुरक्षक मैनिफ़ेस्ट JSON (rompilot.json)',
+    sourcesTelegramVerifyButton: 'हस्ताक्षरित अनुरक्षक मैनिफ़ेस्ट सत्यापित करें',
+    sourcesMaintainerSignedBy: 'हस्ताक्षरकर्ता:',
+    sourcesMaintainerNotSafeSuffix: 'सुरक्षित होने की गारंटी नहीं',
     diagnosticsHeading: 'ऑप्ट-इन ऑफ़लाइन डायग्नोस्टिक्स व इन्सिडेंट प्लेबुक (डिफ़ॉल्ट बंद)',
     rehearsalHeading: 'केवल सिम्युलेटर — रिहर्सल योजना, जर्नल व फ़ॉल्ट परीक्षण',
     lifelineHeading: 'केवल सिम्युलेटर — USB स्टॉक रिस्टोर (हार्डवेयर पर अभी लागू नहीं)',

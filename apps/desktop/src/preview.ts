@@ -49,6 +49,19 @@ export const PREVIEW_QR_SVG =
 export const VAULT_BACKUP_LIMITATION_NOTICE =
   'Media and shared files only (/sdcard/DCIM, Pictures, Documents, Download). Android app data, system settings, accounts, and keystore secrets are NOT backed up. Bootloader unlocking erases all data on the phone.';
 
+export const DROP_CHECK_MALWARE_DISCLAIMER =
+  'A file check can show that a file says it is for your phone and matches a published hash. It cannot prove an unknown ROM is free of malware.';
+
+export function trustLevelBannerClass(trustLevel: string): string {
+  if (trustLevel === 'L3Verified' || trustLevel === 'L2SourceMatched') {
+    return 'notice notice-live';
+  }
+  if (trustLevel === 'L1FitsUnknownOrigin') {
+    return 'notice notice-preview';
+  }
+  return 'notice notice-error';
+}
+
 export const REHEARSAL_CONSENT_STATEMENT =
   'I understand that unlocking the bootloader and flashing a custom ROM erases all apps, settings, and user files on this phone, and that RomPilot backs up media/shared files only.';
 
@@ -171,7 +184,24 @@ export function buildOfflinePreviewScan(
     `- **Reason:** ${report.verdict_reason}`,
   ].join('\n');
 
-  return { report, json_export, markdown_export };
+  const share_markdown_export = scrubShareableText(markdown_export);
+  return { report, json_export, markdown_export, share_markdown_export };
+}
+
+export function scrubShareableText(raw: string): string {
+  const scrubbed = raw
+    .replace(/\/home\/[^\s/"'\\]+/gi, '<HOME>')
+    .replace(/\/Users\/[^\s/"'\\]+/gi, '<HOME>')
+    .replace(/[A-Za-z]:\\Users\\[^\s/"'\\]+/gi, '<HOME>')
+    .replace(/\b(?:\d{1,3}\.){3}\d{1,3}(?::\d{1,5})?\b/g, '[IP_REDACTED]');
+  return `${scrubbed}\n\n---\n_Shareable redacted report: hardware serials, IMEIs, MACs, LAN IP endpoints, and OS user paths redacted._\n`;
+}
+
+export function resolveShareableMarkdown(dto: ScoutScanResultDto): string {
+  if (typeof dto.share_markdown_export === 'string' && dto.share_markdown_export.length > 0) {
+    return dto.share_markdown_export;
+  }
+  return scrubShareableText(dto.markdown_export);
 }
 
 export function formatConnectionState(state: DeviceConnectionState): string {

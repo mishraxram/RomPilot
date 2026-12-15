@@ -5,9 +5,17 @@ import { defaultPreviewRuntimeMode, hasTauriRuntime } from './preview';
 import { ConnectScanScreen } from './screens/ConnectScanScreen';
 import { DeveloperSimScreen } from './screens/DeveloperSimScreen';
 import { DiagnosticsIncidentScreen } from './screens/DiagnosticsIncidentScreen';
+import { DropCheckScreen } from './screens/DropCheckScreen';
 import { PlatformToolsBanner } from './screens/PlatformToolsBanner';
+import { SourcesScreen } from './screens/SourcesScreen';
 import { VerdictScreen } from './screens/VerdictScreen';
-import type { OracleViewState, RuntimeMode, RuntimeModeDto, ScoutScanViewState } from './types';
+import type {
+  DropCheckPrefill,
+  OracleViewState,
+  RuntimeMode,
+  RuntimeModeDto,
+  ScoutScanViewState,
+} from './types';
 
 export * from './types';
 
@@ -28,6 +36,7 @@ export default function App() {
   const [bundleJsonInput, setBundleJsonInput] = useState('');
   const [verifyingKeyInput, setVerifyingKeyInput] = useState('');
   const [sensitiveTokens, setSensitiveTokens] = useState<string[]>([]);
+  const [dropCheckPrefill, setDropCheckPrefill] = useState<DropCheckPrefill | null>(null);
 
   useEffect(() => {
     if (!hasTauriRuntime()) {
@@ -57,6 +66,7 @@ export default function App() {
     setScanResult(null);
     setOracleView(null);
     setSensitiveTokens([]);
+    setDropCheckPrefill(null);
     setResetCounter((count) => count + 1);
   }
 
@@ -118,6 +128,29 @@ export default function App() {
         scanResult={scanResult}
         onScanResultChange={handleScanResultChange}
         onSensitiveTokensChange={setSensitiveTokens}
+      />
+
+      <SourcesScreen
+        locale={locale}
+        runtimeInfo={runtimeInfo}
+        scanResult={scanResult}
+        resetCounter={resetCounter}
+        onPrefillDropCheck={(args) =>
+          setDropCheckPrefill((prev) => ({
+            seq: (prev?.seq ?? 0) + 1,
+            filePath: args.filePath,
+            sourceUrl: args.sourceUrl,
+            expectedSha256: args.expectedSha256,
+          }))
+        }
+      />
+
+      <DropCheckScreen
+        locale={locale}
+        scanResult={scanResult}
+        resetCounter={resetCounter}
+        bundleJson={bundleJsonInput}
+        prefill={dropCheckPrefill}
       />
 
       <VerdictScreen

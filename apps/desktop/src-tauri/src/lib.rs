@@ -11,6 +11,10 @@ compile_error!(
 
 #[cfg(any(test, feature = "dev-sim"))]
 use executor::InterruptPoint;
+use inspect::{
+    inspect_staged_file, redacted_file_label, InspectLimits, InspectRequest, InspectionReport,
+    OfficialSourceHashMatch, PairedRomContext, VerifiedRegistryMatch,
+};
 use probe::{
     build_incident_triage_report, build_opt_in_diagnostics_bundle, discover_devices,
     discover_devices_dedup, discover_fastboot_devices, discover_mdns_services,
@@ -47,14 +51,22 @@ use sim::{
     SimPublicBetaSuiteReport, SimRehearsalMatrixReport, SimRehearsalPlanDto, SimTransport,
     SimVaultOutcome, SimVaultScenario, SimulatedPhone,
 };
+use sources::{
+    current_epoch_secs, search_all_sources, AggregatedSearchReport, MetadataCache,
+    PublisherTrustPolicy, ReqwestSourceHttpClient, SignedPublisherManifest,
+    VerifiedPublisherManifest, DEFAULT_SOURCE_DOWNLOAD_HOSTS, DEFAULT_SOURCE_DOWNLOAD_SUFFIXES,
+    MAX_SOURCE_REDIRECT_HOPS,
+};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Mutex, OnceLock};
 use tauri::Manager;
 use transport::{CommandOutput, CommandSpec, ProcessTransport, Transport, TransportError};
 use vault::{
     check_platform_tools_status, install_platform_tools as install_platform_tools_core,
-    open_verified_for_flash, verify_signed_update_manifest as verify_signed_update_manifest_core,
-    PlatformToolsStatus, ReqwestBlockingFetcher, UpdatePlatform, UpdateTrustPolicy,
+    open_verified_for_flash, resumable_download_and_verify, stage_file_for_inspection,
+    verify_signed_update_manifest as verify_signed_update_manifest_core, DownloadFetcher,
+    DownloadSpec, PlatformToolsStatus, ReqwestBlockingFetcher, UpdatePlatform, UpdateTrustPolicy,
     VerifiedUpdatePlan, BACKUP_LIMITATION_NOTICE, PLATFORM_TOOLS_ALLOWED_HOSTS,
 };
 use verdict::{assess, OracleAssessment};
@@ -108,12 +120,14 @@ pub struct ScoutDiscoveryResponse {
     pub merged_duplicates_count: usize,
 }
 
-/// Exportable v0.1 Scout scan result containing the structured report, JSON, and Markdown.
+/// Exportable v0.1 Scout scan result containing the structured report, JSON, Markdown,
+/// and scrubbed shareable Markdown for community/maintainer sharing.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ScoutScanResultDto {
     pub report: ScoutReport,
     pub json_export: String,
     pub markdown_export: String,
+    pub share_markdown_export: String,
 }
 
 /// Fail-closed v0.2 Oracle evaluation response including signature verification status.
@@ -142,6 +156,26 @@ pub struct ArtifactVerifyDto {
     pub bytes: Option<u64>,
     pub message: String,
     pub backup_limitation_notice: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DropCheckResultDto {
+    pub report: InspectionReport,
+    pub share_markdown_export: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct VerifiedPublisherManifestDto {
+    pub verified: VerifiedPublisherManifest,
+    pub discovery_notice: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SourceDownloadResultDto {
+    pub verified_path: String,
+    pub sha256: String,
+    pub bytes: u64,
+    pub resumed_from_bytes: u64,
 }
 
 struct CountingTransport<T> {
@@ -538,10 +572,12 @@ fn run_scout_scan_with_root(
 
             let json_export = report.to_pretty_json().map_err(|err| err.to_string())?;
             let markdown_export = report.to_markdown();
+            let share_markdown_export = report.to_shareable_markdown();
             return Ok(ScoutScanResultDto {
                 report,
                 json_export,
                 markdown_export,
+                share_markdown_export,
             });
         }
         #[cfg(not(any(test, feature = "dev-sim")))]
@@ -658,11 +694,13 @@ fn run_live_scout_scan_with_transport<T: Transport>(
     );
     let json_export = report.to_pretty_json().map_err(|err| err.to_string())?;
     let markdown_export = report.to_markdown();
+    let share_markdown_export = report.to_shareable_markdown();
 
     Ok(ScoutScanResultDto {
         report,
         json_export,
         markdown_export,
+        share_markdown_export,
     })
 }
 
@@ -951,6 +989,317 @@ async fn verify_local_artifact_sha256(
     })
     .await
     .map_err(|err| format!("Verification worker failed: {err}"))
+}
+
+/// Inspects a user-dropped ROM/fastboot/legacy/image/add-on artifact purely read-only by first
+/// streaming it into a private `0700` stage with single-pass SHA-256 (Step 3 / D-011).
+#[tauri::command]
+async fn inspect_local_artifact(
+    file_path: String,
+    profile: DeviceProfile,
+    official_source_url: Option<String>,
+    official_expected_sha256: Option<String>,
+    paired_rom: Option<PairedRomContext>,
+    bundle_json: Option<String>,
+) -> Result<DropCheckResultDto, String> {
+    let trimmed_path = file_path.trim().to_string();
+    if trimmed_path.is_empty() || trimmed_path.split(['/', '\\']).any(|seg| seg == "..") {
+        return Err("Provide a clean local file path without '..' traversal.".to_string());
+    }
+
+    let official_source_match = match (
+        official_source_url
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+        official_expected_sha256
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty()),
+    ) {
+        (Some(url), Some(sha)) => Some(OfficialSourceHashMatch {
+            project: "Official HTTPS Source".to_string(),
+            version: "User-Supplied Hash".to_string(),
+            source_url: url.to_string(),
+            expected_sha256: sha.to_ascii_lowercase(),
+        }),
+        (None, None) => None,
+        _ => {
+            return Err(
+                "Provide both the official https:// source URL and expected 64-char SHA-256 hash to check L2 Source-matched trust, or leave both blank."
+                    .to_string(),
+            );
+        }
+    };
+
+    // Only pinned production registry bundles may elevate an artifact to L3Verified.
+    let verified_registry = if let Some(bundle) = bundle_json
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        if bundle.len() > MAX_SIGNED_BUNDLE_BYTES {
+            return Err(
+                "Signed registry bundle exceeds maximum allowed size of 4 MiB.".to_string(),
+            );
+        }
+        let now_utc = current_utc_rfc3339()?;
+        let policy = RegistryTrustPolicy::production_pinned(Some(now_utc));
+        match Registry::from_signed_bundle_with_policy(bundle, None, &policy) {
+            Ok((reg, TrustTier::PinnedProductionKey)) => Some(reg),
+            _ => None,
+        }
+    } else {
+        None
+    };
+
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = Path::new(&trimmed_path);
+        let stage = stage_file_for_inspection(path, MAX_LOCAL_ARTIFACT_BYTES, "drop-check")
+            .map_err(|err| redact_local_path_in_error(&err.to_string(), path))?;
+
+        let registry_match = verified_registry.as_ref().and_then(|reg| {
+            let recipe =
+                reg.find_matching(&profile.codename, &profile.model, profile.sku.as_deref())?;
+            let rom = recipe
+                .roms
+                .iter()
+                .find(|entry| entry.sha256.eq_ignore_ascii_case(stage.sha256()))?;
+            Some(VerifiedRegistryMatch {
+                codename: recipe.codename.clone(),
+                project: rom.project.clone(),
+                version: rom.version.clone(),
+                sha256: rom.sha256.clone(),
+                key_id: reg.key_id().unwrap_or("pinned").to_string(),
+                signature_verified: true,
+            })
+        });
+
+        let ext = path
+            .extension()
+            .and_then(|s| s.to_str())
+            .map(str::to_string);
+        let label = redacted_file_label(path);
+        let report = inspect_staged_file(
+            stage.path(),
+            &label,
+            &InspectRequest {
+                staged_sha256: stage.sha256().to_string(),
+                staged_bytes: stage.bytes(),
+                file_extension_hint: ext,
+                profile,
+                paired_rom,
+                registry_match,
+                official_source_match,
+                limits: InspectLimits::default(),
+            },
+        )
+        .map_err(|err| redact_local_path_in_error(&err.to_string(), path))?;
+
+        let share_markdown_export = report.to_shareable_markdown();
+        Ok(DropCheckResultDto {
+            report,
+            share_markdown_export,
+        })
+    })
+    .await
+    .map_err(|err| format!("Drop-and-check inspection worker failed: {err}"))?
+}
+
+fn shared_source_cache() -> &'static Mutex<MetadataCache> {
+    static CACHE: OnceLock<Mutex<MetadataCache>> = OnceLock::new();
+    CACHE.get_or_init(Mutex::default)
+}
+
+/// Discovers ROM builds from official HTTPS feeds (LineageOS, crDroid, /e/OS) and returns
+/// non-scraped web installer links for Pixel projects (Step 4 / 04_ROM_SOURCES.md).
+#[tauri::command]
+async fn search_official_rom_sources(
+    codename: String,
+    is_pixel_hint: bool,
+) -> Result<AggregatedSearchReport, String> {
+    let clean = sources::sanitize_codename(&codename).map_err(|err| err.to_string())?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let client = ReqwestSourceHttpClient::new().map_err(|err| err.to_string())?;
+        let now_secs = current_epoch_secs();
+        let mut cache = shared_source_cache()
+            .lock()
+            .map_err(|_| "ROM source metadata cache lock poisoned".to_string())?;
+        Ok(search_all_sources(
+            &clean,
+            is_pixel_hint,
+            &client,
+            &mut cache,
+            now_secs,
+        ))
+    })
+    .await
+    .map_err(|err| format!("ROM source discovery worker failed: {err}"))?
+}
+
+/// Verifies an opt-in Telegram Path B signed `rompilot.json` maintainer manifest against revocable
+/// pinned publisher keys (`PRODUCTION_PUBLISHER_PINNED_KEYS`), refusing `t.me/s/` scraping & unpinned keys.
+#[tauri::command]
+fn verify_telegram_publisher_manifest(
+    manifest_json: String,
+    expected_codename: Option<String>,
+    verifying_key_hex: Option<String>,
+) -> Result<VerifiedPublisherManifestDto, String> {
+    let trimmed = manifest_json.trim();
+    if trimmed.is_empty() {
+        return Err("Signed Telegram Path B rompilot.json manifest is required.".to_string());
+    }
+    if trimmed.len() > MAX_SIGNED_BUNDLE_BYTES {
+        return Err("Publisher manifest exceeds maximum allowed size of 4 MiB.".to_string());
+    }
+    let trimmed_key = verifying_key_hex
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    if trimmed_key.is_some() && !cfg!(feature = "dev-key-override") {
+        return Err(
+            "User-supplied verifying keys are rejected in production builds; publisher manifests require a reviewed compiled-in pinned key (UntrustedPublisherKey)."
+                .to_string(),
+        );
+    }
+
+    let manifest = SignedPublisherManifest::from_json(trimmed).map_err(|err| err.to_string())?;
+    let now_utc = current_utc_rfc3339()?;
+    let mut policy = PublisherTrustPolicy::production_pinned(
+        Some(now_utc),
+        DEFAULT_SOURCE_DOWNLOAD_HOSTS
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+        DEFAULT_SOURCE_DOWNLOAD_SUFFIXES
+            .iter()
+            .map(|s| (*s).to_string())
+            .collect(),
+    );
+    let supplied = if cfg!(feature = "dev-key-override") {
+        policy.allow_unpinned_custom_key = trimmed_key.is_some();
+        trimmed_key
+    } else {
+        None
+    };
+
+    let codename_ref = expected_codename
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let verified = manifest
+        .verify_with_policy(supplied, &policy, codename_ref)
+        .map_err(|err| err.to_string())?;
+
+    Ok(VerifiedPublisherManifestDto {
+        verified,
+        discovery_notice:
+            "Telegram Path B discovery only: Step 3 Inspector evaluates trust, and maintainer claims remain unverified."
+                .to_string(),
+    })
+}
+
+fn sanitize_download_leaf(raw: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty()
+        || trimmed == "."
+        || trimmed == ".."
+        || trimmed.contains('/')
+        || trimmed.contains('\\')
+        || trimmed.contains('\0')
+        || !trimmed
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
+    {
+        return Err(format!("Unsafe download filename '{raw}' rejected."));
+    }
+    Ok(trimmed.to_string())
+}
+
+fn download_verified_rom_with_fetcher_core(
+    data_root: &Path,
+    fetcher: &dyn DownloadFetcher,
+    url: &str,
+    filename: &str,
+    expected_sha256: &str,
+    expected_bytes: u64,
+) -> Result<SourceDownloadResultDto, String> {
+    if data_root.as_os_str().is_empty() || !data_root.is_absolute() {
+        return Err("App data directory must be an absolute path.".to_string());
+    }
+    if expected_bytes == 0 || expected_bytes > MAX_LOCAL_ARTIFACT_BYTES {
+        return Err(format!(
+            "Artifact byte size ({expected_bytes}) outside allowed range."
+        ));
+    }
+
+    let safe_leaf = sanitize_download_leaf(filename)?;
+    let downloads_dir = data_root.join("downloads");
+    if let Ok(meta) = std::fs::symlink_metadata(&downloads_dir) {
+        if meta.file_type().is_symlink() || !meta.file_type().is_dir() {
+            return Err(
+                "App downloads directory must be a real non-symlink directory.".to_string(),
+            );
+        }
+    }
+    std::fs::create_dir_all(&downloads_dir)
+        .map_err(|err| format!("Failed creating downloads directory: {err}"))?;
+
+    let canonical_downloads = std::fs::canonicalize(&downloads_dir)
+        .map_err(|err| format!("Failed resolving downloads directory: {err}"))?;
+    let dest = canonical_downloads.join(&safe_leaf);
+
+    let spec = DownloadSpec::new_with_suffixes(
+        url.trim(),
+        DEFAULT_SOURCE_DOWNLOAD_HOSTS,
+        DEFAULT_SOURCE_DOWNLOAD_SUFFIXES,
+        expected_sha256.trim().to_ascii_lowercase(),
+        expected_bytes,
+    )
+    .map_err(|err| err.to_string())?;
+
+    let artifact = resumable_download_and_verify(fetcher, &spec, &dest)
+        .map_err(|err| redact_local_path_in_error(&err.to_string(), &dest))?;
+
+    Ok(SourceDownloadResultDto {
+        verified_path: artifact.path.display().to_string(),
+        sha256: artifact.sha256,
+        bytes: artifact.bytes,
+        resumed_from_bytes: artifact.resumed_from_bytes,
+    })
+}
+
+/// Resumable HTTPS ROM download into `<app_local_data>/downloads/<filename>` rejecting
+/// off-list redirects, HTTP downgrades, and tampered hashes (`04_ROM_SOURCES.md`).
+#[tauri::command]
+async fn download_verified_rom_artifact(
+    app: tauri::AppHandle,
+    url: String,
+    filename: String,
+    expected_sha256: String,
+    expected_bytes: u64,
+) -> Result<SourceDownloadResultDto, String> {
+    let data_root = resolve_app_data_root(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let fetcher = ReqwestBlockingFetcher::new_with_redirects(
+            DEFAULT_SOURCE_DOWNLOAD_HOSTS,
+            DEFAULT_SOURCE_DOWNLOAD_SUFFIXES,
+            MAX_SOURCE_REDIRECT_HOPS,
+            8 * 1024 * 1024,
+            true,
+        )
+        .map_err(|err| err.to_string())?;
+        download_verified_rom_with_fetcher_core(
+            &data_root,
+            &fetcher,
+            &url,
+            &filename,
+            &expected_sha256,
+            expected_bytes,
+        )
+    })
+    .await
+    .map_err(|err| format!("ROM download worker failed: {err}"))?
 }
 
 /// Runs the offline `v0.8 Armor` security gate suite across all safety pillars.
@@ -1269,6 +1618,10 @@ fn configure_invoke_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Build
         run_sim_oracle_scenario,
         run_sim_vault_check,
         verify_local_artifact_sha256,
+        inspect_local_artifact,
+        search_official_rom_sources,
+        verify_telegram_publisher_manifest,
+        download_verified_rom_artifact,
         build_sim_rehearsal_plan,
         run_sim_rehearsal_single,
         run_sim_rehearsal_matrix,
@@ -1302,6 +1655,10 @@ fn configure_invoke_handler(builder: tauri::Builder<tauri::Wry>) -> tauri::Build
         run_scout_scan,
         evaluate_oracle_verdict,
         verify_local_artifact_sha256,
+        inspect_local_artifact,
+        search_official_rom_sources,
+        verify_telegram_publisher_manifest,
+        download_verified_rom_artifact,
         inspect_usb_fastboot_devices,
         export_opt_in_diagnostics,
         generate_incident_triage_report,
@@ -1478,6 +1835,10 @@ mod tests {
         );
         assert!(!targeted_scan.json_export.contains(&raw_serial));
         assert!(!targeted_scan.markdown_export.contains(&raw_serial));
+        assert!(!targeted_scan.share_markdown_export.contains(&raw_serial));
+        assert!(!targeted_scan
+            .share_markdown_export
+            .contains(&SimulatedPhone::default().connect_endpoint));
 
         let unknown_target = run_scout_scan_with_root(
             Some("10.0.0.99:5555".to_string()),
@@ -1600,6 +1961,123 @@ mod tests {
             "0".repeat(64),
         ))
         .is_err());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn drop_check_inspects_private_staged_ota_and_edited_rom_drops_to_l1() {
+        use super::inspect_local_artifact;
+        use std::io::Write;
+        use std::path::PathBuf;
+        use zip::write::SimpleFileOptions;
+
+        let dir =
+            std::env::temp_dir().join(format!("rompilot-tauri-drop-check-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create drop check dir");
+
+        let make_zip = |name: &str, device: &str, payload: &[u8]| -> (PathBuf, String) {
+            let mut cur = std::io::Cursor::new(Vec::new());
+            {
+                let mut w = zip::ZipWriter::new(&mut cur);
+                w.start_file(
+                    "META-INF/com/android/metadata",
+                    SimpleFileOptions::default(),
+                )
+                .expect("meta");
+                writeln!(
+                    w,
+                    "pre-device={device}\npost-build=test\npost-security-patch-level=2026-06-01"
+                )
+                .expect("write meta");
+                w.start_file("payload.bin", SimpleFileOptions::default())
+                    .expect("payload");
+                w.write_all(payload).expect("write payload");
+                w.finish().expect("finish zip");
+            }
+            let bytes = cur.into_inner();
+            let sha = vault::Sha256::digest_hex(&bytes);
+            let p = dir.join(name);
+            std::fs::write(&p, &bytes).expect("write zip");
+            (p, sha)
+        };
+
+        let profile = probe::DeviceProfile {
+            codename: "bluejay".to_string(),
+            model: "Pixel 6a".to_string(),
+            sku: Some("GX7AS".to_string()),
+            android_version: Some("15".to_string()),
+            security_patch: Some("2026-05-01".to_string()),
+            bootloader_unlocked: Some(true),
+            battery_percent: Some(90),
+            ab_slots: Some(true),
+            anti_rollback_index: Some(4),
+            transport_mode: TransportMode::UsbAdb,
+            properties: std::collections::BTreeMap::new(),
+        };
+
+        let (good_path, good_sha) =
+            make_zip("private_user_rom.zip", "bluejay", b"OFFICIAL_PAYLOAD");
+        let l2 = tauri::async_runtime::block_on(inspect_local_artifact(
+            good_path.to_string_lossy().to_string(),
+            profile.clone(),
+            Some("https://download.lineageos.org/api/v2/bluejay".to_string()),
+            Some(good_sha.clone()),
+            None,
+            None,
+        ))
+        .expect("L2 drop-check succeeds");
+        assert_eq!(l2.report.trust_level, inspect::TrustLevel::L2SourceMatched);
+        assert!(l2.report.may_flash_guided);
+        assert!(!l2.share_markdown_export.contains("private_user_rom"));
+        assert!(l2.share_markdown_export.contains("<FILE>.zip"));
+
+        // Edited payload with matching metadata + original L2 hash drops cleanly to L1!
+        let (edited_path, _) = make_zip("edited_rom.zip", "bluejay", b"EDITED_PAYLOAD!");
+        let l1 = tauri::async_runtime::block_on(inspect_local_artifact(
+            edited_path.to_string_lossy().to_string(),
+            profile.clone(),
+            Some("https://download.lineageos.org/api/v2/bluejay".to_string()),
+            Some(good_sha),
+            None,
+            None,
+        ))
+        .expect("edited drop-check returns L1");
+        assert_eq!(
+            l1.report.trust_level,
+            inspect::TrustLevel::L1FitsUnknownOrigin
+        );
+        assert!(!l1.report.may_flash_guided);
+
+        // Wrong device refuses cleanly as L0.
+        let (wrong_path, wrong_sha) = make_zip("wrong_oriole.zip", "oriole", b"ORIOLE_PAYLOAD");
+        let l0 = tauri::async_runtime::block_on(inspect_local_artifact(
+            wrong_path.to_string_lossy().to_string(),
+            profile.clone(),
+            Some("https://download.lineageos.org/wrong".to_string()),
+            Some(wrong_sha),
+            None,
+            None,
+        ))
+        .expect("wrong device returns L0 report");
+        assert_eq!(l0.report.trust_level, inspect::TrustLevel::L0Refused);
+
+        #[cfg(unix)]
+        {
+            let sym = dir.join("sym_drop.zip");
+            std::os::unix::fs::symlink(&good_path, &sym).expect("symlink");
+            let err = tauri::async_runtime::block_on(inspect_local_artifact(
+                sym.to_string_lossy().to_string(),
+                profile,
+                None,
+                None,
+                None,
+                None,
+            ))
+            .expect_err("symlink drop must fail cleanly");
+            assert!(!err.contains(&dir.to_string_lossy().to_string()));
+        }
+
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -2254,5 +2732,165 @@ mod tests {
         .expect_err("mid-scan USB disconnect must fail cleanly");
         assert!(err.contains("disconnected mid-scan"));
         assert!(!err.contains("USBOLD123"));
+    }
+
+    #[test]
+    #[ignore = "Requires a physical authorized Android device attached via USB/Wi-Fi"]
+    fn physical_usb_scout_readonly_smoke() {
+        let transport = transport::ProcessTransport::scout_readonly();
+        let discovery = super::run_discovery(&transport, false)
+            .expect("live adb/mdns discovery should succeed");
+        let ready = discovery
+            .devices
+            .iter()
+            .find(|d| d.state == probe::DeviceConnectionState::Device)
+            .expect("at least one authorized Android device in ready state should be attached");
+
+        let scan = super::run_live_scout_scan_with_transport(
+            transport,
+            Some(ready.target.clone()),
+            Some(ready.transport_mode),
+            None,
+        )
+        .expect("read-only live scout scan should succeed");
+
+        assert!(scan.report.hardware_verified);
+        assert!(scan.report.read_only_verified);
+        assert!(scan.report.redacted);
+        assert!(scan.report.commands_executed > 0);
+        assert!(!scan.report.profile.codename.is_empty());
+        assert!(!scan.share_markdown_export.contains(&ready.target));
+        assert!(
+            scan.report
+                .warnings
+                .iter()
+                .all(|w| !w.contains(&ready.target)),
+            "warnings must not expose raw device target"
+        );
+        if ready.transport_mode == TransportMode::UsbAdb {
+            assert!(!scan.json_export.contains(&ready.target));
+            assert!(!scan.markdown_export.contains(&ready.target));
+        }
+
+        println!(
+            "LIVE_SMOKE_OK codename={} model={} sku={:?} android={:?} patch={:?} unlocked={:?} battery={:?} ab_slots={:?} transport={:?} merged_dups={} mdns_services={} mdns_note={:?} commands_executed={} hardware_verified={} read_only_verified={} redacted={} target_display_redacted={} warnings={:?}",
+            scan.report.profile.codename,
+            scan.report.profile.model,
+            scan.report.profile.sku,
+            scan.report.profile.android_version,
+            scan.report.profile.security_patch,
+            scan.report.profile.bootloader_unlocked,
+            scan.report.profile.battery_percent,
+            scan.report.profile.ab_slots,
+            scan.report.profile.transport_mode,
+            discovery.merged_duplicates_count,
+            discovery.mdns_services.len(),
+            discovery.m_dns_error_or_note,
+            scan.report.commands_executed,
+            scan.report.hardware_verified,
+            scan.report.read_only_verified,
+            scan.report.redacted,
+            scan.report.target_display == "[REDACTED]",
+            scan.report.warnings,
+        );
+    }
+
+    #[test]
+    fn rom_sources_telegram_path_b_and_resumable_download_enforce_security_contracts() {
+        use super::{
+            download_verified_rom_with_fetcher_core, search_official_rom_sources,
+            verify_telegram_publisher_manifest,
+        };
+        use vault::{DownloadChunk, DownloadFetcher, VaultError};
+
+        assert!(tauri::async_runtime::block_on(search_official_rom_sources(
+            "../evil".to_string(),
+            false
+        ))
+        .is_err());
+
+        // Telegram Path B: rejects unpinned / t.me/s/ / custom key without dev-key-override.
+        let sample_manifest = serde_json::json!({
+            "schema_version": "rompilot.publisher.v1",
+            "key_id": "unpinned-k1",
+            "publisher_id": "alice",
+            "channel_handle": "@alice_roms",
+            "manifest_version": 1,
+            "issued_at": "2026-12-15T00:00:00Z",
+            "expires_at": "2026-12-30T00:00:00Z",
+            "payload_json": "{\"codename\":\"bluejay\",\"project\":\"Lineage\",\"version\":\"24.0\",\"download_url\":\"https://download.lineageos.org/x.zip\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"bytes\":100,\"published_at\":\"2026-12-15T00:00:00Z\"}",
+            "signature_hex": "00".repeat(64)
+        })
+        .to_string();
+
+        assert!(verify_telegram_publisher_manifest(
+            sample_manifest.clone(),
+            Some("bluejay".to_string()),
+            None,
+        )
+        .is_err());
+
+        #[cfg(not(feature = "dev-key-override"))]
+        assert!(verify_telegram_publisher_manifest(
+            sample_manifest,
+            Some("bluejay".to_string()),
+            Some("11".repeat(32)),
+        )
+        .is_err());
+
+        // Resumable ROM download rejects tampered bytes and off-list URLs cleanly.
+        struct MemFetcher(Vec<u8>);
+        impl DownloadFetcher for MemFetcher {
+            fn fetch_range(&self, _url: &str, offset: u64) -> Result<DownloadChunk, VaultError> {
+                let start = usize::try_from(offset).unwrap_or(self.0.len());
+                Ok(DownloadChunk {
+                    bytes: self.0.get(start..).unwrap_or(&[]).to_vec(),
+                    eof: true,
+                })
+            }
+        }
+
+        let dir =
+            std::env::temp_dir().join(format!("rompilot-tauri-sources-dl-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).expect("create dl temp dir");
+
+        let payload = b"OFFICIAL_ROM_DOWNLOAD_PAYLOAD".to_vec();
+        let good_sha = vault::Sha256::digest_hex(&payload);
+        let ok = download_verified_rom_with_fetcher_core(
+            &dir,
+            &MemFetcher(payload.clone()),
+            "https://download.lineageos.org/full/bluejay/rom.zip",
+            "rom.zip",
+            &good_sha,
+            payload.len() as u64,
+        )
+        .expect("verified download succeeds");
+        assert_eq!(ok.sha256, good_sha);
+        assert!(std::path::Path::new(&ok.verified_path).exists());
+
+        let tampered_err = download_verified_rom_with_fetcher_core(
+            &dir,
+            &MemFetcher(b"TAMPERED_ROM_DOWNLOAD_PAYLOAD".to_vec()),
+            "https://download.lineageos.org/full/bluejay/rom.zip",
+            "bad.zip",
+            &good_sha,
+            payload.len() as u64,
+        )
+        .expect_err("tampered download must be refused");
+        assert!(tampered_err.contains("mismatch") || tampered_err.contains("SHA-256"));
+        assert!(!dir.join("downloads/bad.zip").exists());
+
+        assert!(download_verified_rom_with_fetcher_core(
+            &dir,
+            &MemFetcher(payload.clone()),
+            "https://evil.example.org/rom.zip",
+            "rom.zip",
+            &good_sha,
+            payload.len() as u64,
+        )
+        .is_err());
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

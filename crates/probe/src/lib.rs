@@ -221,7 +221,11 @@ fn scan_read_only_for_inner(
                 "unexpected ro.build.ab_update value: {other}"
             )));
         }
-        None => None,
+        None => {
+            warnings
+                .push("ro.build.ab_update unavailable; A/B partition layout unknown".to_string());
+            None
+        }
     };
 
     let _serial = query_prop_for(transport, target, "ro.serialno", &mut properties)
@@ -240,7 +244,15 @@ fn scan_read_only_for_inner(
 
     warnings.push("Anti-rollback index requires fastboot verification".to_string());
 
-    let raw_secrets = collect_raw_secrets(&properties);
+    let mut raw_secrets = collect_raw_secrets(&properties);
+    if let Some(raw_target) = target {
+        if !pairing::is_host_port(raw_target)
+            && !raw_target.is_empty()
+            && !raw_secrets.iter().any(|s| s == raw_target)
+        {
+            raw_secrets.push(raw_target.to_string());
+        }
+    }
     let mut redacted = redact_sensitive_fields(&mut properties);
     if !raw_secrets.is_empty() {
         for value in properties.values_mut() {
@@ -982,5 +994,121 @@ mod tests {
             !err.to_string().contains("USBSECRET_DISCONNECT"),
             "disconnect error must never expose hardware serial"
         );
+    }
+
+    #[test]
+    fn real_hardware_fixture_samsung_gta7lite_debian_adb_parses_cleanly() {
+        // Anonymized property/output capture from a physical Samsung Galaxy Tab A7 Lite LTE
+        // (SM-T225 / gta7lite, Android 14) probed on Linux Debian adb 34.0.5.
+        struct Gta7LiteFixtureTransport {
+            serial: &'static str,
+        }
+
+        impl Transport for Gta7LiteFixtureTransport {
+            fn execute(&self, spec: &CommandSpec) -> Result<CommandOutput, TransportError> {
+                spec.validate_scout_safe()?;
+                let refs: Vec<&str> = spec.args().iter().map(String::as_str).collect();
+                let out = match (spec.program(), refs.as_slice()) {
+                    (TransportProgram::Adb, ["devices", "-l"]) => format!(
+                        "List of devices attached\n{}\tdevice usb:3-2 product:gta7litexx model:SM_T225 device:gta7lite transport_id:2\n",
+                        self.serial
+                    ),
+                    (TransportProgram::Adb, ["mdns", "services"]) => {
+                        "List of discovered mdns services\n".to_string()
+                    }
+                    (TransportProgram::Adb, ["-s", target, "shell", "getprop", key]) => {
+                        assert_eq!(*target, self.serial);
+                        match *key {
+                            "ro.product.device" => "gta7lite\n",
+                            "ro.product.model" => "SM-T225\n",
+                            "ro.boot.hardware.sku" => "",
+                            "ro.build.version.release" => "14\n",
+                            "ro.build.version.security_patch" => "2025-05-01\n",
+                            "ro.boot.flash.locked" => "0\n",
+                            "ro.build.ab_update" => "",
+                            "ro.serialno" | "ro.boot.serialno" => self.serial,
+                            "ro.product.manufacturer" | "ro.product.brand" => "samsung\n",
+                            "ro.product.cpu.abi" => "arm64-v8a\n",
+                            "ro.boot.verifiedbootstate" => "orange\n",
+                            "ro.boot.dynamic_partitions" | "ro.treble.enabled" => "true\n",
+                            "sys.oem_unlock_allowed" => "1\n",
+                            "ro.build.fingerprint" => {
+                                "samsung/gta7litexx/gta7lite:14/UP1A.231005.007/T225XXSBEYE4:user/release-keys\n"
+                            }
+                            "ro.carrier" => "unknown\n",
+                            _ => "",
+                        }
+                        .to_string()
+                    }
+                    (TransportProgram::Adb, ["-s", target, "shell", "dumpsys", "battery"]) => {
+                        assert_eq!(*target, self.serial);
+                        concat!(
+                            "Current Battery Service state:\n",
+                            "  AC powered: false\n",
+                            "  USB powered: true\n",
+                            "  Wireless powered: false\n",
+                            "  Dock powered: false\n",
+                            "  level: 95\n",
+                            "  scale: 100\n",
+                            "  voltage: 4108\n",
+                        )
+                        .to_string()
+                    }
+                    _ => return Err(TransportError::Disconnected),
+                };
+                Ok(CommandOutput {
+                    status_code: 0,
+                    stdout: out,
+                    stderr: String::new(),
+                })
+            }
+        }
+
+        let transport = Gta7LiteFixtureTransport {
+            serial: "FIXTURE_GTA7_SERIAL",
+        };
+        let devices = super::discover_devices(&transport).expect("devices parse");
+        assert_eq!(devices.len(), 1);
+        assert_eq!(devices[0].display_target, "[REDACTED]");
+        assert_eq!(devices[0].transport_mode, TransportMode::UsbAdb);
+
+        let mdns = super::discover_mdns_services(&transport).expect("Debian header must parse");
+        assert!(mdns.is_empty());
+
+        let probe = super::scan_read_only_for(
+            &transport,
+            Some("FIXTURE_GTA7_SERIAL"),
+            TransportMode::UsbAdb,
+        )
+        .expect("real Samsung fixture probe succeeds");
+        assert_eq!(probe.profile.codename, "gta7lite");
+        assert_eq!(probe.profile.model, "SM-T225");
+        assert_eq!(probe.profile.sku, None);
+        assert_eq!(probe.profile.ab_slots, None);
+        assert_eq!(probe.profile.bootloader_unlocked, Some(true));
+        assert_eq!(probe.profile.battery_percent, Some(95));
+        assert!(probe.redacted);
+        assert!(probe
+            .warnings
+            .iter()
+            .any(|w| w.contains("A/B partition layout unknown")));
+
+        let report = super::ScoutReport::new(
+            probe,
+            true,
+            true,
+            20,
+            None,
+            "FIXTURE_GTA7_SERIAL",
+            "UnknownDevice",
+            "No production recipe provisioned yet.",
+            Vec::new(),
+        );
+        let json = report.to_pretty_json().expect("json");
+        let share_md = report.to_shareable_markdown();
+        assert!(!json.contains("FIXTURE_GTA7_SERIAL"));
+        assert!(!share_md.contains("FIXTURE_GTA7_SERIAL"));
+        assert!(share_md.contains("gta7lite"));
+        assert!(share_md.contains("SM-T225"));
     }
 }

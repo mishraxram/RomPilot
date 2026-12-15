@@ -1,5 +1,6 @@
 #![cfg_attr(not(test), deny(clippy::unwrap_used, clippy::expect_used))]
 
+use inspect::TrustLevel;
 use probe::DeviceProfile;
 use registry::RecipeActionKind;
 use serde::{Deserialize, Serialize};
@@ -10,6 +11,9 @@ use verdict::{OracleAssessment, Verdict};
 /// Plain-language data-erasure consent statement required before destructive planning (S12).
 pub const ERASURE_CONSENT_STATEMENT: &str =
     "I understand that unlocking the bootloader and flashing a custom ROM erases all apps, settings, and user files on this phone, and that RomPilot backs up media/shared files only.";
+
+/// Typed confirmation phrase required to opt into the Expert lane for an `L1 Fits, unknown origin` file (D-011).
+pub const EXPERT_LANE_CONFIRMATION_PHRASE: &str = "I ACCEPT UNVERIFIED ROM RISK";
 
 /// Typed action carried by a [`PlanStep`]; never contains shell commands (S11).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -54,6 +58,8 @@ pub enum PlannerError {
     InsufficientBattery,
     #[error("missing or invalid SHA-256 digest for {0}")]
     InvalidArtifactDigest(&'static str),
+    #[error("trust level '{trust_label}' cannot be used in guided installs (invariant S3, D-011)")]
+    TrustLevelBlocked { trust_label: String },
     #[error("plan safety invariant violated: {0}")]
     InvariantViolation(String),
 }
@@ -143,6 +149,17 @@ pub fn build_plan(profile: &DeviceProfile, verdict: &Verdict) -> Result<FlashPla
     Ok(plan)
 }
 
+/// Enforces invariant S3 (D-011): guided installs only accept `L3Verified` or `L2SourceMatched`.
+pub fn ensure_guided_trust_level(trust: TrustLevel) -> Result<(), PlannerError> {
+    if trust.may_flash_guided() {
+        Ok(())
+    } else {
+        Err(PlannerError::TrustLevelBlocked {
+            trust_label: trust.label().to_string(),
+        })
+    }
+}
+
 /// Builds a [`FlashPlan`] after checking Oracle verification, S3/S4 digests, S5 battery, and S12 consent.
 pub fn build_verified_plan(
     profile: &DeviceProfile,
@@ -151,6 +168,27 @@ pub fn build_verified_plan(
     rom_sha256: &str,
     erasure_consent_granted: bool,
 ) -> Result<FlashPlan, PlannerError> {
+    build_verified_plan_for_trust(
+        profile,
+        assessment,
+        stock_sha256,
+        rom_sha256,
+        TrustLevel::L3Verified,
+        erasure_consent_granted,
+    )
+}
+
+/// Builds a [`FlashPlan`] under amended invariant S3 (D-011), refusing `L0` and `L1` in guided mode.
+pub fn build_verified_plan_for_trust(
+    profile: &DeviceProfile,
+    assessment: &OracleAssessment,
+    stock_sha256: &str,
+    rom_sha256: &str,
+    artifact_trust: TrustLevel,
+    erasure_consent_granted: bool,
+) -> Result<FlashPlan, PlannerError> {
+    ensure_guided_trust_level(artifact_trust)?;
+
     if !assessment.registry_verified {
         return Err(PlannerError::UnverifiedRegistry);
     }
@@ -175,41 +213,25 @@ pub fn build_verified_plan(
     let Some(recipe) = &assessment.matched_recipe else {
         return Err(PlannerError::UnverifiedRegistry);
     };
-    let Some(selected_rom) = recipe.roms.iter().find(|rom| rom.sha256 == rom_sha256) else {
-        return Err(PlannerError::InvalidArtifactDigest(
-            "ROM archive not listed in matched signed recipe",
-        ));
-    };
-    if let Some(req_arb) = selected_rom.min_anti_rollback {
-        match profile.anti_rollback_index {
-            Some(current) if current >= req_arb => {}
-            Some(current) => {
-                return Err(PlannerError::InvariantViolation(format!(
-                    "device anti-rollback index ({current}) is below selected ROM floor ({req_arb}) (S6)"
-                )));
-            }
-            None => {
-                return Err(PlannerError::InvariantViolation(format!(
-                    "device anti-rollback index is unknown; selected ROM requires >= {req_arb} (S6)"
-                )));
-            }
+
+    if artifact_trust == TrustLevel::L3Verified {
+        let Some(selected_rom) = recipe.roms.iter().find(|rom| rom.sha256 == rom_sha256) else {
+            return Err(PlannerError::InvalidArtifactDigest(
+                "ROM archive not listed in matched signed recipe",
+            ));
+        };
+        if let Some(req_arb) = selected_rom.min_anti_rollback {
+            check_min_anti_rollback(profile.anti_rollback_index, req_arb, "selected ROM (S6)")?;
         }
     }
+
     if let Some(stock) = &recipe.stock_restore {
         if let Some(stock_arb) = stock.min_anti_rollback {
-            match profile.anti_rollback_index {
-                Some(current) if current >= stock_arb => {}
-                Some(current) => {
-                    return Err(PlannerError::InvariantViolation(format!(
-                        "device anti-rollback index ({current}) is below stock restore floor ({stock_arb}) (S4, S6)"
-                    )));
-                }
-                None => {
-                    return Err(PlannerError::InvariantViolation(format!(
-                        "device anti-rollback index is unknown; stock restore requires >= {stock_arb} (S4, S6)"
-                    )));
-                }
-            }
+            check_min_anti_rollback(
+                profile.anti_rollback_index,
+                stock_arb,
+                "stock restore (S4, S6)",
+            )?;
         }
     }
     if !recipe.actions.contains(&RecipeActionKind::FlashPartition) {
@@ -219,6 +241,22 @@ pub fn build_verified_plan(
     }
 
     build_plan(profile, &assessment.verdict)
+}
+
+fn check_min_anti_rollback(
+    current_arb: Option<u64>,
+    required_arb: u64,
+    context: &str,
+) -> Result<(), PlannerError> {
+    match current_arb {
+        Some(current) if current >= required_arb => Ok(()),
+        Some(current) => Err(PlannerError::InvariantViolation(format!(
+            "device anti-rollback index ({current}) is below {context} floor ({required_arb})"
+        ))),
+        None => Err(PlannerError::InvariantViolation(format!(
+            "device anti-rollback index is unknown; {context} requires >= {required_arb}"
+        ))),
+    }
 }
 
 /// Verifies structural and ordering safety invariants (S4, S5, S7, S9) on any [`FlashPlan`].
@@ -437,11 +475,45 @@ mod tests {
             build_verified_plan(&missing_arb, &assessment, &stock_sha, &rom_sha, true),
             Err(PlannerError::InvariantViolation(_))
         ));
-        let mut low_arb = profile;
+        let mut low_arb = profile.clone();
         low_arb.anti_rollback_index = Some(0);
         assert!(matches!(
             build_verified_plan(&low_arb, &assessment, &stock_sha, &rom_sha, true),
             Err(PlannerError::InvariantViolation(_))
+        ));
+
+        // D-011 / amended S3: guided mode allows L3 and L2, and refuses L1 and L0 cleanly.
+        let l2_sha = "c".repeat(64);
+        assert!(super::build_verified_plan_for_trust(
+            &profile,
+            &assessment,
+            &stock_sha,
+            &l2_sha,
+            super::TrustLevel::L2SourceMatched,
+            true
+        )
+        .is_ok());
+        assert!(matches!(
+            super::build_verified_plan_for_trust(
+                &profile,
+                &assessment,
+                &stock_sha,
+                &l2_sha,
+                super::TrustLevel::L1FitsUnknownOrigin,
+                true
+            ),
+            Err(PlannerError::TrustLevelBlocked { .. })
+        ));
+        assert!(matches!(
+            super::build_verified_plan_for_trust(
+                &profile,
+                &assessment,
+                &stock_sha,
+                &l2_sha,
+                super::TrustLevel::L0Refused,
+                true
+            ),
+            Err(PlannerError::TrustLevelBlocked { .. })
         ));
     }
 }

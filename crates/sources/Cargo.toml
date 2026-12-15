@@ -1,0 +1,24 @@
+[package]
+name = "sources"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[features]
+default = []
+test-signing = ["registry/test-signing", "vault/test-signing"]
+dev-key-override = ["registry/dev-key-override", "vault/dev-key-override"]
+
+[dependencies]
+inspect.workspace = true
+probe.workspace = true
+registry.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+vault.workspace = true
+
+[dev-dependencies]
+registry = { path = "../registry", features = ["test-signing"] }

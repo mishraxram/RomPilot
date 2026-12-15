@@ -1,3 +1,4 @@
+use crate::diagnostics::scrub_diagnostic_text;
 use crate::pairing::redact_target;
 use crate::{
     redact_sensitive_fields, scrub_secrets_in_text, DeviceProfile, ProbeError, ProbeReport,
@@ -240,6 +241,14 @@ impl ScoutReport {
         }
 
         md
+    }
+
+    /// Renders a share-ready Markdown summary with LAN IPv4/IPv6 endpoints, OS home paths,
+    /// and device serials scrubbed cleanly for public issue reports or maintainer feedback.
+    pub fn to_shareable_markdown(&self) -> String {
+        let mut scrubbed = scrub_diagnostic_text(&self.to_markdown(), &[]);
+        scrubbed.push_str("\n---\n_Shareable redacted report: hardware serials, IMEIs, MACs, LAN IP endpoints, and OS user paths redacted._\n");
+        scrubbed
     }
 }
 
@@ -593,5 +602,16 @@ mod tests {
         assert!(json.contains("\"schema_version\": \"rompilot.scout.v1\""));
         assert!(json.contains("\"verdict_reason\": \"Unverified \\\"registry\\\"\\nline2\""));
         assert!(md.contains("rompilot.scout.v1"));
+
+        let mut wifi_report = report.clone();
+        wifi_report.target_display = "192.168.1.40:41234".to_string();
+        wifi_report
+            .warnings
+            .push("Host dir /home/alice/roms mentioned".to_string());
+        let share_md = wifi_report.to_shareable_markdown();
+        assert!(!share_md.contains("192.168.1.40"));
+        assert!(!share_md.contains("/home/alice"));
+        assert!(share_md.contains("[IP_REDACTED]"));
+        assert!(share_md.contains("<HOME>"));
     }
 }

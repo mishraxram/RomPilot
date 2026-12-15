@@ -126,6 +126,7 @@ export interface ScoutScanResultDto {
   report: ScoutReport;
   json_export: string;
   markdown_export: string;
+  share_markdown_export?: string;
 }
 
 export type UnlockPolicy =
@@ -656,4 +657,134 @@ export interface OracleViewState {
   source: ScanSource;
   scenarioLabel: string | null;
   dto: OracleEvaluationDto;
+}
+
+export type InspectTrustLevel =
+  | 'L3Verified'
+  | 'L2SourceMatched'
+  | 'L1FitsUnknownOrigin'
+  | 'L0Refused';
+
+export type InspectArtifactKind =
+  | 'OtaZip'
+  | 'FastbootZip'
+  | 'LegacyZip'
+  | 'BareImage'
+  | 'AddonZip'
+  | 'Unknown';
+
+export interface InspectRow {
+  label: string;
+  status: string;
+  detail: string;
+}
+
+export interface InspectionReport {
+  trust_level: InspectTrustLevel;
+  trust_label: string;
+  headline: string;
+  may_flash_guided: boolean;
+  may_flash_expert_only: boolean;
+  artifact_kind: InspectArtifactKind;
+  staged_sha256: string;
+  staged_bytes: number;
+  redacted_file_label: string;
+  device_row: InspectRow;
+  firmware_row: InspectRow;
+  rollback_row: InspectRow;
+  origin_row: InspectRow;
+  not_checked_row: InspectRow;
+  malware_notice: string;
+  expert_warning: string | null;
+  warnings: string[];
+}
+
+export interface DropCheckResultDto {
+  report: InspectionReport;
+  share_markdown_export: string;
+}
+
+export interface DropCheckPrefill {
+  seq: number;
+  filePath?: string;
+  sourceUrl?: string;
+  expectedSha256?: string;
+}
+
+export interface AuxiliaryArtifact {
+  filename: string;
+  url: string;
+  sha256: string | null;
+  size: number | null;
+}
+
+export interface RomSourceBuild {
+  project: string;
+  version: string;
+  android: string | null;
+  url: string;
+  size: number | null;
+  sha256: string | null;
+  signature: string | null;
+  published_at: string;
+  official: boolean;
+  filename: string;
+  auxiliary_files: AuxiliaryArtifact[];
+  unverified_claim: string | null;
+  provenance_note: string;
+}
+
+export type ConnectorResult =
+  | {
+      status: 'available';
+      source_id: string;
+      source_name: string;
+      order: number;
+      cached: boolean;
+      builds: RomSourceBuild[];
+    }
+  | {
+      status: 'official_link_only';
+      source_id: string;
+      source_name: string;
+      order: number;
+      installer_url: string;
+      signing_note: string;
+      summary: string;
+    }
+  | {
+      status: 'unavailable';
+      source_id: string;
+      source_name: string;
+      order: number;
+      reason: string;
+      retry_after_secs: number | null;
+    };
+
+export interface AggregatedSearchReport {
+  codename: string;
+  queried_at: string;
+  connectors: ConnectorResult[];
+  total_builds: number;
+  unavailable_sources: number;
+}
+
+export interface VerifiedPublisherManifest {
+  publisher_id: string;
+  channel_handle: string;
+  key_id: string;
+  trust_tier: TrustTier;
+  build: RomSourceBuild;
+}
+
+export interface VerifiedPublisherManifestDto {
+  verified: VerifiedPublisherManifest;
+  discovery_notice: string;
+}
+
+export interface SourceDownloadResultDto {
+  verified_path: string;
+  sha256: string;
+  bytes: number;
+  resumed_from_bytes: number;
 }

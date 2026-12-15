@@ -8,6 +8,9 @@ members = [
   "crates/planner",
   "crates/executor",
   "crates/vault",
+  "crates/inspect",
+  "crates/sources",
+  "crates/signer",
   "crates/sim",
   "apps/desktop/src-tauri",
 ]
@@ -33,4 +36,6 @@ verdict = { path = "crates/verdict" }
 planner = { path = "crates/planner" }
 executor = { path = "crates/executor" }
 vault = { path = "crates/vault" }
+inspect = { path = "crates/inspect" }
+sources = { path = "crates/sources" }
 sim = { path = "crates/sim" }

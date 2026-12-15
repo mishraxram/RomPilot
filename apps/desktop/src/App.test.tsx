@@ -1,7 +1,9 @@
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App, {
+  type AggregatedSearchReport,
   type ArtifactVerifyDto,
+  type DropCheckResultDto,
   type IncidentTriageReport,
   type OptInDiagnosticsDto,
   type OracleEvaluationDto,
@@ -13,6 +15,7 @@ import App, {
   type ScoutDiscoveryResponse,
   type ScoutScanResultDto,
   type UsbFastbootSnapshotDto,
+  type VerifiedPublisherManifestDto,
   type VerifiedUpdatePlan,
 } from './App';
 
@@ -305,6 +308,15 @@ describe('App (Step 1 Stabilize UI)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Download Markdown' }));
     expect(createObjectUrlMock).toHaveBeenCalledTimes(2);
     expect(revokeObjectUrlMock).toHaveBeenCalledTimes(2);
+
+    const shareBtn = screen.getByRole('button', { name: 'Share Redacted Report' });
+    expect(shareBtn).toHaveAttribute('aria-expanded', 'false');
+    fireEvent.click(shareBtn);
+    expect(shareBtn).toHaveAttribute('aria-expanded', 'true');
+    expect(screen.getByRole('heading', { name: 'Shareable Redacted Report Preview' })).toBeInTheDocument();
+    expect(screen.getByText(/Serials & IMEIs: Redacted/i)).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Download Shareable (.md)' }));
+    expect(createObjectUrlMock).toHaveBeenCalledTimes(3);
   });
 
   it('evaluates bundles fail-closed using pinned keys and verifies local SHA-256 & signed updates without unpinned keys', async () => {
@@ -665,7 +677,8 @@ describe('App (Step 1 Stabilize UI)', () => {
             evidence: [],
           },
           json_export: '{"redacted":true}',
-          markdown_export: '# USB Report',
+          markdown_export:
+            '# USB Report\n- **Target:** `192.168.1.40:41234`\n- **Codename:** `gta7lite`\n',
         };
       },
     });
@@ -702,6 +715,12 @@ describe('App (Step 1 Stabilize UI)', () => {
         useSimulator: false,
       });
 
+      // Open Share Redacted Report preview and confirm LAN IPs are scrubbed before sharing.
+      fireEvent.click(screen.getByRole('button', { name: 'Share Redacted Report' }));
+      const sharePre = screen.getByLabelText('Shareable Redacted Report Preview');
+      expect(sharePre.textContent).toContain('[IP_REDACTED]');
+      expect(sharePre.textContent).not.toContain('192.168.1.40');
+
       // Unplugging mid-scan clears report cleanly and shows explicit error (no partial verdict).
       shouldFailScan = true;
       fireEvent.click(scanBtn);
@@ -711,5 +730,279 @@ describe('App (Step 1 Stabilize UI)', () => {
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it('stages and inspects dropped ROMs via Drop & Check with L1/L0 boundaries, 5 summary rows, and redacted export', async () => {
+    (window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> }).__TAURI_INTERNALS__ = {};
+    mockInvoke.mockImplementation(async (command: string): Promise<unknown> => {
+      if (command === 'get_runtime_mode') {
+        return baseRuntimeMode();
+      }
+      if (command === 'get_platform_tools_status') {
+        return {
+          ...unprovisionedToolsStatus(),
+          installed: true,
+          license_accepted: true,
+          adb_path: '/usr/bin/adb',
+        };
+      }
+      if (command === 'discover_scout_devices') {
+        return {
+          devices: [
+            {
+              target: 'USBBLUE1',
+              display_target: '[REDACTED]',
+              state: 'Device',
+              product: 'bluejay',
+              model: 'Pixel_6a',
+              device: 'bluejay',
+              transport_mode: 'UsbAdb',
+              is_wireless: false,
+            },
+          ],
+          merged_duplicates_count: 0,
+          mdns_services: [],
+          m_dns_error_or_note: null,
+        } satisfies ScoutDiscoveryResponse;
+      }
+      if (command === 'run_scout_scan') {
+        return {
+          report: {
+            schema_version: 'rompilot.scout.v1',
+            generated_by: 'rompilot-desktop/0.0.1',
+            hardware_verified: true,
+            read_only_verified: true,
+            commands_executed: 20,
+            pairing_method: null,
+            target_display: '[REDACTED]',
+            profile: {
+              codename: 'bluejay',
+              model: 'Pixel 6a',
+              sku: 'GX7AS',
+              android_version: '15',
+              security_patch: '2026-05-01',
+              bootloader_unlocked: true,
+              battery_percent: 88,
+              ab_slots: true,
+              anti_rollback_index: 4,
+              transport_mode: 'UsbAdb',
+              properties: { 'ro.product.cpu.abi': 'arm64-v8a' },
+            },
+            warnings: [],
+            redacted: true,
+            verdict_kind: 'UnknownDevice',
+            verdict_reason: 'Unverified',
+            evidence: [],
+          },
+          json_export: '{}',
+          markdown_export: '# Report\n',
+        } satisfies ScoutScanResultDto;
+      }
+      if (command === 'inspect_local_artifact') {
+        return {
+          report: {
+            trust_level: 'L1FitsUnknownOrigin',
+            trust_label: 'L1 Fits, unknown origin',
+            headline: 'L1 Fits, unknown origin: OTA ZIP claims to fit Pixel 6a (bluejay) — Expert lane only.',
+            may_flash_guided: false,
+            may_flash_expert_only: true,
+            artifact_kind: 'OtaZip',
+            staged_sha256: 'a'.repeat(64),
+            staged_bytes: 2048,
+            redacted_file_label: '<FILE>.zip',
+            device_row: { label: 'Device', status: 'Fit', detail: 'OTA pre-device matches bluejay.' },
+            firmware_row: { label: 'Firmware', status: 'Inspected', detail: 'ota-type=AB' },
+            rollback_row: { label: 'Rollback', status: 'OK', detail: 'Security patch >= current' },
+            origin_row: { label: 'Origin', status: 'Unknown Origin (L1)', detail: 'No official hash or pinned key verified.' },
+            not_checked_row: { label: 'Not Checked', status: 'Honest Limits', detail: 'Cannot confirm malware absence.' },
+            malware_notice:
+              'A file check can show that a file says it is for your phone and matches a published hash. It cannot prove an unknown ROM is free of malware.',
+            expert_warning:
+              'Unknown origin (L1): An unverified ROM can read everything on the phone. Expert lane only.',
+            warnings: ['Internal CERT signature not pinned.'],
+          },
+          share_markdown_export:
+            '# RomPilot Drop & Check Report\n- Verdict: **L1 Fits, unknown origin**\n- Redacted File: `<FILE>.zip`\n',
+        } satisfies DropCheckResultDto;
+      }
+      return null;
+    });
+
+    render(<App />);
+
+    const inspectBtn = screen.getByRole('button', { name: 'Stage & Inspect Local File (Read-Only)' });
+    expect(inspectBtn).toBeDisabled();
+
+    // Wait for USB device discovery & scan it cleanly.
+    await waitFor(() =>
+      expect(screen.getByRole('button', { name: 'Scan Selected Device' })).toBeEnabled(),
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Scan Selected Device' }));
+    await waitFor(() => expect(inspectBtn).toBeEnabled());
+
+    fireEvent.change(screen.getByLabelText('Local ROM / .img / Add-on File Path'), {
+      target: { value: '/home/alice/Downloads/my_secret_rom.zip' },
+    });
+    fireEvent.click(inspectBtn);
+
+    await waitFor(() =>
+      expect(
+        screen.getByText(/L1 Fits, unknown origin: OTA ZIP claims to fit Pixel 6a/i),
+      ).toBeInTheDocument(),
+    );
+
+    expect(screen.getByText('Expert Lane Only (Unlocked + Stock Required)')).toBeInTheDocument();
+    expect(screen.getByText('Device — Fit')).toBeInTheDocument();
+    expect(screen.getByText('Firmware — Inspected')).toBeInTheDocument();
+    expect(screen.getByText('Rollback — OK')).toBeInTheDocument();
+    expect(screen.getByText('Origin — Unknown Origin (L1)')).toBeInTheDocument();
+    expect(screen.getByText('Not Checked — Honest Limits')).toBeInTheDocument();
+    expect(
+      screen.getByText(/An unverified ROM can read everything on the phone/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Share Redacted Check Report' }));
+    const sharePreview = screen.getByLabelText('Shareable Redacted Drop Check Preview');
+    expect(sharePreview.textContent).toContain('<FILE>.zip');
+    expect(sharePreview.textContent).not.toContain('my_secret_rom');
+    expect(sharePreview.textContent).not.toContain('/home/alice');
+  });
+
+  it('discovers official ROM sources, distinguishes Unavailable vs no ROM, verifies Telegram Path B claims honestly, and prefills Step 3 hashes', async () => {
+    (window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> }).__TAURI_INTERNALS__ = {};
+    const sampleSha = 'd'.repeat(64);
+    mockInvoke.mockImplementation(async (command: string): Promise<unknown> => {
+      if (command === 'get_runtime_mode') {
+        return baseRuntimeMode();
+      }
+      if (command === 'get_platform_tools_status') {
+        return {
+          ...unprovisionedToolsStatus(),
+          installed: true,
+          license_accepted: true,
+          adb_path: '/usr/bin/adb',
+        };
+      }
+      if (command === 'discover_scout_devices') {
+        return {
+          devices: [],
+          merged_duplicates_count: 0,
+          mdns_services: [],
+          m_dns_error_or_note: null,
+        } satisfies ScoutDiscoveryResponse;
+      }
+      if (command === 'search_official_rom_sources') {
+        return {
+          codename: 'bluejay',
+          queried_at: '2026-12-16T00:00:00Z',
+          total_builds: 1,
+          unavailable_sources: 1,
+          connectors: [
+            {
+              status: 'available',
+              source_id: 'lineageos',
+              source_name: 'LineageOS',
+              order: 1,
+              cached: false,
+              builds: [
+                {
+                  project: 'LineageOS',
+                  version: '24.0 (nightly)',
+                  android: '17',
+                  url: 'https://mirrorbits.lineageos.org/full/bluejay/20261212/lineage-24.0-bluejay-signed.zip',
+                  size: 1442246519,
+                  sha256: sampleSha,
+                  signature: 'LineageOS/update_verifier',
+                  published_at: '2026-12-12T00:00:00Z',
+                  official: true,
+                  filename: 'lineage-24.0-bluejay-signed.zip',
+                  auxiliary_files: [],
+                  unverified_claim: null,
+                  provenance_note: 'Official feed',
+                },
+              ],
+            },
+            {
+              status: 'unavailable',
+              source_id: 'eos',
+              source_name: '/e/OS',
+              order: 3,
+              reason: 'Upstream rate limited (Retry-After: 60s)',
+              retry_after_secs: 60,
+            },
+            {
+              status: 'official_link_only',
+              source_id: 'grapheneos',
+              source_name: 'GrapheneOS',
+              order: 4,
+              installer_url: 'https://grapheneos.org/install/web',
+              signing_note: 'Official Pixel signing keys.',
+              summary: 'Link out; no scraping.',
+            },
+          ],
+        } satisfies AggregatedSearchReport;
+      }
+      if (command === 'verify_telegram_publisher_manifest') {
+        return {
+          verified: {
+            publisher_id: 'alice',
+            channel_handle: '@alice_bluejay',
+            key_id: 'pub-k1',
+            trust_tier: 'PinnedProductionKey',
+            build: {
+              project: 'CustomOSS',
+              version: '1.0',
+              android: '16',
+              url: 'https://sourceforge.net/projects/crdroid/files/bluejay/custom.zip/download',
+              size: 1000000,
+              sha256: sampleSha,
+              signature: 'Telegram Path B signed',
+              published_at: '2026-12-15T12:00:00Z',
+              official: false,
+              filename: 'custom.zip',
+              auxiliary_files: [],
+              unverified_claim: 'Claim (NOT verified by RomPilot): Booted cleanly',
+              provenance_note: 'Opt-in signed manifest',
+            },
+          },
+          discovery_notice: 'Step 3 Inspector decides trust.',
+        } satisfies VerifiedPublisherManifestDto;
+      }
+      return null;
+    });
+
+    render(<App />);
+
+    fireEvent.change(screen.getByLabelText('Source Lookup Codename'), {
+      target: { value: 'bluejay' },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Search Official ROM Sources' }));
+
+    await waitFor(() =>
+      expect(screen.getByText(/lineage-24\.0-bluejay-signed\.zip/i)).toBeInTheDocument(),
+    );
+    expect(screen.getByText(/Source unavailable \(never shown as .no ROM.\)/i)).toBeInTheDocument();
+    expect(screen.getByText('https://grapheneos.org/install/web')).toBeInTheDocument();
+
+    // Clicking "Use Hash in Drop & Check" populates Step 3's HTTPS URL & expected SHA-256 inputs.
+    fireEvent.click(screen.getByRole('button', { name: /Use Hash in Drop & Check/i }));
+    expect(
+      (screen.getByLabelText(/Optional Official HTTPS Source URL/i) as HTMLInputElement).value,
+    ).toBe('https://mirrorbits.lineageos.org/full/bluejay/20261212/lineage-24.0-bluejay-signed.zip');
+    expect(
+      (screen.getByLabelText(/Optional Official Expected SHA-256/i) as HTMLInputElement).value,
+    ).toBe(sampleSha);
+
+    // Telegram Path B signed manifest verifies & displays unverified maintainer claim explicitly.
+    fireEvent.change(
+      screen.getByLabelText(/Signed Maintainer Manifest JSON/i),
+      { target: { value: '{"schema_version":"rompilot.publisher.v1"}' } },
+    );
+    fireEvent.click(screen.getByRole('button', { name: 'Verify Signed Maintainer Manifest' }));
+    await waitFor(() => expect(screen.getByText('@alice_bluejay')).toBeInTheDocument());
+    expect(screen.getByText(/Signed by alice — NOT vouched safe/i)).toBeInTheDocument();
+    expect(
+      screen.getByText(/Claim \(NOT verified by RomPilot\): Booted cleanly/i),
+    ).toBeInTheDocument();
   });
 });
