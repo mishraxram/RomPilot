@@ -1,9 +1,10 @@
-import { type FormEvent, useEffect, useState } from 'react';
+import { type FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { t, type UiLocale } from '../i18n';
 import {
   buildOfflinePreviewLifelineSnapshot,
   buildOfflinePreviewScan,
+  connectionStateGuidance,
   copyTextToClipboard,
   exportTextFile,
   formatBoolOption,
@@ -11,6 +12,7 @@ import {
   formatMdnsType,
   generateCryptoSession,
   hasTauriRuntime,
+  isDeviceReadyForAndroidScan,
   PREVIEW_QR_SVG,
   SIM_DEFAULT_CONNECT_ENDPOINT,
   SIM_DEFAULT_PAIR_CODE,
@@ -18,6 +20,7 @@ import {
   toErrorMessage,
 } from '../preview';
 import type {
+  DiscoveredDevice,
   DiscoveryViewState,
   ExportTab,
   PairingOutcome,
@@ -28,8 +31,49 @@ import type {
   ScoutDiscoveryResponse,
   ScoutScanResultDto,
   ScoutScanViewState,
+  TransportMode,
   UsbFastbootSnapshotDto,
 } from '../types';
+
+const CONNECT_POLL_INTERVAL_MS = 2000;
+
+function pickNextTarget(previous: string, devices: DiscoveredDevice[]): string {
+  if (devices.some((device) => device.target === previous)) {
+    return previous;
+  }
+  const ready = devices.find((device) => isDeviceReadyForAndroidScan(device.state));
+  return ready?.target ?? devices[0]?.target ?? '';
+}
+
+function buildOfflinePreviewDiscovery(): DiscoveryViewState {
+  return {
+    source: 'browser-preview',
+    data: {
+      devices: [
+        {
+          target: SIM_DEFAULT_CONNECT_ENDPOINT,
+          display_target: SIM_DEFAULT_CONNECT_ENDPOINT,
+          state: 'Device',
+          product: 'sim_prod',
+          model: 'RomPilot_Sim_Phone',
+          device: 'sim-device',
+          transport_mode: 'WirelessAdb',
+          is_wireless: true,
+        },
+      ],
+      mdns_services: [
+        {
+          instance_name: 'rompilot-sim-pair',
+          service_type: 'TlsPairing',
+          endpoint: SIM_DEFAULT_PAIR_ENDPOINT,
+        },
+      ],
+      m_dns_error_or_note:
+        'Offline Browser Preview: polling preview only (launch desktop app to scan USB or Wi-Fi phones).',
+      merged_duplicates_count: 0,
+    },
+  };
+}
 
 export interface ConnectScanScreenProps {
   locale: UiLocale;
@@ -71,7 +115,8 @@ export function ConnectScanScreen({
 
   const [discovery, setDiscovery] = useState<DiscoveryViewState | null>(null);
   const [discoveryError, setDiscoveryError] = useState<string | null>(null);
-  const [isDiscovering, setIsDiscovering] = useState(false);
+  const [discoveryNote, setDiscoveryNote] = useState<string | null>(null);
+  const pollInFlightRef = useRef(false);
 
   const [selectedTarget, setSelectedTarget] = useState('');
   const [lastPairingMethod, setLastPairingMethod] = useState<string | null>(null);
@@ -97,6 +142,70 @@ export function ConnectScanScreen({
     );
     onSensitiveTokensChange(tokens);
   }, [selectedTarget, pairingEndpoint, connectEndpoint, onSensitiveTokensChange]);
+
+  const pollDiscoveryOnce = useCallback(
+    async (isCancelled?: () => boolean) => {
+      if (!hasTauriRuntime()) {
+        if (!isCancelled?.()) {
+          setDiscovery(buildOfflinePreviewDiscovery());
+          setDiscoveryError(null);
+          setDiscoveryNote(null);
+          setSelectedTarget((prev) => prev || SIM_DEFAULT_CONNECT_ENDPOINT);
+        }
+        return;
+      }
+      if (pollInFlightRef.current) {
+        return;
+      }
+      pollInFlightRef.current = true;
+      try {
+        const response = await invoke<ScoutDiscoveryResponse>('discover_scout_devices', {
+          useSimulator,
+        });
+        if (isCancelled?.()) {
+          return;
+        }
+        setDiscovery({
+          source: useSimulator ? 'tauri-sim' : 'tauri-live',
+          data: response,
+        });
+        setDiscoveryError(null);
+        setDiscoveryNote(null);
+        setSelectedTarget((prev) => pickNextTarget(prev, response.devices));
+      } catch (error: unknown) {
+        if (isCancelled?.()) {
+          return;
+        }
+        const msg = toErrorMessage(error);
+        setDiscovery(null);
+        if (msg.includes('executable not found')) {
+          setDiscoveryError(null);
+          setDiscoveryNote(
+            'Waiting for Google platform-tools above to start automatic 2-second USB & Wi-Fi polling.',
+          );
+        } else {
+          setDiscoveryNote(null);
+          setDiscoveryError(`Device polling failed: ${msg}`);
+        }
+      } finally {
+        pollInFlightRef.current = false;
+      }
+    },
+    [useSimulator],
+  );
+
+  useEffect(() => {
+    let cancelled = false;
+    const isCancelled = () => cancelled;
+    void pollDiscoveryOnce(isCancelled);
+    const intervalId = window.setInterval(() => {
+      void pollDiscoveryOnce(isCancelled);
+    }, CONNECT_POLL_INTERVAL_MS);
+    return () => {
+      cancelled = true;
+      window.clearInterval(intervalId);
+    };
+  }, [pollDiscoveryOnce]);
 
   async function handleGenerateQr() {
     setIsPairingBusy(true);
@@ -166,6 +275,7 @@ export function ConnectScanScreen({
       });
       setSelectedTarget(outcome.connected_endpoint ?? outcome.paired_endpoint);
       setLastPairingMethod(outcome.method);
+      void pollDiscoveryOnce();
     } catch (error: unknown) {
       setPairingResult(null);
       setPairingError(`QR pairing failed: ${toErrorMessage(error)}`);
@@ -215,6 +325,7 @@ export function ConnectScanScreen({
       });
       setSelectedTarget(outcome.connected_endpoint ?? outcome.paired_endpoint);
       setLastPairingMethod(outcome.method);
+      void pollDiscoveryOnce();
     } catch (error: unknown) {
       setPairingResult(null);
       setPairingError(`Pairing failed: ${toErrorMessage(error)}`);
@@ -223,63 +334,23 @@ export function ConnectScanScreen({
     }
   }
 
-  async function handleDiscoverDevices() {
-    setIsDiscovering(true);
-    setDiscoveryError(null);
-    if (!hasTauriRuntime()) {
-      setDiscovery({
-        source: 'browser-preview',
-        data: {
-          devices: [
-            {
-              target: SIM_DEFAULT_CONNECT_ENDPOINT,
-              display_target: SIM_DEFAULT_CONNECT_ENDPOINT,
-              state: 'Device',
-              product: 'sim_prod',
-              model: 'RomPilot_Sim_Phone',
-              device: 'sim-device',
-              transport_mode: 'WirelessAdb',
-              is_wireless: true,
-            },
-          ],
-          mdns_services: [
-            {
-              instance_name: 'rompilot-sim-pair',
-              service_type: 'TlsPairing',
-              endpoint: SIM_DEFAULT_PAIR_ENDPOINT,
-            },
-          ],
-          m_dns_error_or_note:
-            'Offline Browser Preview: showing mock discovery (launch desktop app to scan phones).',
-        },
-      });
-      setSelectedTarget(SIM_DEFAULT_CONNECT_ENDPOINT);
-      setIsDiscovering(false);
-      return;
-    }
-    try {
-      const response = await invoke<ScoutDiscoveryResponse>('discover_scout_devices', {
-        useSimulator,
-      });
-      setDiscovery({
-        source: useSimulator ? 'tauri-sim' : 'tauri-live',
-        data: response,
-      });
-      if (!selectedTarget && response.devices.length > 0) {
-        setSelectedTarget(response.devices[0].target);
-      }
-    } catch (error: unknown) {
-      setDiscovery(null);
-      setDiscoveryError(`Device discovery failed: ${toErrorMessage(error)}`);
-    } finally {
-      setIsDiscovering(false);
-    }
-  }
+  const discoveredDevices = discovery?.data.devices ?? [];
+  const selectedDevice =
+    discoveredDevices.find((device) => device.target === selectedTarget) ?? null;
+  const canScanSelected =
+    selectedDevice !== null && isDeviceReadyForAndroidScan(selectedDevice.state);
+  const hasLinuxNoPermissions = discoveredDevices.some(
+    (device) => device.state === 'NoPermissions',
+  );
 
   async function handleScanSelectedDevice(forceSimulator: boolean) {
     const runSim = forceSimulator || useSimulator;
     const scanTarget = forceSimulator ? null : selectedTarget.trim() || null;
     const scanMethod = forceSimulator ? null : lastPairingMethod;
+    const transportMode: TransportMode | null = forceSimulator
+      ? 'WirelessAdb'
+      : selectedDevice?.transport_mode ?? (runSim ? 'WirelessAdb' : null);
+
     setIsScanning(true);
     setScanError(null);
     setExportStatus(null);
@@ -294,6 +365,7 @@ export function ConnectScanScreen({
     try {
       const result = await invoke<ScoutScanResultDto>('run_scout_scan', {
         target: scanTarget,
+        transportMode,
         pairingMethod: scanMethod,
         useSimulator: runSim,
       });
@@ -344,25 +416,51 @@ export function ConnectScanScreen({
         <h2 id="scout-limits-heading">{t(locale, 'scoutLimitsHeading')}</h2>
         <ul className="constraints-list">
           <li>
-            <strong>Read-only discovery works today; flashing does not:</strong> wireless ADB
-            pairing/discovery/scan and read-only USB fastboot probe run against real phones via
-            verified binary paths. Real-device bootloader unlocking, backup restoration, and flashing
-            are <strong>NOT implemented yet</strong>.
+            <strong>Read-only USB cable &amp; Wi-Fi discovery work today; flashing does not:</strong>{' '}
+            ADB scans over USB cable (supporting phones older than Android 11) or Wi-Fi and read-only
+            USB fastboot probes run via verified binary paths. Bootloader unlocking, backup
+            restoration, and partition flashing are <strong>NOT implemented yet</strong> (flashing
+            later requires USB only per ADR D-010).
           </li>
           <li>
-            <strong>Zero write commands &amp; redacted serials:</strong> Scout executes only
-            allowlisted read-only queries via <code>ProcessTransport::scout_readonly()</code> and
-            redacts serial numbers, IMEIs, accounts, and MAC addresses.
+            <strong>Zero write commands, no adb tcpip, &amp; redacted serials:</strong> Scout
+            executes only allowlisted read-only <code>-s</code> queries via{' '}
+            <code>ProcessTransport::scout_readonly()</code>, never switches devices to{' '}
+            <code>adb tcpip</code>, never installs drivers silently, and redacts serials, IMEIs,
+            accounts, and MAC addresses.
           </li>
           <li>
-            <strong>Explicit action &amp; fail-closed verdicts:</strong> no device is scanned unless
-            you click Pair, Discover, Inspect USB, or Scan Device.
+            <strong>Explicit scan &amp; fail-closed disconnect handling:</strong> connecting is
+            polled every 2 seconds automatically, while device scans only run when you click Scan
+            Selected Device and fail closed with zero partial verdicts if unplugged mid-scan.
           </li>
         </ul>
         <p className="notice notice-preview" style={{ marginTop: '0.75rem' }}>
           {useSimulator
             ? 'Developer Mode: Simulator transport (crates/sim) is active.'
             : t(locale, 'liveModeNoticePrefix')}
+        </p>
+      </section>
+
+      <section className="card" aria-labelledby="usb-connect-heading">
+        <h2 id="usb-connect-heading">{t(locale, 'usbConnectHeading')}</h2>
+        <ol className="constraints-list">
+          <li>
+            Open phone <strong>Settings &rarr; About phone</strong> (tap Build number 7 times), then
+            enable <strong>Developer options &rarr; USB debugging</strong>.
+          </li>
+          <li>
+            Plug the phone in with a <strong>USB data cable</strong> (charging-only cables do not
+            expose ADB).
+          </li>
+          <li>
+            Unlock your phone and tap <strong>Allow</strong> on the{' '}
+            <em>Allow USB debugging?</em> prompt. If connected over both USB and Wi-Fi, Scout
+            merges duplicate entries automatically and prefers USB.
+          </li>
+        </ol>
+        <p className="notice notice-live" style={{ marginTop: '0.75rem' }}>
+          {t(locale, 'usbDebuggingOffReminder')}
         </p>
       </section>
 
@@ -523,20 +621,16 @@ export function ConnectScanScreen({
 
       <section className="card" aria-labelledby="discovery-heading">
         <h2 id="discovery-heading">{t(locale, 'discoveryHeading')}</h2>
+        <p className="panel-hint">
+          Automatically polling <code>adb devices -l</code> every 2 seconds while this view is open.
+          Dual USB + Wi-Fi phones merge by serial (hidden) preferring USB.
+        </p>
         <div className="actions-row">
           <button
             type="button"
             className="primary-button"
-            onClick={() => void handleDiscoverDevices()}
-            disabled={isDiscovering || isScanning}
-          >
-            {isDiscovering ? 'Discovering…' : 'Discover Devices'}
-          </button>
-          <button
-            type="button"
-            className="primary-button"
             onClick={() => void handleScanSelectedDevice(false)}
-            disabled={isScanning || (!useSimulator && !selectedTarget)}
+            disabled={isScanning || (!useSimulator && !canScanSelected)}
           >
             {isScanning ? 'Scanning…' : 'Scan Selected Device'}
           </button>
@@ -567,15 +661,33 @@ export function ConnectScanScreen({
             </p>
           )}
 
+          {discoveryNote && !discoveryError && (
+            <p className="notice notice-preview">{discoveryNote}</p>
+          )}
+
           {discovery && (
             <>
               {renderSourceNotice(
                 discovery.source,
-                'Tauri Simulator Discovery (crates/sim): queried SimTransport::default() with zero real hardware access.',
-                'Live Wireless ADB Discovery: queried local adb devices -l and adb mdns services.',
+                'Tauri Simulator Polling (crates/sim): querying SimTransport::default() every 2s with zero real hardware.',
+                'Live ADB Polling (Every 2s): queried local adb devices -l (USB + Wi-Fi) and adb mdns services.',
               )}
               {discovery.data.m_dns_error_or_note && (
                 <p className="panel-hint">{discovery.data.m_dns_error_or_note}</p>
+              )}
+
+              {selectedDevice && (
+                <p
+                  className={
+                    isDeviceReadyForAndroidScan(selectedDevice.state)
+                      ? 'notice notice-live'
+                      : 'notice notice-preview'
+                  }
+                  style={{ marginTop: '0.5rem' }}
+                >
+                  <strong>Selected Device Status:</strong>{' '}
+                  <span>{connectionStateGuidance(selectedDevice.state)}</span>
+                </p>
               )}
 
               <div className="discovery-columns">
@@ -583,7 +695,8 @@ export function ConnectScanScreen({
                   <h3>ADB Devices ({discovery.data.devices.length})</h3>
                   {discovery.data.devices.length === 0 ? (
                     <p className="panel-hint">
-                      No connected ADB devices reported yet. Pair wirelessly above first.
+                      Nothing detected yet. Plug in a USB data cable and tap Allow, or pair over
+                      Wi-Fi above. On Windows, install the phone maker’s USB driver if needed.
                     </p>
                   ) : (
                     <ul className="device-list">
@@ -677,6 +790,46 @@ export function ConnectScanScreen({
               )}
             </div>
           )}
+          {hasLinuxNoPermissions && (
+            <div className="notice notice-error" role="alert" style={{ marginTop: '0.75rem' }}>
+              <strong>Linux USB permission required (no permissions):</strong> Add udev rules &amp;{' '}
+              <code>plugdev</code> membership, log out/in, then restart ADB:
+              <pre className="export-preview" style={{ marginTop: '0.5rem' }}>
+                {[
+                  'sudo apt install -y android-sdk-platform-tools-common',
+                  'sudo usermod -aG plugdev "$USER"   # log out and back in',
+                  'adb kill-server && adb devices',
+                ].join('\n')}
+              </pre>
+            </div>
+          )}
+
+          <div className="subblock" style={{ marginTop: '0.75rem' }}>
+            <h3>USB &amp; Connection Status Guide</h3>
+            <ul className="constraints-list">
+              <li>
+                <strong>Nothing detected:</strong> try a data cable and another port; on Windows,
+                install the phone maker&rsquo;s USB driver (never installed silently).
+              </li>
+              <li>
+                <strong>unauthorized / authorizing:</strong> unlock the phone and tap Allow on the
+                USB debugging prompt.
+              </li>
+              <li>
+                <strong>no permissions (Linux):</strong> run{' '}
+                <code>sudo apt install -y android-sdk-platform-tools-common</code>,{' '}
+                <code>sudo usermod -aG plugdev &quot;$USER&quot;</code>, then re-login and run{' '}
+                <code>adb kill-server &amp;&amp; adb devices</code>.
+              </li>
+              <li>
+                <strong>offline:</strong> replug the USB cable or toggle USB debugging off and on.
+              </li>
+              <li>
+                <strong>recovery / sideload:</strong> mode is shown for status only and never scanned
+                as booted Android.
+              </li>
+            </ul>
+          </div>
         </div>
       </section>
 

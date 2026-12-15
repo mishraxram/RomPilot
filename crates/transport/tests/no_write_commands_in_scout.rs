@@ -18,6 +18,8 @@ const FORBIDDEN_WRITE_VERBS: &[&str] = &[
     "sync",
     "restore",
     "backup",
+    "tcpip",
+    "usb",
 ];
 
 fn workspace_root() -> Result<PathBuf, String> {
@@ -287,6 +289,67 @@ fn scout_rejects_all_write_and_unallowlisted_commands_without_spawning() {
                 Err(TransportError::WriteCommandBlocked(_))
             ),
             "ProcessTransport::scout_readonly must block before spawn: {spec:?}"
+        );
+    }
+}
+
+#[test]
+fn scout_covers_usb_path_allowing_targeted_readonly_and_blocking_writes() {
+    let transport = ProcessTransport::scout_readonly();
+    let usb_serial = "USB99TARGET01";
+
+    let usb_readonly_specs = vec![
+        CommandSpec::adb_devices(),
+        CommandSpec::adb_getprop_for(Some(usb_serial), "ro.product.device")
+            .expect("usb getprop spec"),
+        CommandSpec::adb_dumpsys_battery_for(Some(usb_serial)).expect("usb battery spec"),
+        CommandSpec::fastboot_devices(),
+        CommandSpec::fastboot_getvar_for(Some(usb_serial), "product")
+            .expect("usb fastboot getvar spec"),
+    ];
+    for spec in usb_readonly_specs {
+        assert!(
+            spec.validate_scout_safe().is_ok(),
+            "USB read-only spec must be allowlisted in Scout: {spec:?}"
+        );
+    }
+
+    let usb_write_specs = vec![
+        CommandSpec::adb_pull(Some(usb_serial), "/sdcard/DCIM", "/tmp/out")
+            .expect("usb adb_pull spec"),
+        CommandSpec::adb_push(Some(usb_serial), "/tmp/photo.jpg", "/sdcard/DCIM/photo.jpg")
+            .expect("usb adb_push spec"),
+        CommandSpec::adb_reboot_bootloader(Some(usb_serial)).expect("usb reboot-bootloader spec"),
+        CommandSpec::adb_sideload(Some(usb_serial), "/tmp/lineage.zip").expect("usb sideload spec"),
+        CommandSpec::adb_reboot(Some(usb_serial)).expect("usb adb reboot spec"),
+        CommandSpec::fastboot_flash_image(Some(usb_serial), "boot", "/tmp/boot.img", false)
+            .expect("usb fastboot flash spec"),
+        CommandSpec::fastboot_flashing_unlock(Some(usb_serial)).expect("usb flashing unlock spec"),
+        CommandSpec::fastboot_set_active(Some(usb_serial), "a").expect("usb set_active spec"),
+        CommandSpec::fastboot_reboot_bootloader(Some(usb_serial))
+            .expect("usb fastboot reboot-bootloader spec"),
+        CommandSpec::fastboot_reboot_recovery(Some(usb_serial))
+            .expect("usb fastboot reboot-recovery spec"),
+        CommandSpec::fastboot_reboot(Some(usb_serial)).expect("usb fastboot reboot spec"),
+        CommandSpec::fastboot_oem_get_unlock_data(Some(usb_serial))
+            .expect("usb oem get_unlock_data spec"),
+        CommandSpec::fastboot_oem_unlock(Some(usb_serial), "ABCDEF1234567890")
+            .expect("usb oem unlock spec"),
+    ];
+    for spec in usb_write_specs {
+        assert!(
+            matches!(
+                spec.validate_scout_safe(),
+                Err(TransportError::WriteCommandBlocked(_))
+            ),
+            "USB write/dangerous spec must fail validate_scout_safe: {spec:?}"
+        );
+        assert!(
+            matches!(
+                transport.execute(&spec),
+                Err(TransportError::WriteCommandBlocked(_))
+            ),
+            "ProcessTransport::scout_readonly must block USB write command before spawn: {spec:?}"
         );
     }
 }

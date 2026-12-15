@@ -99,8 +99,12 @@ describe('App (Step 1 Stabilize UI)', () => {
     expect(screen.getByText('v0.0.1 Pre-Alpha')).toBeInTheDocument();
     expect(screen.getByText('Flashing Not Implemented Yet')).toBeInTheDocument();
     expect(
-      screen.getByText(/Read-only discovery works today; flashing does not/i),
+      screen.getByText(/Read-only USB cable & Wi-Fi discovery work today; flashing does not/i),
     ).toBeInTheDocument();
+    expect(
+      screen.getByText(/turn USB debugging off in Developer options/i),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: 'Discover Devices' })).not.toBeInTheDocument();
     expect(
       screen.getByText(/Android app data, system settings, accounts, and keystore secrets are NOT backed up/i),
     ).toBeInTheDocument();
@@ -279,17 +283,14 @@ describe('App (Step 1 Stabilize UI)', () => {
       });
     });
 
-    fireEvent.click(screen.getByRole('button', { name: 'Discover Devices' }));
-    await waitFor(() => {
-      expect(mockInvoke).toHaveBeenCalledWith('discover_scout_devices', {
-        useSimulator: false,
-      });
-    });
+    expect(screen.queryByRole('button', { name: 'Discover Devices' })).not.toBeInTheDocument();
+    await screen.findByRole('button', { name: 'Selected' });
 
     fireEvent.click(screen.getByRole('button', { name: 'Scan Selected Device' }));
     await waitFor(() => {
       expect(mockInvoke).toHaveBeenCalledWith('run_scout_scan', {
         target: '192.168.1.40:41234',
+        transportMode: 'WirelessAdb',
         pairingMethod: 'pairing_code',
         useSimulator: false,
       });
@@ -433,7 +434,6 @@ describe('App (Step 1 Stabilize UI)', () => {
     // Notice unpinned custom verifying key input is absent unless dev_key_override_enabled === true.
     expect(screen.queryByLabelText(/Dev-Override Verifying Key/i)).not.toBeInTheDocument();
 
-    fireEvent.click(screen.getByRole('button', { name: 'Discover Devices' }));
     await screen.findByRole('button', { name: 'Selected' });
     fireEvent.click(screen.getByRole('button', { name: 'Scan Selected Device' }));
     await screen.findByText('Commands Executed: 5');
@@ -577,5 +577,139 @@ describe('App (Step 1 Stabilize UI)', () => {
     expect(
       screen.queryByRole('heading', { name: /Developer Mode — Simulator Only/i }),
     ).not.toBeInTheDocument();
+  });
+
+  it('polls adb devices every 2s, passes UsbAdb transport_mode, blocks non-booted states, and clears report on disconnect', async () => {
+    let discoverCount = 0;
+    let shouldFailScan = false;
+    enableMockTauriRuntime({
+      discover_scout_devices: () => {
+        discoverCount += 1;
+        if (discoverCount === 1) {
+          return {
+            devices: [
+              {
+                target: 'USB999',
+                display_target: '[REDACTED]',
+                state: 'NoPermissions',
+                product: null,
+                model: null,
+                device: null,
+                transport_mode: 'UsbAdb',
+                is_wireless: false,
+              },
+              {
+                target: 'REC999',
+                display_target: '[REDACTED]',
+                state: 'Recovery',
+                product: null,
+                model: null,
+                device: null,
+                transport_mode: 'UsbAdb',
+                is_wireless: false,
+              },
+            ],
+            mdns_services: [],
+            m_dns_error_or_note: null,
+            merged_duplicates_count: 0,
+          };
+        }
+        return {
+          devices: [
+            {
+              target: 'USB999',
+              display_target: '[REDACTED]',
+              state: 'Device',
+              product: 'flame',
+              model: 'Pixel 4',
+              device: 'flame',
+              transport_mode: 'UsbAdb',
+              is_wireless: false,
+            },
+          ],
+          mdns_services: [],
+          m_dns_error_or_note: 'Merged 1 duplicate Wi-Fi entry(ies) by hardware serial; preferring USB cable.',
+          merged_duplicates_count: 1,
+        };
+      },
+      run_scout_scan: () => {
+        if (shouldFailScan) {
+          throw new Error('Device disconnected mid-scan');
+        }
+        return {
+          report: {
+            schema_version: 'rompilot.scout.v1',
+            generated_by: 'RomPilot v0.1 Scout',
+            hardware_verified: true,
+            read_only_verified: true,
+            commands_executed: 20,
+            pairing_method: null,
+            target_display: '[REDACTED]',
+            profile: {
+              codename: 'flame',
+              model: 'Pixel 4',
+              sku: null,
+              android_version: '11',
+              security_patch: '2021-10-05',
+              bootloader_unlocked: false,
+              battery_percent: 78,
+              ab_slots: true,
+              anti_rollback_index: null,
+              transport_mode: 'UsbAdb',
+              properties: {},
+            },
+            warnings: [],
+            redacted: true,
+            verdict_kind: 'UnknownDevice',
+            verdict_reason: 'Unverified',
+            evidence: [],
+          },
+          json_export: '{"redacted":true}',
+          markdown_export: '# USB Report',
+        };
+      },
+    });
+
+    vi.useFakeTimers({ shouldAdvanceTime: false });
+    try {
+      render(<App />);
+
+      await vi.advanceTimersByTimeAsync(0);
+      expect(discoverCount).toBeGreaterThanOrEqual(1);
+      expect(screen.getByText(/Linux USB permission required \(no permissions\)/i)).toBeInTheDocument();
+      const scanBtn = screen.getByRole('button', { name: 'Scan Selected Device' });
+      expect(scanBtn).toBeDisabled();
+
+      // Switch selection to Recovery mode — must stay disabled and explain mode only.
+      fireEvent.click(screen.getByRole('button', { name: 'Select' }));
+      expect(screen.getByText(/Phone is in Recovery mode/i)).toBeInTheDocument();
+      expect(scanBtn).toBeDisabled();
+
+      // Advance 2000ms to fire the 2s interval poll returning ready USB device (merged from Wi-Fi).
+      await vi.advanceTimersByTimeAsync(2000);
+      expect(discoverCount).toBeGreaterThanOrEqual(2);
+      expect(screen.getByText(/Pixel 4/i)).toBeInTheDocument();
+      expect(scanBtn).toBeEnabled();
+
+      // Scan passes UsbAdb transport_mode cleanly.
+      fireEvent.click(scanBtn);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(screen.getByText('Commands Executed: 20')).toBeInTheDocument();
+      expect(mockInvoke).toHaveBeenCalledWith('run_scout_scan', {
+        target: 'USB999',
+        transportMode: 'UsbAdb',
+        pairingMethod: null,
+        useSimulator: false,
+      });
+
+      // Unplugging mid-scan clears report cleanly and shows explicit error (no partial verdict).
+      shouldFailScan = true;
+      fireEvent.click(scanBtn);
+      await vi.advanceTimersByTimeAsync(0);
+      expect(screen.getByText(/Device disconnected mid-scan/i)).toBeInTheDocument();
+      expect(screen.queryByText('Commands Executed: 20')).not.toBeInTheDocument();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

@@ -40,7 +40,10 @@ export type DeviceConnectionState =
   | 'Device'
   | 'Offline'
   | 'Unauthorized'
+  | 'Authorizing'
+  | 'NoPermissions'
   | 'Recovery'
+  | 'Sideload'
   | 'Bootloader'
   | { Unknown: string };
 
@@ -73,6 +76,7 @@ export interface ScoutDiscoveryResponse {
   devices: DiscoveredDevice[];
   mdns_services: MdnsService[];
   m_dns_error_or_note: string | null;
+  merged_duplicates_count?: number;
 }
 
 export interface PairingOutcome {
