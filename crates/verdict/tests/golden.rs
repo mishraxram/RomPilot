@@ -80,6 +80,7 @@ fn golden_recipe(with_rom: bool, unlock_policy: UnlockPolicy) -> DeviceRecipe {
         unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
         variant_constraints: VariantConstraints::default(),
         hardware_attestation: HardwareAttestation::default(),
+        format_version: None,
     }
 }
 
@@ -226,6 +227,7 @@ fn motorola_golden_recipe() -> DeviceRecipe {
             blocked_project_ids: Vec::new(),
         },
         hardware_attestation: HardwareAttestation::default(),
+        format_version: None,
     }
 }
 
@@ -259,6 +261,7 @@ fn oneplus_global_golden_recipe() -> DeviceRecipe {
             blocked_project_ids: vec!["SIM_OP_TMO".to_string(), "SIM_OP_CN".to_string()],
         },
         hardware_attestation: HardwareAttestation::default(),
+        format_version: None,
     }
 }
 

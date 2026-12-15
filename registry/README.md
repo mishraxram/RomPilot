@@ -12,6 +12,9 @@ This directory defines the curated, signed device recipe format consumed by [`cr
 
 ## Files
 
-- [`recipe.schema.json`](recipe.schema.json) — JSON Schema (draft-07) describing `DeviceRecipe`.
+- [`recipe.schema.json`](recipe.schema.json) — JSON Schema (draft-07) describing the frozen `1.0.0` `DeviceRecipe` contract (`format_version` `1.x.y` or omitted for `v0.x` backwards compatibility; `2.x+` or breaking schema changes fail closed).
 
-> **v0.2 Oracle note:** Offline Ed25519 signature verification (`SignedRegistryBundle`) and `UnlockPolicy` validation are enforced in `crates/registry` before any recipe JSON is parsed as trusted. Production device recipes remain curated separately; only verified signed bundles or explicit simulator fixtures can yield non-unknown verdicts.
+> **v1.0 GA Stable Registry Contract:**
+> - **Wire envelope (`rompilot.registry.v1`):** Ed25519 signature over length-prefixed canonical metadata + `recipes_json` is verified *before* untrusted recipe JSON is parsed (`SignatureStatus::Verified` cannot be deserialized).
+> - **Trust policy & anti-rollback:** Production evaluation enforces pinned Ed25519 keys, key revocation lists, monotonic `bundle_version`, RFC 3339 `issued_at`/`expires_at` checks, and `UnsupportedSchemaFormat` refusal if any recipe declares an incompatible `format_version` (`major != 1`).
+> - **Zero fake recipes policy:** Unattested recipes must remain marked `"experimental": true, "hardware_attested": false, "tested_units": 0`. Production device recipes stay outside synthetic test fixtures until attested on real hardware.

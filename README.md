@@ -25,7 +25,7 @@
 </div>
 
 > [!IMPORTANT]
-> **RomPilot is in pre-alpha (`v0.1`–`v0.9` software, simulator & security hardening ready on `pvt`). There is no production release yet.** Read-only wireless ADB pairing, discovery, redacted Scout reporting, offline Ed25519 signed-registry verification, fail-closed verdicts, TOCTOU-free private staging & SHA-256 verification, simulator fault-injection rehearsal, USB Lifeline stock-recovery software, First Flight guided unlock/install software, **v0.7 Fleet** multi-family (`Pixel`, `Motorola`, `OnePlusGlobal`) software/simulators, **v0.8 Armor** threat modeling, CI signing/notarisation pipelines & `0` open internal P0/P1 audit fixes, and **v0.9 Public beta** bilingual **English + हिन्दी** UI, **Incident Response Playbook**, and offline opt-in beta ledger (`100/100` simulator runs) exist; **100 physical hardware opt-in installs (`0` real units tested)**, production signed recipes, maintainer signing secrets, and independent external third-party human review remain ahead.
+> **RomPilot is in pre-alpha (`v0.1`–`v1.0 GA` software, simulator & security hardening ready on `pvt`). There is no production release yet.** Read-only wireless ADB pairing, discovery, redacted Scout reporting, offline Ed25519 signed-registry verification, frozen **`1.0.0` stable registry compatibility**, fail-closed verdicts, TOCTOU-free private staging & SHA-256 verification, **domain-separated Ed25519 + SHA-256 anti-rollback auto-updater**, simulator fault-injection rehearsal, USB Lifeline stock-recovery software, First Flight guided unlock/install software, **v0.7 Fleet** multi-family (`Pixel`, `Motorola`, `OnePlusGlobal`) software/simulators, **v0.8 Armor** threat modeling, CI signing/notarisation pipelines & `0` open internal P0/P1 audit fixes, **v0.9 Public beta** bilingual **English + हिन्दी** UI, Incident Response Playbook & offline opt-in beta ledger (`100/100` simulator runs), and **v1.0 GA** zero-brick exit gate software exist; **100 physical hardware opt-in installs (`0` real units tested)**, production signed recipes, maintainer signing secrets, and independent external third-party human review remain ahead before production GA.
 
 ## What is RomPilot?
 
@@ -116,7 +116,7 @@ The full set (S1 to S12) is in [`roadmap.md`](roadmap.md#2-safety-invariants-nev
 
 ## Roadmap
 
-**Current focus:** `v0.9 Public beta` (bilingual **English + हिन्दी** desktop UI, [Incident Response & Recovery Playbook](docs/guides/v0.9-incident-playbook.md), [Public Beta Guide](docs/guides/v0.9-public-beta.md), offline fail-closed opt-in success-rate ledger with `100/100` simulated multi-family runs & `0` unrecovered failures on `pvt`; **100 physical beta opt-in installs**, external third-party security review, and production signing secrets remain pending). **First useful release:** `v0.1` and `v0.2`, a scanner and verdict tool that cannot brick anything.
+**Current focus:** `v1.0 GA` software & simulator gates ready on `pvt` (frozen `1.0.0` registry schema, pure-Rust Ed25519 + SHA-256 anti-rollback auto-updater, final beta-window zero-brick readiness gate, and [GA Readiness Guide](docs/guides/v1.0-ga-readiness.md)); **100 physical beta opt-in installs (`0` real units tested)**, external third-party security review, and production signing secrets remain pending before tagging `v1.0.0`. **First useful release:** `v0.1` and `v0.2`, a scanner and verdict tool that cannot brick anything.
 
 | Version | Name | Delivers | State |
 |---|---|---|---|
@@ -129,16 +129,8 @@ The full set (S1 to S12) is in [`roadmap.md`](roadmap.md#2-safety-invariants-nev
 | v0.6 | First Flight | First real custom ROM install | Software, 20/20 simulator suite, auto-rollback, & guide ready (`dev`); 0/20 physical installs pending |
 | v0.7 | Fleet | Multi-family recipes (Motorola, global OnePlus) | Software, 3-family simulator gates, & guide ready (`dev`); per-family physical attestations pending |
 | v0.8 | Armor | Threat model, signed installers, opt-in diagnostics, audit fixes | Software, threat model, signing CI, & 5/5 security gates ready (`dev`, `0` open internal P0/P1); external review & signing secrets pending |
-| v0.9 | Public beta | Docs, Hindi + English UI, incident playbook, opt-in ledger | Software, EN/हिन्दी UI, playbook, & 100/100 simulator beta ledger ready (`pvt`); 0/100 physical opt-in installs pending |
-
-<details>
-<summary><b>Beyond Public Beta</b></summary>
-
-| Version | Name | Delivers |
-|---|---|---|
-| v1.0 | General availability | Stable registry format and signed updates |
-
-</details>
+| v0.9 | Public beta | Docs, Hindi + English UI, incident playbook, opt-in ledger | Software, EN/हिन्दी UI, playbook, & 100/100 simulator beta ledger ready (`dev`); 0/100 physical opt-in installs pending |
+| v1.0 | General availability | Stable `1.0.0` registry format, Ed25519 signed auto-update, zero-brick GA gate | Software, signed updater, EN/हिन्दी UI, & simulator GA gates ready (`pvt`); physical beta window, audit & secrets pending |
 
 Exit gates for every version are in [`roadmap.md`](roadmap.md).
 
@@ -157,7 +149,7 @@ crates/sim/          fake phone with fault injection
 registry/            recipe data and schema
 ```
 
-This is the current workspace layout (`v0.1`–`v0.9` add real device, security, bilingual UI, beta ledger, and simulator behaviour crate by crate).
+This is the current workspace layout (`v0.1`–`v1.0` add real device, security, bilingual UI, beta ledger, signed auto-update, stable `1.0.0` registry, and simulator behaviour crate by crate).
 
 ## Getting involved
 
@@ -173,6 +165,7 @@ Code, device testing, documentation and Hindi translation all help. Start with [
 | [`docs/security/signing-and-notarisation.md`](docs/security/signing-and-notarisation.md) | Installer signing, notarisation & build provenance guide |
 | [`docs/guides/v0.9-public-beta.md`](docs/guides/v0.9-public-beta.md) | Public beta bilingual UI & opt-in success-rate guide (`v0.9`) |
 | [`docs/guides/v0.9-incident-playbook.md`](docs/guides/v0.9-incident-playbook.md) | P0–P2 incident response & stock recovery playbook (`v0.9`) |
+| [`docs/guides/v1.0-ga-readiness.md`](docs/guides/v1.0-ga-readiness.md) | Frozen `1.0.0` registry contract, signed auto-updater & GA readiness gate (`v1.0`) |
 
 ## FAQ
 

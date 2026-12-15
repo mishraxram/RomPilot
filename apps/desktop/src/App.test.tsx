@@ -7,6 +7,7 @@ import App, {
   type OracleEvaluationDto,
   type PairingOutcome,
   type PairingQrResponse,
+  type RegistryCompatibilityReport,
   type RehearsalFaultCaseResult,
   type ScoutDiscoveryResponse,
   type ScoutScanResultDto,
@@ -15,6 +16,7 @@ import App, {
   type SimFirstFlightSuiteReport,
   type SimFleetFamilyGateResult,
   type SimFleetSuiteReport,
+  type SimGaReadinessReport,
   type SimLifelineRunResult,
   type SimLifelineSuiteReport,
   type SimOracleOutcome,
@@ -22,6 +24,7 @@ import App, {
   type SimRehearsalMatrixReport,
   type SimUsbFastbootSnapshot,
   type SimVaultOutcome,
+  type VerifiedUpdatePlan,
 } from './App';
 
 const mockInvoke = vi.fn();
@@ -1190,5 +1193,174 @@ describe('App (v0.1 Scout)', () => {
       );
     });
     expect(await screen.findByText('# Tauri P0 Incident Draft')).toBeInTheDocument();
+  });
+
+  it('verifies v1.0 GA stable registry 1.0.0, signed auto-update verifier, EN/HI labels, honest blockers, and Tauri IPC', async () => {
+    render(<App />);
+
+    expect(
+      screen.getByText(
+        'v1.0 General Availability (GA) — Stable Registry 1.0.0, Signed Updater & Exit Gate',
+      ),
+    ).toBeInTheDocument();
+
+    // Hindi translation covers v1.0 GA section cleanly.
+    fireEvent.click(screen.getByRole('button', { name: 'हिन्दी' }));
+    expect(
+      screen.getByText(
+        'v1.0 सामान्य उपलब्धता (GA) — स्थिर रजिस्ट्री 1.0.0, हस्ताक्षरित अपडेटर व निकास द्वार',
+      ),
+    ).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'English' }));
+
+    // Browser preview GA suite reports software gates passed while keeping production GA blocked honestly.
+    fireEvent.click(screen.getByRole('button', { name: 'Run v1.0 GA Readiness Simulation' }));
+    expect(mockInvoke).not.toHaveBeenCalled();
+    expect(await screen.findByText('Simulator GA Suite: Passed')).toBeInTheDocument();
+    expect(screen.getByText('Registry Stable: 1.0.0')).toBeInTheDocument();
+    expect(screen.getByText('Beta Unrecovered Bricks: 0')).toBeInTheDocument();
+    expect(
+      screen.getByText('Production GA Ready: No (Hardware/Audit/Secrets Pending)'),
+    ).toBeInTheDocument();
+
+    // Browser preview refuses offline Ed25519 signature verification cleanly without Tauri IPC.
+    fireEvent.change(
+      screen.getByLabelText(/Signed Update Manifest JSON/i),
+      { target: { value: '{"schema_version":"rompilot.update.v1"}' } },
+    );
+    fireEvent.change(screen.getByLabelText(/Ed25519 Verifying Public Key/i), {
+      target: { value: 'a'.repeat(64) },
+    });
+    fireEvent.click(screen.getByRole('button', { name: 'Verify Signed Update Manifest' }));
+    expect(
+      await screen.findByText(/requires the Tauri desktop runtime/i),
+    ).toBeInTheDocument();
+
+    // Tauri IPC verification for GA suite, signed updater, and registry 1.0.0 compat.
+    Object.defineProperty(window, '__TAURI_INTERNALS__', {
+      value: {},
+      configurable: true,
+    });
+
+    const tauriGa: SimGaReadinessReport = {
+      registry_report: {
+        bundle_schema_version: 'rompilot.registry.v1',
+        bundle_version: 10,
+        key_id: 'tauri-ga-reg',
+        trust_tier: 'pinned_production_key',
+        supported_format_major: 1,
+        stable_format_version: '1.0.0',
+        recipes_count: 2,
+        versioned_recipes_count: 1,
+        legacy_unversioned_recipes_count: 1,
+        experimental_recipes_count: 2,
+        attested_recipes_count: 0,
+        backwards_compatible: true,
+        summary: 'Verified rompilot.registry.v1 via Tauri IPC.',
+      },
+      verified_update_plan: {
+        schema_version: 'rompilot.update.v1',
+        key_id: 'tauri-ga-upd',
+        trust_tier: 'pinned_production_key',
+        channel: 'stable',
+        app_version: '1.0.0',
+        manifest_version: 5,
+        issued_at: '2026-12-15T00:00:00Z',
+        expires_at: null,
+        release_notes_url: 'https://github.com/virtual-atharvv/RomPilot/releases/tag/v1.0.0',
+        summary: 'GA v1.0.0 signed package',
+        artifact: {
+          platform: 'linux',
+          filename: 'RomPilot_1.0.0_amd64.AppImage',
+          url: 'https://github.com/virtual-atharvv/RomPilot/releases/download/v1.0.0/RomPilot_1.0.0_amd64.AppImage',
+          sha256: 'e'.repeat(64),
+          bytes: 1234,
+        },
+        needs_user_confirmation: true,
+      },
+      ga_report: {
+        schema_version: 'rompilot.ga_readiness.v1',
+        registry_format_version: '1.0.0',
+        registry_format_stable: true,
+        auto_update_signature_verified: true,
+        beta_window_opt_in_runs: 100,
+        beta_window_unrecovered_bricks: 0,
+        zero_unrecovered_bricks: true,
+        software_gates_passed: true,
+        hardware_tested_units: 0,
+        hardware_beta_window_satisfied: false,
+        external_audit_completed: false,
+        signing_secrets_configured: false,
+        production_ga_ready: false,
+        blocking_reasons: ['Physical hardware beta gate incomplete: 0/100 real opt-in units tested.'],
+        summary: 'Tauri GA simulator checks passed cleanly.',
+      },
+      checks: [
+        {
+          id: 'registry-v1-compat',
+          passed: true,
+          detail: 'Tauri checked 1.0.0 compat',
+        },
+      ],
+      registry_v1_compat_verified: true,
+      signed_updater_verified: true,
+      updater_adversarial_gates_verified: true,
+      beta_zero_brick_gate_enforced: true,
+      staged_update_verified: true,
+      simulator_ga_passed: true,
+      hardware_tested_units: 0,
+      external_audit_completed: false,
+      production_ga_ready: false,
+      summary: 'v1.0 GA Tauri IPC checks passed (0 real hardware units).',
+    };
+
+    const tauriPlan: VerifiedUpdatePlan = {
+      ...tauriGa.verified_update_plan,
+      app_version: '1.0.1',
+      trust_tier: 'custom_key_unpinned',
+    };
+
+    const tauriCompat: RegistryCompatibilityReport = {
+      ...tauriGa.registry_report,
+      summary: 'Tauri validated rompilot.registry.v1 bundle v10 cleanly.',
+    };
+
+    mockInvoke
+      .mockResolvedValueOnce(tauriGa)
+      .mockResolvedValueOnce(tauriPlan)
+      .mockResolvedValueOnce(tauriCompat);
+
+    fireEvent.click(screen.getByRole('button', { name: 'Run v1.0 GA Readiness Simulation' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('run_sim_ga_readiness_suite');
+    });
+    expect(
+      await screen.findByText('v1.0 GA Tauri IPC checks passed (0 real hardware units).'),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Verify Signed Update Manifest' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith('verify_signed_update_manifest', {
+        manifestJson: '{"schema_version":"rompilot.update.v1"}',
+        verifyingKeyHex: 'a'.repeat(64),
+      });
+    });
+    expect(
+      await screen.findByText(/Verified Update Plan: v1\.0\.1/i),
+    ).toBeInTheDocument();
+
+    fireEvent.click(screen.getByRole('button', { name: 'Check Registry 1.0.0 Compatibility' }));
+    await waitFor(() => {
+      expect(mockInvoke).toHaveBeenCalledWith(
+        'check_registry_format_compatibility',
+        expect.objectContaining({
+          bundleJson: '{"schema_version":"rompilot.update.v1"}',
+          verifyingKeyHex: 'a'.repeat(64),
+        }),
+      );
+    });
+    expect(
+      await screen.findByText('Tauri validated rompilot.registry.v1 bundle v10 cleanly.'),
+    ).toBeInTheDocument();
   });
 });

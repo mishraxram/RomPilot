@@ -2,11 +2,18 @@
 
 pub mod archive;
 pub mod sha256;
+pub mod updater;
 
 pub use archive::{
     extract_entries_safely, validate_archive_member_path, ArchiveEntry, ArchiveEntryKind,
 };
 pub use sha256::{hash_open_file, hash_path, Sha256};
+pub use updater::{
+    stage_verified_update_download, verify_signed_update_manifest, SignedUpdateManifest,
+    StagedUpdateInstall, UpdateArtifactEntry, UpdateChannel, UpdatePayload, UpdatePlatform,
+    UpdateTrustPolicy, VerifiedUpdatePlan, DEFAULT_ALLOWED_UPDATE_HOSTS,
+    UPDATE_MANIFEST_SCHEMA_VERSION, UPDATE_SIGNING_DOMAIN_TAG,
+};
 
 use registry::{Registry, RomEntry, SignatureStatus};
 use serde::{Deserialize, Serialize};
@@ -55,6 +62,14 @@ pub enum VaultError {
     Io(#[from] std::io::Error),
     #[error("transport validation error: {0}")]
     Transport(#[from] TransportError),
+    #[error("update signature is unverified")]
+    UpdateSignatureInvalid,
+    #[error("update signing key '{0}' is revoked or untrusted by policy")]
+    UpdateUntrustedKey(String),
+    #[error("update manifest expired, prerelease-blocked, or downgraded: {0}")]
+    UpdateReplayOrDowngrade(String),
+    #[error("invalid update manifest: {0}")]
+    InvalidUpdateManifest(String),
 }
 
 /// Validated HTTPS download source bound to an allowlisted host and signed SHA-256 digest.
@@ -166,27 +181,31 @@ pub fn resumable_download_and_verify(
     }
 
     let part_path = part_path_for(dest);
-    let mut offset = match fs::symlink_metadata(&part_path) {
+    let existing_part_meta = match fs::symlink_metadata(&part_path) {
         Ok(meta) => {
             if meta.file_type().is_symlink() || !meta.file_type().is_file() {
                 return Err(VaultError::UnsafeFileType(part_path.display().to_string()));
             }
-            let len = meta.len();
-            if len > spec.expected_bytes {
+            if meta.len() > spec.expected_bytes {
                 let _ = fs::remove_file(&part_path);
-                0
+                None
             } else {
-                len
+                Some(meta)
             }
         }
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => 0,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
         Err(err) => return Err(VaultError::Io(err)),
     };
+    let mut offset = existing_part_meta.as_ref().map(|m| m.len()).unwrap_or(0);
     let resumed_from_bytes = offset;
 
     {
         let mut opts = OpenOptions::new();
-        opts.create(true).append(true);
+        if existing_part_meta.is_some() {
+            opts.append(true);
+        } else {
+            opts.write(true).create_new(true);
+        }
         #[cfg(unix)]
         {
             use std::os::unix::fs::OpenOptionsExt;
@@ -196,6 +215,13 @@ pub fn resumable_download_and_verify(
         let open_meta = part_file.metadata()?;
         if !open_meta.file_type().is_file() {
             return Err(VaultError::UnsafeFileType(part_path.display().to_string()));
+        }
+        #[cfg(unix)]
+        if let Some(ref link_meta) = existing_part_meta {
+            use std::os::unix::fs::MetadataExt;
+            if link_meta.dev() != open_meta.dev() || link_meta.ino() != open_meta.ino() {
+                return Err(VaultError::UnsafeFileType(part_path.display().to_string()));
+            }
         }
 
         while offset < spec.expected_bytes {
@@ -324,7 +350,14 @@ pub fn stage_verified_file_for_flash(
 
     let base_tmp = std::env::temp_dir();
     let seq = STAGE_COUNTER.fetch_add(1, Ordering::Relaxed);
-    let stage_dir = base_tmp.join(format!("rompilot-stage-{}-{seq}", std::process::id()));
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.subsec_nanos())
+        .unwrap_or(0);
+    let stage_dir = base_tmp.join(format!(
+        "rompilot-stage-{}-{nanos:09}-{seq}",
+        std::process::id()
+    ));
     let mut dir_builder = DirBuilder::new();
     #[cfg(unix)]
     {
@@ -692,12 +725,22 @@ fn validate_https_allowlisted_url(url: &str, allowed_hosts: &[&str]) -> Result<S
         ));
     }
 
-    let authority = rest.split('/').next().unwrap_or("");
-    let host = authority
-        .split(':')
-        .next()
-        .unwrap_or("")
-        .to_ascii_lowercase();
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    if authority.contains('\\') || authority.chars().any(char::is_whitespace) {
+        return Err(VaultError::UntrustedUrl(
+            "URL authority contains invalid backslash or whitespace".to_string(),
+        ));
+    }
+    let host = if let Some((h, port)) = authority.split_once(':') {
+        if port != "443" {
+            return Err(VaultError::UntrustedUrl(format!(
+                "only standard HTTPS port 443 is permitted, got ':{port}'"
+            )));
+        }
+        h.to_ascii_lowercase()
+    } else {
+        authority.to_ascii_lowercase()
+    };
     if host.is_empty()
         || !allowed_hosts
             .iter()
@@ -858,6 +901,7 @@ mod tests {
             unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
             variant_constraints: VariantConstraints::default(),
             hardware_attestation: HardwareAttestation::default(),
+            format_version: None,
         };
         let signer = EphemeralSigningKey::from_seed([0x21; 32]);
         let bundle = SignedRegistryBundle::sign_with(
