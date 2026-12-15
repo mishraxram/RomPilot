@@ -703,3 +703,88 @@ export interface DropCheckResultDto {
   report: InspectionReport;
   share_markdown_export: string;
 }
+
+export interface DropCheckPrefill {
+  seq: number;
+  filePath?: string;
+  sourceUrl?: string;
+  expectedSha256?: string;
+}
+
+export interface AuxiliaryArtifact {
+  filename: string;
+  url: string;
+  sha256: string | null;
+  size: number | null;
+}
+
+export interface RomSourceBuild {
+  project: string;
+  version: string;
+  android: string | null;
+  url: string;
+  size: number | null;
+  sha256: string | null;
+  signature: string | null;
+  published_at: string;
+  official: boolean;
+  filename: string;
+  auxiliary_files: AuxiliaryArtifact[];
+  unverified_claim: string | null;
+  provenance_note: string;
+}
+
+export type ConnectorResult =
+  | {
+      status: 'available';
+      source_id: string;
+      source_name: string;
+      order: number;
+      cached: boolean;
+      builds: RomSourceBuild[];
+    }
+  | {
+      status: 'official_link_only';
+      source_id: string;
+      source_name: string;
+      order: number;
+      installer_url: string;
+      signing_note: string;
+      summary: string;
+    }
+  | {
+      status: 'unavailable';
+      source_id: string;
+      source_name: string;
+      order: number;
+      reason: string;
+      retry_after_secs: number | null;
+    };
+
+export interface AggregatedSearchReport {
+  codename: string;
+  queried_at: string;
+  connectors: ConnectorResult[];
+  total_builds: number;
+  unavailable_sources: number;
+}
+
+export interface VerifiedPublisherManifest {
+  publisher_id: string;
+  channel_handle: string;
+  key_id: string;
+  trust_tier: TrustTier;
+  build: RomSourceBuild;
+}
+
+export interface VerifiedPublisherManifestDto {
+  verified: VerifiedPublisherManifest;
+  discovery_notice: string;
+}
+
+export interface SourceDownloadResultDto {
+  verified_path: string;
+  sha256: string;
+  bytes: number;
+  resumed_from_bytes: number;
+}

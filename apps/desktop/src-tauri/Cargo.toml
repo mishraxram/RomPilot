@@ -13,7 +13,11 @@ crate-type = ["staticlib", "cdylib", "rlib"]
 [features]
 default = []
 dev-sim = ["dep:executor", "dep:sim", "registry/test-signing", "vault/test-signing"]
-dev-key-override = ["registry/dev-key-override", "vault/dev-key-override"]
+dev-key-override = [
+  "registry/dev-key-override",
+  "vault/dev-key-override",
+  "sources/dev-key-override",
+]
 
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
@@ -28,6 +32,7 @@ inspect.workspace = true
 probe.workspace = true
 registry.workspace = true
 sim = { workspace = true, optional = true }
+sources.workspace = true
 vault.workspace = true
 verdict.workspace = true
 
