@@ -1055,6 +1055,7 @@ mod tests {
             unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
             variant_constraints: VariantConstraints::default(),
             hardware_attestation: HardwareAttestation::default(),
+            format_version: None,
         };
 
         signed_lifeline_test_registry(vec![recipe])

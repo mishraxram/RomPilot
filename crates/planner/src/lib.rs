@@ -406,6 +406,7 @@ mod tests {
             unlock_method: BootloaderUnlockMethod::FastbootFlashingUnlock,
             variant_constraints: VariantConstraints::default(),
             hardware_attestation: HardwareAttestation::default(),
+            format_version: None,
         };
         let signer = EphemeralSigningKey::from_seed([0x41; 32]);
         let bundle = SignedRegistryBundle::sign_with(

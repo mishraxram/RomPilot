@@ -9,7 +9,9 @@ use probe::{
     IncidentTriageRequest, MdnsService, PairingOutcome, PairingQrPayload, ProbeReport,
     ScoutEvidenceItem, ScoutReport, TransportMode,
 };
-use registry::{DeviceFamily, Registry, RegistryTrustPolicy, TrustTier};
+use registry::{
+    DeviceFamily, Registry, RegistryCompatibilityReport, RegistryTrustPolicy, TrustTier,
+};
 use serde::Serialize;
 use sim::{
     build_sim_rehearsal_plan as build_sim_rehearsal_core, evaluate_sim_oracle_scenario,
@@ -19,20 +21,25 @@ use sim::{
     run_sim_first_flight_suite as run_sim_first_flight_suite_core,
     run_sim_fleet_family as run_sim_fleet_family_core,
     run_sim_fleet_suite as run_sim_fleet_suite_core,
+    run_sim_ga_readiness_suite as run_sim_ga_readiness_suite_core,
     run_sim_lifeline_consecutive_suite as run_sim_lifeline_suite_core,
     run_sim_lifeline_single as run_sim_lifeline_single_core,
     run_sim_public_beta_suite as run_sim_public_beta_suite_core,
     run_sim_vault_scenario as run_sim_vault_core, run_single_sim_rehearsal,
     RehearsalFaultCaseResult, SimArmorSuiteReport, SimFirstFlightFault, SimFirstFlightRunResult,
-    SimFirstFlightSuiteReport, SimFleetFamilyGateResult, SimFleetSuiteReport, SimLifelineRunResult,
-    SimLifelineSuiteReport, SimOracleOutcome, SimOracleScenario, SimPublicBetaSuiteReport,
-    SimRehearsalMatrixReport, SimRehearsalPlanDto, SimTransport, SimUsbFastbootSnapshot,
-    SimVaultOutcome, SimVaultScenario, SimulatedPhone,
+    SimFirstFlightSuiteReport, SimFleetFamilyGateResult, SimFleetSuiteReport, SimGaReadinessReport,
+    SimLifelineRunResult, SimLifelineSuiteReport, SimOracleOutcome, SimOracleScenario,
+    SimPublicBetaSuiteReport, SimRehearsalMatrixReport, SimRehearsalPlanDto, SimTransport,
+    SimUsbFastbootSnapshot, SimVaultOutcome, SimVaultScenario, SimulatedPhone,
 };
 use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use transport::{CommandOutput, CommandSpec, ProcessTransport, Transport, TransportError};
-use vault::{open_verified_for_flash, BACKUP_LIMITATION_NOTICE};
+use vault::{
+    open_verified_for_flash, verify_signed_update_manifest as verify_signed_update_manifest_core,
+    UpdatePlatform, UpdateTrustPolicy, VerifiedUpdatePlan, BACKUP_LIMITATION_NOTICE,
+    DEFAULT_ALLOWED_UPDATE_HOSTS,
+};
 use verdict::{assess, OracleAssessment};
 
 /// JSON-serializable response returned by the v0.0 Bedrock `run_sim_scan` command.
@@ -670,6 +677,100 @@ fn generate_incident_triage_report(
     build_incident_triage_report(&request).map_err(|err| err.to_string())
 }
 
+/// Verifies a signed registry bundle against the frozen `v1.0.0` compatibility contract (`major == 1`).
+#[tauri::command]
+fn check_registry_format_compatibility(
+    bundle_json: String,
+    verifying_key_hex: String,
+) -> Result<RegistryCompatibilityReport, String> {
+    let trimmed_bundle = bundle_json.trim();
+    let trimmed_key = verifying_key_hex.trim();
+    if trimmed_bundle.is_empty() || trimmed_key.is_empty() {
+        return Err(
+            "Both signed registry bundle JSON and verifying public key hex are required."
+                .to_string(),
+        );
+    }
+    if trimmed_bundle.len() > MAX_SIGNED_BUNDLE_BYTES {
+        return Err("Signed registry bundle exceeds maximum allowed size of 4 MiB.".to_string());
+    }
+
+    let now_utc = current_utc_rfc3339()?;
+    let policy = RegistryTrustPolicy {
+        pinned_keys: Vec::new(),
+        revoked_key_ids: Vec::new(),
+        min_bundle_version: 1,
+        min_issued_at_utc: None,
+        current_time_utc: Some(now_utc),
+        allow_unpinned_custom_key: true,
+    };
+    Registry::inspect_signed_bundle_compatibility(trimmed_bundle, Some(trimmed_key), &policy)
+        .map_err(|err| err.to_string())
+}
+
+/// Verifies a signed auto-update manifest offline (Ed25519 verify-before-parse, SemVer monotonicity, HTTPS allowlist).
+///
+/// Enforces compiled `env!("CARGO_PKG_VERSION")` and `allow_prerelease = false` on the Rust side so callers
+/// cannot bypass downgrade or Stable-channel protections via IPC overrides.
+#[tauri::command]
+fn verify_signed_update_manifest(
+    manifest_json: String,
+    verifying_key_hex: String,
+    platform: Option<String>,
+) -> Result<VerifiedUpdatePlan, String> {
+    if manifest_json.len() > MAX_SIGNED_BUNDLE_BYTES + 1024 {
+        return Err("Signed update manifest exceeds maximum allowed size of 4 MiB.".to_string());
+    }
+    if verifying_key_hex.len() > 256 {
+        return Err("Verifying key hex exceeds maximum allowed length.".to_string());
+    }
+    if platform.as_ref().is_some_and(|p| p.len() > 32) {
+        return Err("Platform identifier exceeds maximum allowed length.".to_string());
+    }
+
+    let trimmed_manifest = manifest_json.trim();
+    let trimmed_key = verifying_key_hex.trim();
+    if trimmed_manifest.is_empty() || trimmed_key.is_empty() {
+        return Err(
+            "Both signed update manifest JSON and verifying public key hex are required."
+                .to_string(),
+        );
+    }
+    if trimmed_manifest.len() > MAX_SIGNED_BUNDLE_BYTES {
+        return Err("Signed update manifest exceeds maximum allowed size of 4 MiB.".to_string());
+    }
+
+    let target_platform = match platform.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+        Some(raw) => UpdatePlatform::parse(raw).map_err(|err| err.to_string())?,
+        None => UpdatePlatform::current_host(),
+    };
+    let now_utc = current_utc_rfc3339()?;
+    let policy = UpdateTrustPolicy {
+        pinned_keys: Vec::new(),
+        revoked_key_ids: Vec::new(),
+        current_app_version: env!("CARGO_PKG_VERSION").to_string(),
+        min_manifest_version: 1,
+        target_platform,
+        allowed_hosts: DEFAULT_ALLOWED_UPDATE_HOSTS
+            .iter()
+            .map(|h| (*h).to_string())
+            .collect(),
+        allow_prerelease: false,
+        current_time_utc: Some(now_utc),
+        allow_unpinned_custom_key: true,
+    };
+    verify_signed_update_manifest_core(trimmed_manifest, Some(trimmed_key), &policy)
+        .map_err(|err| err.to_string())
+}
+
+/// Runs the `v1.0 GA` simulator suite (registry 1.0.0 compat, signed updater, zero-brick beta gate) off the UI thread.
+#[tauri::command]
+async fn run_sim_ga_readiness_suite() -> Result<SimGaReadinessReport, String> {
+    tauri::async_runtime::spawn_blocking(run_sim_ga_readiness_suite_core)
+        .await
+        .map_err(|err| format!("GA readiness worker failed: {err}"))?
+}
+
 /// Builds and dry-run validates a synthetic v0.4 Rehearsal plan.
 #[tauri::command]
 fn build_sim_rehearsal_plan(already_unlocked: bool) -> Result<SimRehearsalPlanDto, String> {
@@ -818,6 +919,9 @@ pub fn run() {
             export_opt_in_diagnostics,
             run_sim_public_beta_suite,
             generate_incident_triage_report,
+            check_registry_format_compatibility,
+            verify_signed_update_manifest,
+            run_sim_ga_readiness_suite,
         ])
         .run(tauri::generate_context!())
     {
@@ -1375,5 +1479,126 @@ mod tests {
         assert!(!triage.markdown.contains("qa"));
         assert!(!triage.markdown.contains("IMG_999"));
         assert!(!triage.json.contains("192.168.1.99"));
+    }
+
+    #[test]
+    fn ga_readiness_and_signed_updater_and_registry_compat_commands_fail_closed() {
+        let report = tauri::async_runtime::block_on(super::run_sim_ga_readiness_suite())
+            .expect("GA readiness simulator passes");
+        assert!(report.simulator_ga_passed);
+        assert!(report.registry_v1_compat_verified);
+        assert!(report.signed_updater_verified);
+        assert!(report.updater_adversarial_gates_verified);
+        assert!(report.beta_zero_brick_gate_enforced);
+        assert_eq!(report.hardware_tested_units, 0);
+        assert!(!report.external_audit_completed);
+        assert!(!report.production_ga_ready);
+
+        let sim_oracle = sim::evaluate_sim_oracle_scenario(sim::SimOracleScenario::Supported)
+            .expect("sim scenario");
+        let parsed: registry::SignedRegistryBundle =
+            serde_json::from_str(&sim_oracle.bundle_json).expect("parse bundle");
+        let mut recipes: Vec<registry::DeviceRecipe> =
+            serde_json::from_str(&parsed.recipes_json).expect("parse recipes");
+        recipes[0].format_version = Some("1.0.0".to_string());
+        let signer = registry::EphemeralSigningKey::from_seed([0x6au8; 32]);
+        let key_hex = signer.verifying_key().to_hex();
+        let v1_bundle = registry::SignedRegistryBundle::sign_with(
+            "ipc-ga-reg-key",
+            "2026-12-15T00:00:00Z",
+            &recipes,
+            &signer,
+        )
+        .expect("sign v1 bundle")
+        .to_pretty_json()
+        .expect("serialize");
+        let compat = super::check_registry_format_compatibility(v1_bundle, key_hex.clone())
+            .expect("v1 bundle compatibility passes");
+        assert_eq!(compat.versioned_recipes_count, 1);
+        assert!(compat.backwards_compatible);
+
+        assert!(
+            super::check_registry_format_compatibility("{}".to_string(), "".to_string()).is_err()
+        );
+
+        let installer = b"GA_INSTALLER_TEST_PAYLOAD";
+        let digest = vault::Sha256::digest_hex(installer);
+        let payload = vault::UpdatePayload {
+            release_notes_url: Some(
+                "https://github.com/virtual-atharvv/RomPilot/releases/tag/v1.0.0".to_string(),
+            ),
+            summary: "GA release".to_string(),
+            artifacts: vec![vault::UpdateArtifactEntry {
+                platform: vault::UpdatePlatform::Linux,
+                filename: "RomPilot_1.0.0_amd64.AppImage".to_string(),
+                url: "https://github.com/virtual-atharvv/RomPilot/releases/download/v1.0.0/RomPilot_1.0.0_amd64.AppImage".to_string(),
+                sha256: digest,
+                bytes: installer.len() as u64,
+            }],
+        };
+        let upd_manifest = vault::SignedUpdateManifest::sign_with(
+            "ipc-ga-upd-key",
+            "2026-12-15T00:00:00Z",
+            Some("2099-01-01T00:00:00Z".to_string()),
+            1,
+            vault::UpdateChannel::Stable,
+            "1.0.0",
+            &payload,
+            vault::DEFAULT_ALLOWED_UPDATE_HOSTS,
+            &signer,
+        )
+        .expect("update manifest signs")
+        .to_pretty_json()
+        .expect("serialize");
+        let plan = super::verify_signed_update_manifest(
+            upd_manifest,
+            key_hex.clone(),
+            Some("linux".to_string()),
+        )
+        .expect("valid upgrade verifies");
+        assert_eq!(plan.app_version, "1.0.0");
+        assert!(plan.needs_user_confirmation);
+
+        // Downgrade/equal version relative to compiled CARGO_PKG_VERSION fails closed via IPC too.
+        let same_ver = vault::SignedUpdateManifest::sign_with(
+            "ipc-ga-upd-key",
+            "2026-12-15T00:00:00Z",
+            Some("2099-01-01T00:00:00Z".to_string()),
+            2,
+            vault::UpdateChannel::Stable,
+            env!("CARGO_PKG_VERSION"),
+            &payload,
+            vault::DEFAULT_ALLOWED_UPDATE_HOSTS,
+            &signer,
+        )
+        .expect("same-ver signs")
+        .to_pretty_json()
+        .expect("serialize");
+        assert!(super::verify_signed_update_manifest(
+            same_ver,
+            key_hex.clone(),
+            Some("linux".to_string()),
+        )
+        .is_err());
+
+        // Beta prerelease cannot bypass Stable channel via IPC.
+        let beta_ver = vault::SignedUpdateManifest::sign_with(
+            "ipc-ga-upd-key",
+            "2026-12-15T00:00:00Z",
+            Some("2099-01-01T00:00:00Z".to_string()),
+            3,
+            vault::UpdateChannel::Beta,
+            "1.1.0-beta.1",
+            &payload,
+            vault::DEFAULT_ALLOWED_UPDATE_HOSTS,
+            &signer,
+        )
+        .expect("beta-ver signs")
+        .to_pretty_json()
+        .expect("serialize");
+        assert!(
+            super::verify_signed_update_manifest(beta_ver, key_hex, Some("linux".to_string()),)
+                .is_err()
+        );
     }
 }

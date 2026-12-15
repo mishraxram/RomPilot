@@ -9,6 +9,10 @@ use thiserror::Error;
 
 /// Schema version required for signed registry bundles.
 pub const REGISTRY_BUNDLE_SCHEMA_VERSION: &str = "rompilot.registry.v1";
+/// Frozen stable major schema version for GA device recipes.
+pub const STABLE_REGISTRY_FORMAT_MAJOR: u64 = 1;
+/// Canonical stable GA recipe format string (`v1.0 GA`).
+pub const STABLE_REGISTRY_FORMAT_VERSION: &str = "1.0.0";
 
 /// Cryptographic verification status of a loaded device recipe registry.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -139,6 +143,8 @@ pub struct StockRestoreSpec {
 /// Curated, typed recipe describing compatible models, ROM entries, and actions.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct DeviceRecipe {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub format_version: Option<String>,
     pub codename: String,
     pub models: Vec<String>,
     pub skus: Vec<String>,
@@ -234,11 +240,16 @@ pub enum RegistryError {
     InvalidBundle(String),
     #[error("invalid device recipe: {0}")]
     InvalidRecipe(String),
+    #[error("unsupported registry format version '{0}' (supported stable major: 1.x.y)")]
+    UnsupportedSchemaFormat(String),
 }
 
 impl DeviceRecipe {
-    /// Validates structural invariants for a device recipe before evaluation.
+    /// Validates structural invariants and stable schema format compatibility before evaluation.
     pub fn validate(&self) -> Result<(), RegistryError> {
+        if let Some(fv) = &self.format_version {
+            parse_stable_format_version(fv)?;
+        }
         if !is_valid_codename(&self.codename) {
             return Err(RegistryError::InvalidRecipe(
                 "codename must be non-empty and match [A-Za-z0-9._-]+".to_string(),
@@ -662,10 +673,65 @@ impl Registry {
                     "bundle expired at '{exp_utc}' (current UTC '{now_utc}')"
                 )));
             }
+        } else if let Some(exp_utc) = &bundle.expires_at {
+            return Err(RegistryError::ReplayOrExpired(format!(
+                "bundle declares expires_at '{exp_utc}' but policy current_time_utc is missing"
+            )));
         }
 
         let registry = Self::from_signed_bundle(&bundle, &vk)?;
         Ok((registry, trust_tier))
+    }
+
+    /// Inspects a signed registry bundle under `policy`, failing closed on untrusted/tampered bundles
+    /// or unsupported breaking schema format versions before reporting GA compatibility statistics.
+    pub fn inspect_signed_bundle_compatibility(
+        bundle_json: &str,
+        supplied_key_hex: Option<&str>,
+        policy: &RegistryTrustPolicy,
+    ) -> Result<RegistryCompatibilityReport, RegistryError> {
+        let (registry, trust_tier) =
+            Self::from_signed_bundle_with_policy(bundle_json, supplied_key_hex, policy)?;
+        let versioned_recipes_count = registry
+            .recipes()
+            .iter()
+            .filter(|recipe| recipe.format_version.is_some())
+            .count();
+        let legacy_unversioned_recipes_count = registry
+            .recipes()
+            .len()
+            .saturating_sub(versioned_recipes_count);
+        let experimental_recipes_count = registry
+            .recipes()
+            .iter()
+            .filter(|recipe| recipe.hardware_attestation.experimental)
+            .count();
+        let attested_recipes_count = registry
+            .recipes()
+            .iter()
+            .filter(|recipe| recipe.hardware_attestation.hardware_attested)
+            .count();
+        let key_id = registry.key_id().unwrap_or_default().to_string();
+        let bundle_version = registry.bundle_version().unwrap_or(1);
+
+        Ok(RegistryCompatibilityReport {
+            bundle_schema_version: REGISTRY_BUNDLE_SCHEMA_VERSION.to_string(),
+            bundle_version,
+            key_id,
+            trust_tier,
+            supported_format_major: STABLE_REGISTRY_FORMAT_MAJOR,
+            stable_format_version: STABLE_REGISTRY_FORMAT_VERSION.to_string(),
+            recipes_count: registry.recipes().len(),
+            versioned_recipes_count,
+            legacy_unversioned_recipes_count,
+            experimental_recipes_count,
+            attested_recipes_count,
+            backwards_compatible: true,
+            summary: format!(
+                "Verified {REGISTRY_BUNDLE_SCHEMA_VERSION} bundle v{bundle_version} ({} recipes: {versioned_recipes_count} tagged v1.x, {legacy_unversioned_recipes_count} legacy-compatible, {attested_recipes_count} hardware-attested).",
+                registry.recipes().len()
+            ),
+        })
     }
 
     /// Returns the trust status of this registry instance.
@@ -720,6 +786,74 @@ impl Registry {
                 && sku_matches(&recipe.skus, sku)
         })
     }
+}
+
+/// Summary of signature verification and GA `1.x.y` format compatibility for a [`SignedRegistryBundle`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RegistryCompatibilityReport {
+    pub bundle_schema_version: String,
+    pub bundle_version: u64,
+    pub key_id: String,
+    pub trust_tier: TrustTier,
+    pub supported_format_major: u64,
+    pub stable_format_version: String,
+    pub recipes_count: usize,
+    pub versioned_recipes_count: usize,
+    pub legacy_unversioned_recipes_count: usize,
+    pub experimental_recipes_count: usize,
+    pub attested_recipes_count: usize,
+    pub backwards_compatible: bool,
+    pub summary: String,
+}
+
+/// Validates a standalone device recipe JSON document against the frozen `v1.0` schema rules.
+pub fn parse_stable_recipe_json(recipe_json: &str) -> Result<DeviceRecipe, RegistryError> {
+    let recipe: DeviceRecipe = serde_json::from_str(recipe_json)
+        .map_err(|err| RegistryError::InvalidRecipe(format!("invalid recipe JSON: {err}")))?;
+    recipe.validate()?;
+    Ok(recipe)
+}
+
+/// Parses and enforces `MAJOR.MINOR.PATCH` stable registry format compatibility (`major == 1`).
+pub fn parse_stable_format_version(raw: &str) -> Result<(u64, u64, u64), RegistryError> {
+    let parts: Vec<&str> = raw.split('.').collect();
+    if parts.len() != 3
+        || parts.iter().any(|p| {
+            p.is_empty()
+                || !p.bytes().all(|b| b.is_ascii_digit())
+                || (p.len() > 1 && p.starts_with('0'))
+        })
+    {
+        return Err(RegistryError::UnsupportedSchemaFormat(raw.to_string()));
+    }
+    let major = parts[0]
+        .parse::<u64>()
+        .map_err(|_| RegistryError::UnsupportedSchemaFormat(raw.to_string()))?;
+    let minor = parts[1]
+        .parse::<u64>()
+        .map_err(|_| RegistryError::UnsupportedSchemaFormat(raw.to_string()))?;
+    let patch = parts[2]
+        .parse::<u64>()
+        .map_err(|_| RegistryError::UnsupportedSchemaFormat(raw.to_string()))?;
+    if major != STABLE_REGISTRY_FORMAT_MAJOR {
+        return Err(RegistryError::UnsupportedSchemaFormat(raw.to_string()));
+    }
+    Ok((major, minor, patch))
+}
+
+/// Validates bundle/manifest metadata (`key_id`, UTC RFC 3339 `issued_at`/`expires_at`, monotonic version).
+pub fn validate_signing_metadata(
+    key_id: &str,
+    issued_at: &str,
+    monotonic_version: u64,
+    expires_at: Option<&str>,
+) -> Result<(), RegistryError> {
+    validate_bundle_metadata(key_id, issued_at, monotonic_version, expires_at)
+}
+
+/// Parses a strict UTC RFC 3339 timestamp (`YYYY-MM-DDTHH:MM:SSZ`) into calendar components.
+pub fn parse_rfc3339_utc_components(raw: &str) -> Result<(u16, u8, u8, u8, u8, u8), RegistryError> {
+    parse_rfc3339_utc(raw)
 }
 
 fn validate_recipe_collection(recipes: &[DeviceRecipe]) -> Result<(), RegistryError> {
@@ -888,6 +1022,7 @@ mod tests {
 
     fn synthetic_recipe() -> DeviceRecipe {
         DeviceRecipe {
+            format_version: Some(super::STABLE_REGISTRY_FORMAT_VERSION.to_string()),
             codename: "sim-device".to_string(),
             models: vec!["RomPilot Sim Phone".to_string()],
             skus: vec!["SIM-01".to_string()],
@@ -1238,6 +1373,103 @@ mod tests {
                 &signer
             ),
             Err(RegistryError::InvalidBundle(_))
+        ));
+    }
+
+    #[test]
+    fn stable_registry_v1_format_enforces_backwards_compatibility_and_rejects_v2() {
+        let legacy_json = serde_json::json!({
+            "codename": "sim-legacy-v0",
+            "models": ["Legacy Sim"],
+            "skus": [],
+            "roms": [],
+            "actions": ["UnlockGuidance"]
+        })
+        .to_string();
+        let legacy_recipe = super::parse_stable_recipe_json(&legacy_json)
+            .expect("v0.x unversioned recipe remains compatible");
+        assert_eq!(legacy_recipe.format_version, None);
+
+        let v1_recipe = synthetic_recipe();
+        assert_eq!(v1_recipe.format_version.as_deref(), Some("1.0.0"));
+
+        let mut v2_recipe = synthetic_recipe();
+        v2_recipe.format_version = Some("2.0.0".to_string());
+        assert!(matches!(
+            v2_recipe.validate(),
+            Err(RegistryError::UnsupportedSchemaFormat(ref s)) if s == "2.0.0"
+        ));
+
+        let mut bad_fv = synthetic_recipe();
+        bad_fv.format_version = Some("0.9.0".to_string());
+        assert!(matches!(
+            bad_fv.validate(),
+            Err(RegistryError::UnsupportedSchemaFormat(ref s)) if s == "0.9.0"
+        ));
+
+        for leading_zero in ["01.0.0", "1.01.0", "1.0.01"] {
+            let mut zero_fv = synthetic_recipe();
+            zero_fv.format_version = Some(leading_zero.to_string());
+            assert!(matches!(
+                zero_fv.validate(),
+                Err(RegistryError::UnsupportedSchemaFormat(_))
+            ));
+        }
+
+        let signer = ephemeral_test_signer(23);
+        let bundle = SignedRegistryBundle::sign_with_metadata(
+            "ga-stable-key",
+            "2026-12-15T00:00:00Z",
+            1,
+            Some("2028-01-01T00:00:00Z".to_string()),
+            &[v1_recipe, legacy_recipe],
+            &signer,
+        )
+        .expect("mixed v1 + v0.x bundle signs");
+        let bundle_json = bundle.to_pretty_json().expect("serializes");
+        let policy = RegistryTrustPolicy {
+            pinned_keys: vec![PinnedVerifyingKey {
+                key_id: "ga-stable-key".to_string(),
+                verifying_key_hex: signer.verifying_key().to_hex(),
+            }],
+            revoked_key_ids: Vec::new(),
+            min_bundle_version: 1,
+            min_issued_at_utc: None,
+            current_time_utc: Some("2026-12-15T12:00:00Z".to_string()),
+            allow_unpinned_custom_key: false,
+        };
+        let report = Registry::inspect_signed_bundle_compatibility(&bundle_json, None, &policy)
+            .expect("GA compatibility inspection succeeds");
+        assert_eq!(report.recipes_count, 2);
+        assert_eq!(report.versioned_recipes_count, 1);
+        assert_eq!(report.legacy_unversioned_recipes_count, 1);
+        assert_eq!(report.attested_recipes_count, 0);
+        assert!(report.backwards_compatible);
+
+        // Signed payload carrying v2.0.0 recipe inside raw recipes_json fails closed on verification.
+        let v2_raw_json = serde_json::to_string(&vec![v2_recipe]).expect("serialize v2 recipe");
+        let mut forged_v2_bundle = SignedRegistryBundle {
+            schema_version: super::REGISTRY_BUNDLE_SCHEMA_VERSION.to_string(),
+            key_id: "ga-stable-key".to_string(),
+            issued_at: "2026-12-15T00:00:00Z".to_string(),
+            bundle_version: 2,
+            expires_at: None,
+            recipes_json: v2_raw_json,
+            signature_hex: String::new(),
+        };
+        forged_v2_bundle.signature_hex = signer.sign_hex(&forged_v2_bundle.signing_payload());
+        let forged_v2_json = forged_v2_bundle.to_pretty_json().expect("serializes");
+        assert!(matches!(
+            Registry::inspect_signed_bundle_compatibility(&forged_v2_json, None, &policy),
+            Err(RegistryError::UnsupportedSchemaFormat(ref s)) if s == "2.0.0"
+        ));
+
+        // Bundle declaring expires_at fails closed when policy lacks current_time_utc.
+        let mut no_clock_policy = policy;
+        no_clock_policy.current_time_utc = None;
+        assert!(matches!(
+            Registry::inspect_signed_bundle_compatibility(&bundle_json, None, &no_clock_policy),
+            Err(RegistryError::ReplayOrExpired(_))
         ));
     }
 }
