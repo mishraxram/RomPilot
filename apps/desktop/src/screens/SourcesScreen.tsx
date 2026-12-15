@@ -268,6 +268,11 @@ export function SourcesScreen({
           {verifiedManifest && (
             <div className="notice notice-preview" style={{ marginTop: '0.65rem' }}>
               <div className="pills-row" style={{ marginTop: 0 }}>
+                <span className="badge">
+                  {t(locale, 'sourcesMaintainerSignedBy')}{' '}
+                  {verifiedManifest.verified.publisher_id} —{' '}
+                  {t(locale, 'sourcesMaintainerNotSafeSuffix')}
+                </span>
                 <span className="pill">{verifiedManifest.verified.channel_handle}</span>
                 <span className="pill">Key: {verifiedManifest.verified.key_id}</span>
                 <span className="pill">Tier: {verifiedManifest.verified.trust_tier}</span>

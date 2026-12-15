@@ -26,7 +26,8 @@ pub use http_client::{
     MAX_SOURCE_REDIRECT_HOPS,
 };
 pub use telegram_path_b::{
-    PublisherPayload, PublisherTrustPolicy, SignedPublisherManifest, VerifiedPublisherManifest,
+    validate_no_telegram_scraping_url, validate_publisher_payload, PublisherPayload,
+    PublisherTrustPolicy, SignedPublisherManifest, VerifiedPublisherManifest,
     PUBLISHER_MANIFEST_DOMAIN_TAG, PUBLISHER_MANIFEST_SCHEMA_VERSION,
 };
 

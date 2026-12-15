@@ -2930,6 +2930,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "signer"
+version = "0.0.1"
+dependencies = [
+ "ed25519-dalek",
+ "registry",
+ "serde",
+ "serde_json",
+ "sources",
+ "thiserror 2.0.21",
+ "vault",
+]
+
+[[package]]
 name = "sim"
 version = "0.0.1"
 dependencies = [

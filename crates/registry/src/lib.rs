@@ -899,7 +899,8 @@ pub fn parse_rfc3339_utc_components(raw: &str) -> Result<(u16, u8, u8, u8, u8, u
     parse_rfc3339_utc(raw)
 }
 
-fn validate_recipe_collection(recipes: &[DeviceRecipe]) -> Result<(), RegistryError> {
+/// Validates a slice of device recipes and rejects duplicate codenames.
+pub fn validate_recipe_collection(recipes: &[DeviceRecipe]) -> Result<(), RegistryError> {
     let mut seen_codenames = BTreeSet::new();
     for recipe in recipes {
         recipe.validate()?;
@@ -956,7 +957,8 @@ fn is_safe_image_filename(name: &str) -> bool {
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-'))
 }
 
-fn validate_bundle_metadata(
+/// Validates signed registry bundle metadata (`key_id`, UTC `issued_at`/`expires_at`, and version).
+pub fn validate_bundle_metadata(
     key_id: &str,
     issued_at: &str,
     bundle_version: u64,

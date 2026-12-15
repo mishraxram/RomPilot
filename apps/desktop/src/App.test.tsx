@@ -1000,6 +1000,7 @@ describe('App (Step 1 Stabilize UI)', () => {
     );
     fireEvent.click(screen.getByRole('button', { name: 'Verify Signed Maintainer Manifest' }));
     await waitFor(() => expect(screen.getByText('@alice_bluejay')).toBeInTheDocument());
+    expect(screen.getByText(/Signed by alice — NOT vouched safe/i)).toBeInTheDocument();
     expect(
       screen.getByText(/Claim \(NOT verified by RomPilot\): Booted cleanly/i),
     ).toBeInTheDocument();

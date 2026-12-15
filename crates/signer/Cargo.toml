@@ -1,0 +1,23 @@
+[package]
+name = "signer"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[lib]
+name = "signer"
+path = "src/lib.rs"
+
+[[bin]]
+name = "rompilot-signer"
+path = "src/main.rs"
+
+[dependencies]
+ed25519-dalek.workspace = true
+registry.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sources.workspace = true
+thiserror.workspace = true
+vault.workspace = true

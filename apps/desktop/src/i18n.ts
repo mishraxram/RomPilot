@@ -53,6 +53,8 @@ export interface TranslationDictionary {
   sourcesTelegramHelp: string;
   sourcesTelegramManifestLabel: string;
   sourcesTelegramVerifyButton: string;
+  sourcesMaintainerSignedBy: string;
+  sourcesMaintainerNotSafeSuffix: string;
   diagnosticsHeading: string;
   rehearsalHeading: string;
   lifelineHeading: string;
@@ -165,6 +167,8 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
       'Path A: Download files in your own Telegram app and drop them into Step 3 below. Path B: Verify an opt-in maintainer-signed rompilot.json manifest against pinned publisher keys. Path C (user client) is disabled.',
     sourcesTelegramManifestLabel: 'Signed Maintainer Manifest JSON (rompilot.json)',
     sourcesTelegramVerifyButton: 'Verify Signed Maintainer Manifest',
+    sourcesMaintainerSignedBy: 'Signed by',
+    sourcesMaintainerNotSafeSuffix: 'NOT vouched safe',
     diagnosticsHeading: 'Opt-In Offline Diagnostics & Incident Triage (OFF by Default)',
     rehearsalHeading: 'Simulator Only — Rehearsal Planner, Journal & Fault Injection',
     lifelineHeading: 'Simulator Only — USB Stock Restore (Not Implemented on Hardware)',
@@ -284,6 +288,8 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
       'पथ A: Telegram से फ़ाइल डाउनलोड कर नीचे चरण 3 में डालें। पथ B: पिन की गई पब्लिशर कुंजी से हस्ताक्षरित rompilot.json सत्यापित करें। पथ C अक्षम है।',
     sourcesTelegramManifestLabel: 'हस्ताक्षरित अनुरक्षक मैनिफ़ेस्ट JSON (rompilot.json)',
     sourcesTelegramVerifyButton: 'हस्ताक्षरित अनुरक्षक मैनिफ़ेस्ट सत्यापित करें',
+    sourcesMaintainerSignedBy: 'हस्ताक्षरकर्ता:',
+    sourcesMaintainerNotSafeSuffix: 'सुरक्षित होने की गारंटी नहीं',
     diagnosticsHeading: 'ऑप्ट-इन ऑफ़लाइन डायग्नोस्टिक्स व इन्सिडेंट प्लेबुक (डिफ़ॉल्ट बंद)',
     rehearsalHeading: 'केवल सिम्युलेटर — रिहर्सल योजना, जर्नल व फ़ॉल्ट परीक्षण',
     lifelineHeading: 'केवल सिम्युलेटर — USB स्टॉक रिस्टोर (हार्डवेयर पर अभी लागू नहीं)',
