@@ -1,7 +1,21 @@
 import { type FormEvent, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import {
+  AlertTriangleIcon,
+  CheckCircleIcon,
+  CopyIcon,
+  ExternalLinkIcon,
+  SearchIcon,
+  ShieldCheckIcon,
+} from '../components/Icons';
 import { t, type UiLocale } from '../i18n';
-import { hasTauriRuntime, toErrorMessage } from '../preview';
+import {
+  copyTextToClipboard,
+  formatBytesDisplay,
+  hasTauriRuntime,
+  shortDigest,
+  toErrorMessage,
+} from '../preview';
 import type {
   AggregatedSearchReport,
   RomSourceBuild,
@@ -41,6 +55,7 @@ export function SourcesScreen({
   const [searchReport, setSearchReport] = useState<AggregatedSearchReport | null>(null);
   const [downloadStatus, setDownloadStatus] = useState<string | null>(null);
   const [downloadingUrl, setDownloadingUrl] = useState<string | null>(null);
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
 
   const [manifestJsonInput, setManifestJsonInput] = useState('');
   const [publisherKeyInput, setPublisherKeyInput] = useState('');
@@ -58,6 +73,7 @@ export function SourcesScreen({
     setSearchReport(null);
     setSearchError(null);
     setDownloadStatus(null);
+    setCopyStatus(null);
     setManifestError(null);
     setVerifiedManifest(null);
   }
@@ -73,6 +89,7 @@ export function SourcesScreen({
     setIsSearching(true);
     setSearchError(null);
     setDownloadStatus(null);
+    setCopyStatus(null);
 
     if (!hasTauriRuntime()) {
       setSearchReport(null);
@@ -117,7 +134,7 @@ export function SourcesScreen({
         expectedBytes: build.size,
       });
       setDownloadStatus(
-        `Verified download (${dl.bytes} bytes, SHA-256 ${dl.sha256.slice(0, 12)}…) staged into Drop & Check below.`,
+        `Verified download (${formatBytesDisplay(dl.bytes)}, SHA-256 ${shortDigest(dl.sha256)}) staged into Drop & Check.`,
       );
       onPrefillDropCheck({
         filePath: dl.verified_path,
@@ -168,13 +185,30 @@ export function SourcesScreen({
 
   return (
     <section className="card" aria-labelledby="rom-sources-heading">
-      <h2 id="rom-sources-heading">{t(locale, 'sourcesHeading')}</h2>
+      <div className="section-header-row">
+        <h2 id="rom-sources-heading">
+          <SearchIcon size={17} />
+          <span>{t(locale, 'sourcesHeading')}</span>
+        </h2>
+        {scannedCodename && (
+          <button
+            type="button"
+            className="secondary-button button-sm"
+            onClick={() => setCodenameInput(scannedCodename)}
+          >
+            {t(locale, 'useScannedCodenameButton')} ({scannedCodename})
+          </button>
+        )}
+      </div>
       <p className="panel-hint">{t(locale, 'sourcesSubtitle')}</p>
       <p className="notice notice-preview">{t(locale, 'sourcesRuleNotice')}</p>
 
-      <div className="pairing-layout" style={{ marginTop: '0.85rem' }}>
+      <div className="pairing-layout" style={{ marginTop: '0.9rem' }}>
         <div className="pairing-panel">
-          <h3>Official Discovery Feeds (1–4)</h3>
+          <h3>
+            <SearchIcon size={15} />
+            <span>Official Discovery Feeds (1–4)</span>
+          </h3>
           <form className="pairing-form" onSubmit={(e) => void handleSearchSources(e)}>
             <label className="field-label" htmlFor="sources-codename-input">
               {t(locale, 'sourcesCodenameLabel')}
@@ -189,7 +223,7 @@ export function SourcesScreen({
             </label>
             <label
               className="field-label"
-              style={{ flexDirection: 'row', alignItems: 'center', gap: '0.5rem' }}
+              style={{ flexDirection: 'row', alignItems: 'center', gap: '0.5rem', cursor: 'pointer' }}
             >
               <input
                 type="checkbox"
@@ -200,25 +234,29 @@ export function SourcesScreen({
             </label>
             <div className="actions-row">
               <button type="submit" className="primary-button" disabled={isSearching}>
-                {isSearching ? t(locale, 'sourcesSearchingButton') : t(locale, 'sourcesSearchButton')}
+                <SearchIcon size={15} />
+                <span>{isSearching ? t(locale, 'sourcesSearchingButton') : t(locale, 'sourcesSearchButton')}</span>
               </button>
             </div>
           </form>
 
           {searchError && (
-            <p className="notice notice-error" role="alert" style={{ marginTop: '0.65rem' }}>
+            <p className="notice notice-error" role="alert" style={{ marginTop: '0.7rem' }}>
               {searchError}
             </p>
           )}
           {downloadStatus && (
-            <p className="notice notice-tauri" style={{ marginTop: '0.65rem' }}>
+            <p className="notice notice-tauri" style={{ marginTop: '0.7rem' }}>
               {downloadStatus}
             </p>
           )}
         </div>
 
         <div className="pairing-panel">
-          <h3>{t(locale, 'sourcesTelegramHeading')}</h3>
+          <h3>
+            <ShieldCheckIcon size={15} />
+            <span>{t(locale, 'sourcesTelegramHeading')}</span>
+          </h3>
           <p className="panel-hint" style={{ marginTop: 0 }}>
             {t(locale, 'sourcesTelegramHelp')}
           </p>
@@ -237,9 +275,9 @@ export function SourcesScreen({
             <label
               className="field-label"
               htmlFor="telegram-publisher-key"
-              style={{ marginTop: '0.5rem' }}
+              style={{ marginTop: '0.55rem' }}
             >
-              Dev-Override Publisher Key (Unpinned — dev-key-override only)
+              Optional Dev-Override Publisher Key (64 hex chars; rejected in release)
               <input
                 id="telegram-publisher-key"
                 type="text"
@@ -266,32 +304,35 @@ export function SourcesScreen({
             </p>
           )}
           {verifiedManifest && (
-            <div className="notice notice-preview" style={{ marginTop: '0.65rem' }}>
+            <div className="notice notice-preview" style={{ marginTop: '0.75rem' }}>
               <div className="pills-row" style={{ marginTop: 0 }}>
-                <span className="badge">
-                  {t(locale, 'sourcesMaintainerSignedBy')}{' '}
-                  {verifiedManifest.verified.publisher_id} —{' '}
-                  {t(locale, 'sourcesMaintainerNotSafeSuffix')}
+                <span className="badge badge-warn">
+                  <AlertTriangleIcon size={13} />
+                  <span>
+                    {t(locale, 'sourcesMaintainerSignedBy')}{' '}
+                    {verifiedManifest.verified.publisher_id} —{' '}
+                    {t(locale, 'sourcesMaintainerNotSafeSuffix')}
+                  </span>
                 </span>
                 <span className="pill">{verifiedManifest.verified.channel_handle}</span>
                 <span className="pill">Key: {verifiedManifest.verified.key_id}</span>
                 <span className="pill">Tier: {verifiedManifest.verified.trust_tier}</span>
               </div>
-              <p className="verdict-why" style={{ marginTop: '0.35rem' }}>
+              <p className="verdict-why" style={{ marginTop: '0.45rem' }}>
                 <strong>
                   {verifiedManifest.verified.build.project} {verifiedManifest.verified.build.version}
                 </strong>{' '}
                 — {verifiedManifest.discovery_notice}
               </p>
               {verifiedManifest.verified.build.unverified_claim && (
-                <p className="notice notice-error" style={{ marginTop: '0.45rem' }}>
+                <p className="notice notice-error" style={{ marginTop: '0.5rem' }}>
                   {verifiedManifest.verified.build.unverified_claim}
                 </p>
               )}
-              <div className="actions-row" style={{ marginTop: '0.5rem' }}>
+              <div className="actions-row" style={{ marginTop: '0.6rem' }}>
                 <button
                   type="button"
-                  className="secondary-button"
+                  className="primary-button button-sm"
                   onClick={() => void handleDownloadAndSendToCheck(verifiedManifest.verified.build)}
                   disabled={downloadingUrl !== null}
                 >
@@ -303,27 +344,30 @@ export function SourcesScreen({
         </div>
       </div>
 
+      {copyStatus && <p className="panel-hint" style={{ marginBottom: 0 }}>{copyStatus}</p>}
+
       {searchReport && (
-        <div style={{ marginTop: '0.9rem' }} aria-live="polite">
+        <div style={{ marginTop: '1rem' }} aria-live="polite">
           <div className="pills-row" style={{ marginTop: 0 }}>
             <span className="pill">Codename: {searchReport.codename}</span>
-            <span className="pill">Discovered Builds: {searchReport.total_builds}</span>
+            <span className="pill pill-safe">Discovered Builds: {searchReport.total_builds}</span>
             {searchReport.unavailable_sources > 0 && (
-              <span className="pill">
+              <span className="pill pill-warn">
                 Unavailable Sources: {searchReport.unavailable_sources}
               </span>
             )}
           </div>
 
-          <div className="oracle-grid" style={{ marginTop: '0.7rem' }}>
+          <div className="oracle-grid" style={{ marginTop: '0.75rem' }}>
             {searchReport.connectors.map((conn) => {
               if (conn.status === 'unavailable') {
                 return (
                   <div className="pairing-panel" key={conn.source_id}>
-                    <h3>
-                      {conn.source_name} — <span className="badge">Unavailable</span>
-                    </h3>
-                    <p className="notice notice-error" role="alert" style={{ marginTop: '0.4rem' }}>
+                    <div className="section-header-row">
+                      <h3>{conn.source_name}</h3>
+                      <span className="badge badge-warn">Unavailable</span>
+                    </div>
+                    <p className="notice notice-error" role="alert" style={{ marginTop: '0.5rem' }}>
                       Source unavailable (never shown as &ldquo;no ROM&rdquo;): {conn.reason}
                     </p>
                   </div>
@@ -333,12 +377,19 @@ export function SourcesScreen({
               if (conn.status === 'official_link_only') {
                 return (
                   <div className="pairing-panel" key={conn.source_id}>
-                    <h3>
-                      {conn.source_name} — <span className="pill">Official Installer Link</span>
-                    </h3>
+                    <div className="section-header-row">
+                      <h3>{conn.source_name}</h3>
+                      <span className="pill">
+                        <ExternalLinkIcon size={12} />
+                        <span>Official Installer Link</span>
+                      </span>
+                    </div>
                     <p className="panel-hint">{conn.summary}</p>
                     <p className="qr-meta">
-                      Installer URL: <code>{conn.installer_url}</code>
+                      Installer URL:{' '}
+                      <a href={conn.installer_url} target="_blank" rel="noreferrer noopener">
+                        <code>{conn.installer_url}</code>
+                      </a>
                     </p>
                     <p className="panel-hint" style={{ marginBottom: 0 }}>
                       {conn.signing_note}
@@ -349,36 +400,65 @@ export function SourcesScreen({
 
               return (
                 <div className="pairing-panel" key={conn.source_id}>
-                  <h3>
-                    {conn.source_name}{' '}
-                    <span className="pill">
-                      {conn.builds.length} build(s)
-                      {conn.cached ? ' · cached' : ''}
+                  <div className="section-header-row">
+                    <h3>{conn.source_name}</h3>
+                    <span className={conn.builds.length > 0 ? 'pill pill-safe' : 'pill'}>
+                      {conn.builds.length > 0 && <CheckCircleIcon size={12} />}
+                      <span>
+                        {conn.builds.length} build(s)
+                        {conn.cached ? ' · cached' : ''}
+                      </span>
                     </span>
-                  </h3>
+                  </div>
                   {conn.builds.length === 0 ? (
-                    <p className="panel-hint">
+                    <p className="panel-hint" style={{ marginBottom: 0 }}>
                       Upstream feed responded cleanly with 0 listed builds for {searchReport.codename}.
                     </p>
                   ) : (
-                    <ul className="evidence-list">
+                    <ul className="build-card-list">
                       {conn.builds.slice(0, 3).map((b) => (
-                        <li key={b.url}>
-                          <div>
+                        <li className="build-card" key={b.url}>
+                          <div className="section-header-row" style={{ marginBottom: 0 }}>
                             <strong>
                               {b.project} {b.version}
                             </strong>
-                            {b.android ? ` (Android ${b.android})` : ''} —{' '}
-                            <code>{b.filename}</code>
+                            <div className="pills-row" style={{ marginTop: 0 }}>
+                              {b.android && <span className="pill">Android {b.android}</span>}
+                              {b.size !== null && (
+                                <span className="pill">{formatBytesDisplay(b.size)}</span>
+                              )}
+                            </div>
                           </div>
                           <div className="qr-meta">
-                            SHA-256: <code>{b.sha256 ?? 'Not provided in feed'}</code>
+                            <code>{b.filename}</code>
                           </div>
-                          <div className="actions-row" style={{ marginTop: '0.35rem' }}>
+                          <div className="build-sha-row">
+                            <span>SHA-256:</span>
+                            <code title={b.sha256 ?? undefined}>
+                              {b.sha256 ? shortDigest(b.sha256) : 'Not provided in feed'}
+                            </code>
                             {b.sha256 && (
                               <button
                                 type="button"
-                                className="secondary-button"
+                                className="secondary-button button-sm"
+                                onClick={() =>
+                                  void copyTextToClipboard(
+                                    b.sha256 ?? '',
+                                    `${b.filename} SHA-256`,
+                                    setCopyStatus,
+                                  )
+                                }
+                              >
+                                <CopyIcon size={12} />
+                                <span>{t(locale, 'copyLabel')}</span>
+                              </button>
+                            )}
+                          </div>
+                          <div className="actions-row" style={{ marginTop: '0.2rem' }}>
+                            {b.sha256 && (
+                              <button
+                                type="button"
+                                className="secondary-button button-sm"
                                 onClick={() =>
                                   onPrefillDropCheck({
                                     sourceUrl: b.url,
@@ -392,7 +472,7 @@ export function SourcesScreen({
                             {b.sha256 && b.size && (
                               <button
                                 type="button"
-                                className="secondary-button"
+                                className="primary-button button-sm"
                                 disabled={downloadingUrl !== null}
                                 onClick={() => void handleDownloadAndSendToCheck(b)}
                               >

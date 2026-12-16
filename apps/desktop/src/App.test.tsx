@@ -112,7 +112,10 @@ describe('App (Step 1 Stabilize UI)', () => {
       screen.getByText(/Android app data, system settings, accounts, and keystore secrets are NOT backed up/i),
     ).toBeInTheDocument();
     expect(
-      screen.queryByText(/Developer Mode — Simulator Only/i),
+      screen.queryByRole('tab', { name: /Simulator \(Dev\)/i }),
+    ).not.toBeInTheDocument();
+    expect(
+      screen.queryByRole('heading', { name: /Developer Mode — Simulator Only/i }),
     ).not.toBeInTheDocument();
     expect(
       screen.queryByRole('button', { name: 'Run Simulator Scout Scan' }),
@@ -450,6 +453,7 @@ describe('App (Step 1 Stabilize UI)', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Scan Selected Device' }));
     await screen.findByText('Commands Executed: 5');
 
+    fireEvent.click(screen.getByRole('tab', { name: /4\. Trust & Verify/i }));
     fireEvent.change(screen.getByLabelText('Signed Registry Bundle JSON'), {
       target: { value: '{"schema_version":"rompilot.registry.v1"}' },
     });
@@ -539,6 +543,7 @@ describe('App (Step 1 Stabilize UI)', () => {
       screen.getByRole('heading', { name: /रीड-ऑनली क्षमताएँ और स्पष्ट सीमाएँ/i }),
     ).toBeInTheDocument();
 
+    fireEvent.click(screen.getByRole('tab', { name: /5\. सहायता व लॉग/i }));
     fireEvent.click(screen.getByRole('button', { name: 'Preview Opt-In Diagnostics Bundle' }));
     expect(
       await screen.findByText(/Opt-in consent is OFF by default/i),
@@ -574,18 +579,30 @@ describe('App (Step 1 Stabilize UI)', () => {
 
     fireEvent.click(devToggle);
     expect(devToggle).toBeChecked();
+    const simTab = screen.getByRole('tab', { name: /Simulator \(Dev\)/i });
+    fireEvent.click(simTab);
     expect(
       await screen.findByRole('heading', { name: /Developer Mode — Simulator Only/i }),
     ).toBeInTheDocument();
 
     fireEvent.click(screen.getByRole('button', { name: 'Run Oracle Scenario' }));
-    expect(await screen.findByText('Verdict: Supported')).toBeInTheDocument();
+    expect(await screen.findByText('Simulated Verdict: Supported')).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('button', { name: 'Open in Trust & Verify' }));
+    expect(screen.getByRole('tab', { name: /4\. Trust & Verify/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
+    expect(screen.getByText('Verdict: Supported')).toBeInTheDocument();
+    fireEvent.click(simTab);
 
     fireEvent.click(screen.getByRole('button', { name: 'Run Full Fault Matrix' }));
     expect(await screen.findByText('Matrix: 20/20 passed')).toBeInTheDocument();
 
     fireEvent.click(devToggle);
     expect(devToggle).not.toBeChecked();
+    expect(
+      screen.queryByRole('tab', { name: /Simulator \(Dev\)/i }),
+    ).not.toBeInTheDocument();
     expect(
       screen.queryByRole('heading', { name: /Developer Mode — Simulator Only/i }),
     ).not.toBeInTheDocument();
@@ -830,14 +847,17 @@ describe('App (Step 1 Stabilize UI)', () => {
 
     render(<App />);
 
+    // Wait for USB device discovery first on Connect & Scan, verify Drop & Check starts disabled until scanned.
+    fireEvent.click(screen.getByRole('tab', { name: /3\. Drop & Check/i }));
     const inspectBtn = screen.getByRole('button', { name: 'Stage & Inspect Local File (Read-Only)' });
     expect(inspectBtn).toBeDisabled();
 
-    // Wait for USB device discovery & scan it cleanly.
+    fireEvent.click(screen.getByRole('tab', { name: /1\. Connect & Scan/i }));
     await waitFor(() =>
       expect(screen.getByRole('button', { name: 'Scan Selected Device' })).toBeEnabled(),
     );
     fireEvent.click(screen.getByRole('button', { name: 'Scan Selected Device' }));
+    fireEvent.click(screen.getByRole('tab', { name: /3\. Drop & Check/i }));
     await waitFor(() => expect(inspectBtn).toBeEnabled());
 
     fireEvent.change(screen.getByLabelText('Local ROM / .img / Add-on File Path'), {
@@ -973,6 +993,7 @@ describe('App (Step 1 Stabilize UI)', () => {
 
     render(<App />);
 
+    fireEvent.click(screen.getByRole('tab', { name: /2\. ROM Sources/i }));
     fireEvent.change(screen.getByLabelText('Source Lookup Codename'), {
       target: { value: 'bluejay' },
     });
@@ -981,11 +1002,16 @@ describe('App (Step 1 Stabilize UI)', () => {
     await waitFor(() =>
       expect(screen.getByText(/lineage-24\.0-bluejay-signed\.zip/i)).toBeInTheDocument(),
     );
+    expect(screen.getByText(/1\.34 GB/i)).toBeInTheDocument();
     expect(screen.getByText(/Source unavailable \(never shown as .no ROM.\)/i)).toBeInTheDocument();
     expect(screen.getByText('https://grapheneos.org/install/web')).toBeInTheDocument();
 
-    // Clicking "Use Hash in Drop & Check" populates Step 3's HTTPS URL & expected SHA-256 inputs.
+    // Clicking "Use Hash in Drop & Check" populates Step 3 & switches automatically to Drop & Check tab.
     fireEvent.click(screen.getByRole('button', { name: /Use Hash in Drop & Check/i }));
+    expect(screen.getByRole('tab', { name: /3\. Drop & Check/i })).toHaveAttribute(
+      'aria-selected',
+      'true',
+    );
     expect(
       (screen.getByLabelText(/Optional Official HTTPS Source URL/i) as HTMLInputElement).value,
     ).toBe('https://mirrorbits.lineageos.org/full/bluejay/20261212/lineage-24.0-bluejay-signed.zip');
@@ -993,7 +1019,8 @@ describe('App (Step 1 Stabilize UI)', () => {
       (screen.getByLabelText(/Optional Official Expected SHA-256/i) as HTMLInputElement).value,
     ).toBe(sampleSha);
 
-    // Telegram Path B signed manifest verifies & displays unverified maintainer claim explicitly.
+    // Returning to ROM Sources preserves state; Telegram Path B signed manifest shows maintainer badge.
+    fireEvent.click(screen.getByRole('tab', { name: /2\. ROM Sources/i }));
     fireEvent.change(
       screen.getByLabelText(/Signed Maintainer Manifest JSON/i),
       { target: { value: '{"schema_version":"rompilot.publisher.v1"}' } },
@@ -1004,5 +1031,56 @@ describe('App (Step 1 Stabilize UI)', () => {
     expect(
       screen.getByText(/Claim \(NOT verified by RomPilot\): Booted cleanly/i),
     ).toBeInTheDocument();
+  });
+
+  it('allows Drop & Check offline manual codename inspection without a connected phone while preserving state labels', async () => {
+    (window as unknown as { __TAURI_INTERNALS__?: Record<string, unknown> }).__TAURI_INTERNALS__ = {};
+    mockInvoke.mockImplementation(async (command: string): Promise<unknown> => {
+      if (command === 'get_runtime_mode') return baseRuntimeMode();
+      if (command === 'get_platform_tools_status') return unprovisionedToolsStatus();
+      if (command === 'discover_scout_devices') {
+        return { devices: [], merged_duplicates_count: 0, mdns_services: [], m_dns_error_or_note: null };
+      }
+      if (command === 'inspect_local_artifact') {
+        return {
+          report: {
+            trust_level: 'L1FitsUnknownOrigin',
+            trust_label: 'L1 Fits, unknown origin',
+            headline: 'L1 Fits, unknown origin: verified offline target match for pantera.',
+            may_flash_guided: false,
+            may_flash_expert_only: true,
+            artifact_kind: 'OtaZip',
+            staged_sha256: 'e'.repeat(64),
+            staged_bytes: 2048,
+            redacted_file_label: '<FILE>.zip',
+            device_row: { label: 'Device', status: 'Fit', detail: 'Matches offline target codename.' },
+            firmware_row: { label: 'Firmware', status: 'Inspected', detail: 'OTA parsed' },
+            rollback_row: { label: 'Rollback', status: 'Not Checked', detail: 'No phone SPL' },
+            origin_row: { label: 'Origin', status: 'Unknown Origin (L1)', detail: 'Unpinned' },
+            not_checked_row: { label: 'Not Checked', status: 'Honest Limits', detail: 'Malware' },
+            malware_notice: 'Malware notice',
+            expert_warning: 'Expert warning',
+            warnings: [],
+          },
+          share_markdown_export: '# Offline Target Check\n',
+        } satisfies DropCheckResultDto;
+      }
+      return null;
+    });
+
+    render(<App />);
+    fireEvent.click(screen.getByRole('tab', { name: /3\. Drop & Check/i }));
+    fireEvent.click(screen.getByRole('button', { name: /Offline Target \(No Phone Attached\)/i }));
+    const inspectBtn = screen.getByRole('button', { name: 'Stage & Inspect Local File (Read-Only)' });
+    expect(inspectBtn).toBeDisabled();
+
+    fireEvent.change(screen.getByLabelText(/Target Codename/i), { target: { value: 'pantera' } });
+    fireEvent.change(screen.getByLabelText('Local ROM / .img / Add-on File Path'), {
+      target: { value: '/tmp/rom.zip' },
+    });
+    expect(inspectBtn).toBeEnabled();
+    fireEvent.click(inspectBtn);
+
+    expect(await screen.findByText('Offline Manual Codename Only')).toBeInTheDocument();
   });
 });

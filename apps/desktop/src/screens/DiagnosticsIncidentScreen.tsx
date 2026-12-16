@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { ActivityIcon } from '../components/Icons';
 import { t, type UiLocale } from '../i18n';
 import {
   buildOfflinePreviewDiagnostics,
@@ -146,7 +147,10 @@ export function DiagnosticsIncidentScreen({
 
   return (
     <section className="card" aria-labelledby="diagnostics-heading">
-      <h2 id="diagnostics-heading">{t(locale, 'diagnosticsHeading')}</h2>
+      <h2 id="diagnostics-heading">
+        <ActivityIcon size={17} />
+        <span>{t(locale, 'diagnosticsHeading')}</span>
+      </h2>
 
       <div className="panel-block">
         <h3>Offline Opt-In Diagnostics Bundle (OFF by Default)</h3>

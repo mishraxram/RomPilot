@@ -1330,6 +1330,60 @@ export function exportTextFile(
   }
 }
 
+export function formatBytesDisplay(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) {
+    return '0 B';
+  }
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let value = bytes;
+  let unitIdx = 0;
+  while (value >= 1024 && unitIdx < units.length - 1) {
+    value /= 1024;
+    unitIdx += 1;
+  }
+  const formatted = unitIdx === 0 ? `${Math.trunc(value)}` : value.toFixed(value >= 100 ? 1 : 2);
+  const exact = bytes.toLocaleString('en-US');
+  return unitIdx === 0 ? `${exact} B` : `${formatted} ${units[unitIdx]} (${exact} bytes)`;
+}
+
+export function shortDigest(sha256: string): string {
+  const clean = sha256.trim();
+  if (clean.length <= 20) {
+    return clean;
+  }
+  return `${clean.slice(0, 10)}…${clean.slice(-10)}`;
+}
+
+export function buildManualTargetProfile(
+  codename: string,
+  model: string,
+  androidVersion: string,
+  securityPatch: string,
+): DeviceProfile {
+  const cleanCodename = codename.trim();
+  const cleanModel = model.trim() || cleanCodename;
+  const cleanAndroid = androidVersion.trim() || null;
+  const cleanPatch = securityPatch.trim() || null;
+  return {
+    codename: cleanCodename,
+    model: cleanModel,
+    sku: null,
+    android_version: cleanAndroid,
+    security_patch: cleanPatch,
+    bootloader_unlocked: null,
+    battery_percent: null,
+    ab_slots: null,
+    anti_rollback_index: null,
+    transport_mode: 'UsbAdb',
+    properties: {
+      'ro.product.device': cleanCodename,
+      'ro.product.model': cleanModel,
+      ...(cleanAndroid ? { 'ro.build.version.release': cleanAndroid } : {}),
+      ...(cleanPatch ? { 'ro.build.version.security_patch': cleanPatch } : {}),
+    },
+  };
+}
+
 export async function copyTextToClipboard(
   contents: string,
   label: string,

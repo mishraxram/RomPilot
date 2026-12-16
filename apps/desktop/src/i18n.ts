@@ -99,6 +99,27 @@ export interface TranslationDictionary {
   gaUpdaterCheckingButton: string;
   gaRegistryCheckButton: string;
   gaRegistryCheckingButton: string;
+  navConnectTab: string;
+  navSourcesTab: string;
+  navDropCheckTab: string;
+  navVerifyTab: string;
+  navDiagnosticsTab: string;
+  navSimulatorTab: string;
+  devicePillNone: string;
+  toolsPillReady: string;
+  toolsPillSetup: string;
+  dropCheckModeScanned: string;
+  dropCheckModeManual: string;
+  dropCheckManualCodenameLabel: string;
+  dropCheckManualModelLabel: string;
+  dropCheckManualAndroidLabel: string;
+  dropCheckManualPatchLabel: string;
+  dropCheckManualNotice: string;
+  useScannedCodenameButton: string;
+  openDropCheckCta: string;
+  openSourcesCta: string;
+  copyLabel: string;
+  copiedLabel: string;
 }
 
 export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
@@ -222,6 +243,28 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
     gaUpdaterCheckingButton: 'Verifying Update Manifest...',
     gaRegistryCheckButton: 'Check Registry 1.0.0 Compatibility',
     gaRegistryCheckingButton: 'Checking Registry Compatibility...',
+    navConnectTab: '1. Connect & Scan',
+    navSourcesTab: '2. ROM Sources',
+    navDropCheckTab: '3. Drop & Check',
+    navVerifyTab: '4. Trust & Verify',
+    navDiagnosticsTab: '5. Support & Logs',
+    navSimulatorTab: 'Simulator (Dev)',
+    devicePillNone: 'No Device Scanned',
+    toolsPillReady: 'Platform-Tools Ready',
+    toolsPillSetup: 'Setup Platform-Tools',
+    dropCheckModeScanned: 'Scanned Phone Target',
+    dropCheckModeManual: 'Offline Target (No Phone Attached)',
+    dropCheckManualCodenameLabel: 'Target Codename (required for offline check)',
+    dropCheckManualModelLabel: 'Target Model (optional)',
+    dropCheckManualAndroidLabel: 'Current Android Version (optional)',
+    dropCheckManualPatchLabel: 'Current Security Patch (optional)',
+    dropCheckManualNotice:
+      'Offline Target Mode: checking compatibility metadata only against a manually entered codename. Connect and scan your physical phone before relying on device state or future Step 5 installs.',
+    useScannedCodenameButton: 'Use Scanned Codename',
+    openDropCheckCta: 'Inspect a ROM in Drop & Check',
+    openSourcesCta: 'Browse Official ROM Sources',
+    copyLabel: 'Copy',
+    copiedLabel: 'Copied',
   },
   hi: {
     appSubtitle:
@@ -343,6 +386,28 @@ export const TRANSLATIONS: Record<UiLocale, TranslationDictionary> = {
     gaUpdaterCheckingButton: 'अपडेट सत्यापन जारी...',
     gaRegistryCheckButton: 'रजिस्ट्री 1.0.0 संगतता जाँचें',
     gaRegistryCheckingButton: 'रजिस्ट्री संगतता जाँच जारी...',
+    navConnectTab: '1. कनेक्ट और स्कैन',
+    navSourcesTab: '2. ROM स्रोत',
+    navDropCheckTab: '3. फ़ाइल जाँच (Drop & Check)',
+    navVerifyTab: '4. भरोसा व सत्यापन',
+    navDiagnosticsTab: '5. सहायता व लॉग',
+    navSimulatorTab: 'सिम्युलेटर (डेव)',
+    devicePillNone: 'कोई फ़ोन स्कैन नहीं हुआ',
+    toolsPillReady: 'Platform-Tools तैयार',
+    toolsPillSetup: 'Platform-Tools सेटअप शेष',
+    dropCheckModeScanned: 'स्कैन किया गया फ़ोन',
+    dropCheckModeManual: 'ऑफ़लाइन लक्ष्य (बिना फ़ोन जोड़े जाँचें)',
+    dropCheckManualCodenameLabel: 'लक्ष्य डिवाइस कोडनेम (आवश्यक)',
+    dropCheckManualModelLabel: 'लक्ष्य मॉडल (वैकल्पिक)',
+    dropCheckManualAndroidLabel: 'वर्तमान Android संस्करण (वैकल्पिक)',
+    dropCheckManualPatchLabel: 'सुरक्षा पैच तिथि (वैकल्पिक)',
+    dropCheckManualNotice:
+      'ऑफ़लाइन लक्ष्य मोड: यह केवल दर्ज किए गए कोडनेम से फ़ाइल की संगतता जाँचता है। वास्तविक स्थिति देखने हेतु फ़ोन जोड़कर स्कैन अवश्य करें।',
+    useScannedCodenameButton: 'स्कैन कोडनेम भरें',
+    openDropCheckCta: 'Drop & Check में ROM जाँचें',
+    openSourcesCta: 'आधिकारिक ROM स्रोत खोजें',
+    copyLabel: 'कॉपी करें',
+    copiedLabel: 'कॉपी हो गया',
   },
 };
 
