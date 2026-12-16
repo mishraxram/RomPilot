@@ -1,8 +1,18 @@
 import { type FormEvent, useCallback, useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import {
+  AlertTriangleIcon,
+  CheckCircleIcon,
+  CopyIcon,
+  ShieldCheckIcon,
+  UploadDropIcon,
+} from '../components/Icons';
 import { t, type UiLocale } from '../i18n';
 import {
+  buildManualTargetProfile,
+  copyTextToClipboard,
   DROP_CHECK_MALWARE_DISCLAIMER,
+  formatBytesDisplay,
   hasTauriRuntime,
   toErrorMessage,
   trustLevelBannerClass,
@@ -17,6 +27,8 @@ export interface DropCheckScreenProps {
   prefill?: DropCheckPrefill | null;
 }
 
+type TargetCheckMode = 'scanned' | 'manual';
+
 export function DropCheckScreen({
   locale,
   scanResult,
@@ -29,6 +41,13 @@ export function DropCheckScreen({
     scanResult?.data.report.profile.codename ?? null,
   );
   const [prevPrefillSeq, setPrevPrefillSeq] = useState<number>(0);
+
+  const [targetMode, setTargetMode] = useState<TargetCheckMode>('scanned');
+  const [manualCodename, setManualCodename] = useState('');
+  const [manualModel, setManualModel] = useState('');
+  const [manualAndroid, setManualAndroid] = useState('');
+  const [manualPatch, setManualPatch] = useState('');
+
   const [filePathInput, setFilePathInput] = useState('');
   const [sourceUrlInput, setSourceUrlInput] = useState('');
   const [expectedShaInput, setExpectedShaInput] = useState('');
@@ -38,6 +57,7 @@ export function DropCheckScreen({
   const [isInspecting, setIsInspecting] = useState(false);
   const [inspectError, setInspectError] = useState<string | null>(null);
   const [result, setResult] = useState<DropCheckResultDto | null>(null);
+  const [usedOfflineTarget, setUsedOfflineTarget] = useState(false);
   const [showSharePreview, setShowSharePreview] = useState(false);
   const [copyStatus, setCopyStatus] = useState<string | null>(null);
 
@@ -45,6 +65,9 @@ export function DropCheckScreen({
   if (prevResetCounter !== resetCounter || prevScanCodename !== currentCodename) {
     setPrevResetCounter(resetCounter);
     setPrevScanCodename(currentCodename);
+    if (currentCodename !== null) {
+      setTargetMode('scanned');
+    }
     setResult(null);
     setInspectError(null);
     setShowSharePreview(false);
@@ -59,9 +82,18 @@ export function DropCheckScreen({
     setInspectError(null);
   }
 
+  const effectiveProfile =
+    targetMode === 'scanned'
+      ? scanResult?.data.report.profile ?? null
+      : manualCodename.trim()
+        ? buildManualTargetProfile(manualCodename, manualModel, manualAndroid, manualPatch)
+        : null;
+
+  const canRunCheck = effectiveProfile !== null;
+
   const runInspection = useCallback(
     async (rawPath: string) => {
-      if (!scanResult) {
+      if (!effectiveProfile) {
         setInspectError(t(locale, 'dropCheckNeedsScanNotice'));
         return;
       }
@@ -87,26 +119,27 @@ export function DropCheckScreen({
       const trimmedUrl = sourceUrlInput.trim();
       const trimmedSha = expectedShaInput.trim();
       const trimmedPairedAndroid = pairedAndroidInput.trim();
-      const profile = scanResult.data.report.profile;
+      const offlineTargetFlag = targetMode === 'manual';
 
       try {
         const dto = await invoke<DropCheckResultDto>('inspect_local_artifact', {
           filePath: trimmedPath,
-          profile,
+          profile: effectiveProfile,
           officialSourceUrl: trimmedUrl || null,
           officialExpectedSha256: trimmedSha || null,
           pairedRom: trimmedPairedAndroid
             ? {
-                codename: profile.codename,
+                codename: effectiveProfile.codename,
                 android_version: trimmedPairedAndroid,
                 arch:
-                  profile.properties['ro.product.cpu.abi'] ??
-                  profile.properties['ro.product.cpu.abilist'] ??
+                  effectiveProfile.properties['ro.product.cpu.abi'] ??
+                  effectiveProfile.properties['ro.product.cpu.abilist'] ??
                   null,
               }
             : null,
           bundleJson: bundleJson.trim() || null,
         });
+        setUsedOfflineTarget(offlineTargetFlag);
         setResult(dto);
         setShowSharePreview(false);
       } catch (error: unknown) {
@@ -118,11 +151,12 @@ export function DropCheckScreen({
     },
     [
       bundleJson,
+      effectiveProfile,
       expectedShaInput,
       locale,
       pairedAndroidInput,
-      scanResult,
       sourceUrlInput,
+      targetMode,
     ],
   );
 
@@ -176,14 +210,6 @@ export function DropCheckScreen({
     void runInspection(filePathInput);
   }
 
-  async function handleCopyShareReport() {
-    if (!result) return;
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(result.share_markdown_export);
-      setCopyStatus('Copied redacted check report.');
-    }
-  }
-
   function handleDownloadShareReport() {
     if (!result) return;
     const blob = new Blob([result.share_markdown_export], {
@@ -211,25 +237,100 @@ export function DropCheckScreen({
 
   return (
     <section className="card" aria-labelledby="drop-check-heading">
-      <h2 id="drop-check-heading">{t(locale, 'dropCheckHeading')}</h2>
+      <div className="section-header-row">
+        <h2 id="drop-check-heading">
+          <ShieldCheckIcon size={17} />
+          <span>{t(locale, 'dropCheckHeading')}</span>
+        </h2>
+
+        <div className="mode-bar" role="group" aria-label="Target Profile Mode">
+          <button
+            type="button"
+            className={targetMode === 'scanned' ? 'mode-button mode-button-active' : 'mode-button'}
+            aria-pressed={targetMode === 'scanned'}
+            onClick={() => setTargetMode('scanned')}
+          >
+            {t(locale, 'dropCheckModeScanned')}
+            {scanResult ? ` (${scanResult.data.report.profile.codename})` : ''}
+          </button>
+          <button
+            type="button"
+            className={targetMode === 'manual' ? 'mode-button mode-button-active' : 'mode-button'}
+            aria-pressed={targetMode === 'manual'}
+            onClick={() => setTargetMode('manual')}
+          >
+            {t(locale, 'dropCheckModeManual')}
+          </button>
+        </div>
+      </div>
+
       <p className="panel-hint">{t(locale, 'dropCheckSubtitle')}</p>
       <p className="notice notice-preview">{DROP_CHECK_MALWARE_DISCLAIMER}</p>
 
-      {!scanResult && (
+      {targetMode === 'scanned' && !scanResult && (
         <p className="notice notice-preview" style={{ marginTop: '0.65rem' }}>
           {t(locale, 'dropCheckNeedsScanNotice')}
         </p>
       )}
 
+      {targetMode === 'manual' && (
+        <div className="pairing-panel" style={{ marginTop: '0.8rem' }}>
+          <p className="notice notice-tauri" style={{ marginTop: 0, marginBottom: '0.75rem' }}>
+            {t(locale, 'dropCheckManualNotice')}
+          </p>
+          <div className="pairing-layout">
+            <label className="field-label" htmlFor="drop-check-manual-codename">
+              {t(locale, 'dropCheckManualCodenameLabel')}
+              <input
+                id="drop-check-manual-codename"
+                type="text"
+                className="text-input"
+                value={manualCodename}
+                onChange={(e) => setManualCodename(e.target.value)}
+                placeholder="e.g. bluejay, panther, gta7lite"
+              />
+            </label>
+            <label className="field-label" htmlFor="drop-check-manual-model">
+              {t(locale, 'dropCheckManualModelLabel')}
+              <input
+                id="drop-check-manual-model"
+                type="text"
+                className="text-input"
+                value={manualModel}
+                onChange={(e) => setManualModel(e.target.value)}
+                placeholder="e.g. Pixel 6a"
+              />
+            </label>
+            <label className="field-label" htmlFor="drop-check-manual-android">
+              {t(locale, 'dropCheckManualAndroidLabel')}
+              <input
+                id="drop-check-manual-android"
+                type="text"
+                className="text-input"
+                value={manualAndroid}
+                onChange={(e) => setManualAndroid(e.target.value)}
+                placeholder="e.g. 15"
+              />
+            </label>
+            <label className="field-label" htmlFor="drop-check-manual-patch">
+              {t(locale, 'dropCheckManualPatchLabel')}
+              <input
+                id="drop-check-manual-patch"
+                type="text"
+                className="text-input"
+                value={manualPatch}
+                onChange={(e) => setManualPatch(e.target.value)}
+                placeholder="e.g. 2026-05-01"
+              />
+            </label>
+          </div>
+        </div>
+      )}
+
       <div
         role="region"
         aria-label="ROM Dropzone"
-        className="pairing-panel"
-        style={{
-          marginTop: '0.85rem',
-          borderStyle: 'dashed',
-          borderColor: isDragOver ? '#38bdf8' : '#334155',
-        }}
+        className={isDragOver ? 'dropzone-box dropzone-box-active' : 'dropzone-box'}
         onDragOver={(e) => {
           e.preventDefault();
           setIsDragOver(true);
@@ -240,9 +341,23 @@ export function DropCheckScreen({
           setIsDragOver(false);
         }}
       >
-        <p className="panel-hint" style={{ marginTop: 0 }}>
-          {t(locale, 'dropCheckZonePrompt')}
-        </p>
+        <div className="dropzone-hero">
+          <span className="dropzone-icon">
+            <UploadDropIcon size={22} />
+          </span>
+          <div>
+            <p className="panel-hint" style={{ margin: 0, color: '#e2e8f0', fontWeight: 500 }}>
+              {t(locale, 'dropCheckZonePrompt')}
+            </p>
+            <div className="pills-row" style={{ marginTop: '0.4rem' }}>
+              <span className="pill">OTA .zip</span>
+              <span className="pill">Fastboot .zip</span>
+              <span className="pill">Legacy .zip</span>
+              <span className="pill">Bare .img (L2/L3 Hash)</span>
+              <span className="pill">GApps / Add-on</span>
+            </div>
+          </div>
+        </div>
 
         <form className="pairing-form" onSubmit={handleSubmit}>
           <label className="field-label" htmlFor="drop-check-file-path">
@@ -299,9 +414,12 @@ export function DropCheckScreen({
             <button
               type="submit"
               className="primary-button"
-              disabled={isInspecting || !scanResult}
+              disabled={isInspecting || !canRunCheck}
             >
-              {isInspecting ? t(locale, 'dropCheckRunningButton') : t(locale, 'dropCheckRunButton')}
+              <UploadDropIcon size={15} />
+              <span>
+                {isInspecting ? t(locale, 'dropCheckRunningButton') : t(locale, 'dropCheckRunButton')}
+              </span>
             </button>
             {result && (
               <button
@@ -328,36 +446,70 @@ export function DropCheckScreen({
         )}
 
         {result && (
-          <div style={{ marginTop: '0.85rem' }}>
+          <div style={{ marginTop: '0.95rem' }}>
             <div className={trustLevelBannerClass(result.report.trust_level)}>
               <div className="pills-row" style={{ marginTop: 0 }}>
-                <span className="pill">{result.report.trust_label}</span>
+                <span className="pill">
+                  {result.report.may_flash_guided ? (
+                    <CheckCircleIcon size={12} />
+                  ) : (
+                    <AlertTriangleIcon size={12} />
+                  )}
+                  <span>{result.report.trust_label}</span>
+                </span>
                 <span className="pill">{result.report.artifact_kind}</span>
                 <span className="pill">{result.report.redacted_file_label}</span>
-                <span className="pill">
+                <span
+                  className={
+                    result.report.may_flash_guided
+                      ? 'pill pill-safe'
+                      : result.report.may_flash_expert_only
+                        ? 'pill pill-warn'
+                        : 'pill pill-danger'
+                  }
+                >
                   {result.report.may_flash_guided
                     ? 'Guided Lane Allowed (Step 5+)'
                     : result.report.may_flash_expert_only
                       ? 'Expert Lane Only (Unlocked + Stock Required)'
                       : 'Refused — No Override'}
                 </span>
+                {usedOfflineTarget && (
+                  <span className="pill pill-warn">Offline Manual Codename Only</span>
+                )}
               </div>
+
               <h3 className="verdict-headline">{result.report.headline}</h3>
-              <p className="qr-meta">
-                Staged SHA-256: <code>{result.report.staged_sha256}</code> ({result.report.staged_bytes}{' '}
-                bytes)
-              </p>
+              <div className="build-sha-row" style={{ marginTop: '0.4rem' }}>
+                <span>Staged SHA-256:</span>
+                <code className="hash-code">{result.report.staged_sha256}</code>
+                <span>· {formatBytesDisplay(result.report.staged_bytes)}</span>
+                <button
+                  type="button"
+                  className="secondary-button button-sm"
+                  onClick={() =>
+                    void copyTextToClipboard(
+                      result.report.staged_sha256,
+                      'Staged SHA-256',
+                      setCopyStatus,
+                    )
+                  }
+                >
+                  <CopyIcon size={12} />
+                  <span>{t(locale, 'copyLabel')}</span>
+                </button>
+              </div>
             </div>
 
             {result.report.expert_warning && (
-              <p className="notice notice-error" role="alert" style={{ marginTop: '0.65rem' }}>
+              <p className="notice notice-error" role="alert" style={{ marginTop: '0.7rem' }}>
                 {result.report.expert_warning}
               </p>
             )}
 
-            <dl className="scan-grid" style={{ marginTop: '0.75rem' }}>
+            <dl className="scorecard-grid">
               {rows.map((row) => (
-                <div className="scan-field" key={row.label}>
+                <div className="scorecard-row" key={row.label}>
                   <dt>
                     {row.label} — {row.status}
                   </dt>
@@ -377,10 +529,11 @@ export function DropCheckScreen({
               </div>
             )}
 
-            <div className="actions-row" style={{ marginTop: '0.75rem' }}>
+            <div className="actions-row" style={{ marginTop: '0.85rem' }}>
               <button
                 type="button"
                 className="secondary-button"
+                aria-expanded={showSharePreview}
                 onClick={() => setShowSharePreview((v) => !v)}
               >
                 {showSharePreview
@@ -392,13 +545,20 @@ export function DropCheckScreen({
                   <button
                     type="button"
                     className="secondary-button"
-                    onClick={() => void handleCopyShareReport()}
+                    onClick={() =>
+                      void copyTextToClipboard(
+                        result.share_markdown_export,
+                        'Redacted Drop Check Report',
+                        setCopyStatus,
+                      )
+                    }
                   >
-                    {t(locale, 'shareRedactedCopyButton')}
+                    <CopyIcon size={13} />
+                    <span>{t(locale, 'shareRedactedCopyButton')}</span>
                   </button>
                   <button
                     type="button"
-                    className="secondary-button"
+                    className="primary-button"
                     onClick={handleDownloadShareReport}
                   >
                     {t(locale, 'shareRedactedDownloadButton')}
@@ -412,7 +572,7 @@ export function DropCheckScreen({
               <pre
                 aria-label="Shareable Redacted Drop Check Preview"
                 className="export-preview"
-                style={{ marginTop: '0.6rem' }}
+                style={{ marginTop: '0.65rem' }}
               >
                 {result.share_markdown_export}
               </pre>

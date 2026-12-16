@@ -53,6 +53,7 @@ export interface DeveloperSimScreenProps {
     bundleJson?: string,
     keyHex?: string,
   ) => void;
+  onOpenVerdictTab?: () => void;
 }
 
 export function DeveloperSimScreen({
@@ -61,12 +62,14 @@ export function DeveloperSimScreen({
   runtimeMode,
   onSwitchRuntimeMode,
   onApplySimOracleOutcome,
+  onOpenVerdictTab,
 }: DeveloperSimScreenProps) {
   const useSimulator = runtimeMode === 'simulator';
   const tauriCompiledWithoutSim = hasTauriRuntime() && !runtimeInfo.dev_sim_enabled;
 
   const [selectedScenario, setSelectedScenario] = useState<SimOracleScenario>('supported');
   const [simOracleError, setSimOracleError] = useState<string | null>(null);
+  const [simOracleLastVerdict, setSimOracleLastVerdict] = useState<string | null>(null);
   const [isOracleBusy, setIsOracleBusy] = useState(false);
 
   const [vaultScenario, setVaultScenario] = useState<SimVaultScenario>('resumable_download');
@@ -125,6 +128,7 @@ export function DeveloperSimScreen({
     setSimOracleError(null);
     if (!hasTauriRuntime()) {
       const preview = buildOfflinePreviewOracle(selectedScenario);
+      setSimOracleLastVerdict(preview.assessment.verdict_kind);
       onApplySimOracleOutcome(selectedScenario, {
         source: 'browser-preview',
         scenarioLabel: selectedScenario,
@@ -141,6 +145,7 @@ export function DeveloperSimScreen({
       const outcome = await invoke<SimOracleOutcome>('run_sim_oracle_scenario', {
         scenario: selectedScenario,
       });
+      setSimOracleLastVerdict(outcome.assessment.verdict_kind);
       onApplySimOracleOutcome(
         selectedScenario,
         {
@@ -556,6 +561,22 @@ export function DeveloperSimScreen({
               <p className="notice notice-error" role="alert">
                 {simOracleError}
               </p>
+            )}
+            {simOracleLastVerdict && (
+              <div className="notice notice-tauri" style={{ marginTop: '0.65rem' }}>
+                <div className="section-header-row" style={{ marginBottom: 0 }}>
+                  <span className="pill">Simulated Verdict: {simOracleLastVerdict}</span>
+                  {onOpenVerdictTab && (
+                    <button
+                      type="button"
+                      className="secondary-button button-sm"
+                      onClick={onOpenVerdictTab}
+                    >
+                      Open in Trust &amp; Verify
+                    </button>
+                  )}
+                </div>
+              </div>
             )}
           </div>
 

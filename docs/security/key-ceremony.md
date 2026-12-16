@@ -64,7 +64,14 @@ Record the key IDs, public verifying hex strings, generation date, and storage c
 
 ## 4. Compile Public Keys Into RomPilot
 
-On your workstation repository checkout, update [`crates/registry/src/pinned_keys.rs`](../../crates/registry/src/pinned_keys.rs) with **only** the public IDs and 64-hex public verifying keys:
+On your workstation repository checkout, print the formatted pinned tuple directly from your offline `.pem` using the isolated [`crates/signer`](../../crates/signer/Cargo.toml) CLI (`rompilot-signer`, never shipped in desktop release binaries) and update [`crates/registry/src/pinned_keys.rs`](../../crates/registry/src/pinned_keys.rs) with **only** public IDs and 64-hex verifying keys:
+
+```bash
+cargo run --offline -p signer -- pubkey \
+  --key-file /dev/shm/rompilot-ceremony/registry-prod-v1.pem \
+  --key-id rompilot-registry-prod-v1 \
+  --rust-snippet
+```
 
 ```rust
 pub const PRODUCTION_REGISTRY_PINNED_KEYS: &[(&str, &str)] = &[
@@ -82,7 +89,60 @@ Verify that:
 
 ---
 
-## 5. Key Rotation & Emergency Revocation
+## 5. Sign & Verify Offline With `rompilot-signer`
+
+Keep all private `.pem`/raw key files strictly offline (`chmod 600`, inside `/dev/shm` RAM tmpfs). `rompilot-signer` validates payloads before signing and refuses symlinks or unpinned verification failures:
+
+```bash
+# Sign & verify a device recipe bundle (rompilot.registry.v1)
+cargo run --offline -p signer -- sign-registry \
+  --key-file /dev/shm/rompilot-ceremony/registry-prod-v1.pem \
+  --key-id rompilot-registry-prod-v1 \
+  --issued-at 2026-12-16T00:00:00Z \
+  --bundle-version 1 \
+  --recipes recipes.json \
+  --out registry.json
+cargo run --offline -p signer -- verify \
+  --kind registry \
+  --input registry.json \
+  --pubkey-file registry-prod-v1.pubhex
+
+# Sign & verify a release auto-update manifest (rompilot.update.v1)
+cargo run --offline -p signer -- sign-update \
+  --key-file /dev/shm/rompilot-ceremony/release-prod-v1.pem \
+  --key-id rompilot-release-prod-v1 \
+  --issued-at 2026-12-16T00:00:00Z \
+  --app-version 0.1.0 \
+  --channel stable \
+  --payload update-payload.json \
+  --out update.json
+cargo run --offline -p signer -- verify \
+  --kind update \
+  --input update.json \
+  --pubkey-file release-prod-v1.pubhex \
+  --current-app-version 0.0.1
+
+# Telegram Path B maintainer opt-in: sign rompilot.json after submitting your public key
+# (key_id + pubhex + @channel_handle only) via PR to PRODUCTION_PUBLISHER_PINNED_KEYS
+cargo run --offline -p signer -- sign-publisher \
+  --key-file /dev/shm/rompilot-ceremony/maintainer-k1.pem \
+  --key-id maintainer-k1 \
+  --publisher-id alice \
+  --channel-handle @alice_rom \
+  --issued-at 2026-12-16T00:00:00Z \
+  --expires-at 2026-12-30T00:00:00Z \
+  --payload publisher-payload.json \
+  --out rompilot.json
+cargo run --offline -p signer -- verify \
+  --kind publisher \
+  --input rompilot.json \
+  --pubkey-file maintainer-k1.pubhex \
+  --expected-codename bluejay
+```
+
+---
+
+## 6. Key Rotation & Emergency Revocation
 
 If a private key is ever suspected compromised or retired on schedule:
 1. Add the compromised/retired `key_id` to `PRODUCTION_REGISTRY_REVOKED_KEY_IDS` or `PRODUCTION_UPDATE_REVOKED_KEY_IDS` in [`crates/registry/src/pinned_keys.rs`](../../crates/registry/src/pinned_keys.rs) **immediately**.
