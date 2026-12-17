@@ -26,7 +26,10 @@ use serde::{Deserialize, Serialize};
 use std::fs::File;
 use std::path::Path;
 use thiserror::Error;
-use vault::{stage_file_for_inspection, VaultError, VerifiedFlashStage};
+use vault::{
+    stage_file_for_inspection, validate_https_allowlisted_url_with_suffixes, VaultError,
+    VerifiedFlashStage, DEFAULT_ALLOWED_DOWNLOAD_HOSTS,
+};
 
 /// Required plain-language honesty notice displayed on every Drop & Check result.
 pub const MALWARE_DISCLAIMER: &str =
@@ -112,6 +115,28 @@ pub struct VerifiedRegistryMatch {
     pub key_id: String,
     pub signature_verified: bool,
 }
+
+/// Official build hosts and mirrors: the known origins that can earn L2 (ADR D-011).
+/// shortcut: sourceforge.net and community mirrors are host-checked only, not per-project paths;
+/// tighten when L2 comes only from connector-fetched hashes.
+pub const KNOWN_SOURCE_HOSTS: &[&str] = &[
+    "download.lineageos.org",
+    "mirrorbits.lineageos.org",
+    "mirrors.ocf.berkeley.edu",
+    "mirror.accum.se",
+    "mirror.kumi.systems",
+    "lineageos.tetaneutral.net",
+    "ftp.fau.de",
+    "mirrors.dotsrc.org",
+    "lineageos.mirror.karneval.cz",
+    "mirror.selfnet.de",
+    "sourceforge.net",
+    "downloads.sourceforge.net",
+    "images.ecloud.global",
+];
+
+/// Explicit leading-dot subdomain suffixes allowed when resolving SourceForge mirror redirects.
+pub const KNOWN_SOURCE_SUFFIXES: &[&str] = &[".dl.sourceforge.net"];
 
 /// Caller-supplied proof that the exact staged `sha256` matched an official HTTPS hash source.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -263,8 +288,15 @@ fn check_verified_origin(request: &InspectRequest) -> (Option<(TrustLevel, Strin
     }
 
     if let Some(src) = &request.official_source_match {
-        let https_ok = src.source_url.trim().starts_with("https://");
-        if https_ok && src.expected_sha256.eq_ignore_ascii_case(&staged_sha) {
+        let hosts = [KNOWN_SOURCE_HOSTS, DEFAULT_ALLOWED_DOWNLOAD_HOSTS].concat();
+        let known_origin = validate_https_allowlisted_url_with_suffixes(
+            src.source_url.trim(),
+            &hosts,
+            KNOWN_SOURCE_SUFFIXES,
+        )
+        .is_ok();
+        let hash_ok = src.expected_sha256.eq_ignore_ascii_case(&staged_sha);
+        if known_origin && hash_ok {
             return (
                 Some((
                     TrustLevel::L2SourceMatched,
@@ -276,10 +308,18 @@ fn check_verified_origin(request: &InspectRequest) -> (Option<(TrustLevel, Strin
                 origin_warnings,
             );
         }
-        origin_warnings.push(
-            "Official HTTPS source hash did not match actual staged SHA-256 (edited or corrupted file); cannot grant L2."
-                .to_string(),
-        );
+        if !known_origin {
+            origin_warnings.push(
+                "Source URL is not a known official origin over HTTPS; cannot grant L2."
+                    .to_string(),
+            );
+        }
+        if !hash_ok {
+            origin_warnings.push(
+                "Official HTTPS source hash did not match actual staged SHA-256 (edited or corrupted file); cannot grant L2."
+                    .to_string(),
+            );
+        }
     }
 
     (None, origin_warnings)
