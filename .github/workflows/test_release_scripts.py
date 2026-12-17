@@ -82,6 +82,107 @@ class ReleaseNotesScriptTests(unittest.TestCase):
         self.assertIn("Windows: unsigned build", md)
         self.assertIn("openssl pkeyutl -verify", md)
 
+    def test_deduplicates_dev_to_main_prs_and_renders_contributors_and_thank_you(self) -> None:
+        prs = [
+            {
+                "number": 1,
+                "title": "feat: v0.0 Bedrock workspace",
+                "author": "virtual-atharvv",
+                "base": "main",
+                "head": "dev",
+                "merge_commit_sha": "c1",
+                "url": "https://github.com/virtual-atharvv/RomPilot/pull/1",
+                "merged_at": "2026-12-14T10:00:00Z",
+                "labels": ["safety-critical"],
+            },
+            {
+                "number": 36,
+                "title": "fix(inspect): require a known-origin host for L2 SourceMatched",
+                "author": "mishraxram",
+                "base": "dev",
+                "head": "fix/l2-known-origin",
+                "merge_commit_sha": "c36",
+                "url": "https://github.com/virtual-atharvv/RomPilot/pull/36",
+                "merged_at": "2026-12-17T10:52:20Z",
+                "labels": ["bug"],
+            },
+            {
+                "number": 40,
+                "title": "Dev",
+                "author": "virtual-atharvv",
+                "base": "main",
+                "head": "dev",
+                "merge_commit_sha": "c40",
+                "url": "https://github.com/virtual-atharvv/RomPilot/pull/40",
+                "merged_at": "2026-12-17T11:02:07Z",
+                "labels": [],
+            },
+            {
+                "number": 41,
+                "title": "feat(probe): add on-device read-only Scout app (CanIFlash)",
+                "author": "mishraxram",
+                "base": "dev",
+                "head": "feat/probe-android-scout",
+                "merge_commit_sha": "c41",
+                "url": "https://github.com/virtual-atharvv/RomPilot/pull/41",
+                "merged_at": "2026-12-17T11:15:23Z",
+                "labels": ["enhancement"],
+            },
+            {
+                "number": 42,
+                "title": "feat(probe): add on-device read-only Scout app (CanIFlash)",
+                "author": "virtual-atharvv",
+                "base": "main",
+                "head": "dev",
+                "merge_commit_sha": "c42",
+                "url": "https://github.com/virtual-atharvv/RomPilot/pull/42",
+                "merged_at": "2026-12-17T11:19:31Z",
+                "labels": ["enhancement"],
+            },
+        ]
+        deduped = gen.deduplicate_prs(prs)
+        nums = [p["number"] for p in deduped]
+        self.assertEqual(nums, [1, 36, 41])
+
+        highlights = gen.format_highlights_section(deduped, [], "RomPilot Nightly")
+        self.assertIn("## ✨ Highlights", highlights)
+        self.assertIn("Contributors: @mishraxram", highlights)
+        self.assertIn("Contributors: @virtual-atharvv", highlights)
+
+        contribs = gen.format_pr_highlights_and_contributors(
+            prs_in_range=deduped,
+            prior_prs=[prs[0]],
+            fallback_commits=[],
+            gh_repo="virtual-atharvv/RomPilot",
+            release_label="RomPilot Nightly",
+        )
+        self.assertIn("### 🔀 Pull Request Highlights", contribs)
+        self.assertIn("## 🆕 New Contributors", contribs)
+        self.assertIn("@mishraxram made their first contribution in https://github.com/virtual-atharvv/RomPilot/pull/36", contribs)
+        self.assertNotIn("@virtual-atharvv made their first contribution", contribs)
+        self.assertIn("## ❤️ Contributors", contribs)
+        self.assertIn("Thank you to everyone who contributed code", contribs)
+        self.assertIn("@mishraxram · @virtual-atharvv", contribs)
+
+    def test_strip_github_notes_footer_removes_incomplete_new_contributors_and_duplicate_prs(self) -> None:
+        raw = (
+            "## What's Changed\n"
+            "### Features\n"
+            "* feat(probe): CanIFlash by @mishraxram in https://github.com/virtual-atharvv/RomPilot/pull/41\n"
+            "* feat(probe): CanIFlash by @virtual-atharvv in https://github.com/virtual-atharvv/RomPilot/pull/42\n"
+            "### Docs, CI and maintenance\n"
+            "* Dev by @virtual-atharvv in https://github.com/virtual-atharvv/RomPilot/pull/40\n\n"
+            "## New Contributors\n"
+            "* @virtual-atharvv made their first contribution in https://github.com/virtual-atharvv/RomPilot/pull/1\n\n"
+            "**Full Changelog**: https://github.com/virtual-atharvv/RomPilot/commits/nightly\n"
+        )
+        cleaned = gen.strip_github_notes_footer(raw, [{"number": 41}])
+        self.assertIn("pull/41", cleaned)
+        self.assertNotIn("pull/42", cleaned)
+        self.assertNotIn("pull/40", cleaned)
+        self.assertNotIn("## New Contributors", cleaned)
+        self.assertNotIn("### Docs, CI and maintenance", cleaned)
+
 
 if __name__ == "__main__":
     unittest.main()
