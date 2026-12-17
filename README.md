@@ -135,6 +135,7 @@ Exit gates for every version are in [`roadmap.md`](roadmap.md).
 
 ```text
 apps/desktop/        Tauri shell + React UI
+apps/android-scout/  on-device read-only Scout app (CanIFlash), no permissions, offline
 crates/transport/    typed adb and fastboot calls, the only place processes start
 crates/probe/        builds the device profile and redacted scout/diagnostic reports
 crates/registry/     signed device and ROM recipes + revocable pinned key tables
