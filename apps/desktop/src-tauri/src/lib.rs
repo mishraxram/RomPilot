@@ -263,11 +263,20 @@ fn get_runtime_mode() -> RuntimeModeDto {
     }
 }
 
+/// Runs ADB/fastboot work off the UI thread; sync Tauri commands execute on the main thread.
+async fn run_blocking<T: Send + 'static>(
+    job: impl FnOnce() -> Result<T, String> + Send + 'static,
+) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(job)
+        .await
+        .map_err(|err| format!("Device worker failed: {err}"))?
+}
+
 /// Checks whether managed Google `platform-tools` (`adb`, `fastboot`) is installed and licensed.
 #[tauri::command]
-fn get_platform_tools_status(app: tauri::AppHandle) -> Result<PlatformToolsStatus, String> {
+async fn get_platform_tools_status(app: tauri::AppHandle) -> Result<PlatformToolsStatus, String> {
     let data_root = resolve_app_data_root(&app)?;
-    get_platform_tools_status_in_dir(&data_root)
+    run_blocking(move || get_platform_tools_status_in_dir(&data_root)).await
 }
 
 /// Downloads, SHA-256 verifies, and unpacks official Google `platform-tools` after SDK license consent.
@@ -321,12 +330,13 @@ fn generate_pairing_qr(
 
 /// Lists connected ADB devices and advertised mDNS endpoints in simulator or live read-only mode.
 #[tauri::command]
-fn discover_scout_devices(
+async fn discover_scout_devices(
     app: tauri::AppHandle,
     use_simulator: bool,
 ) -> Result<ScoutDiscoveryResponse, String> {
     let data_root = app.path().app_local_data_dir().ok();
-    discover_scout_devices_with_root(use_simulator, data_root.as_deref())
+    run_blocking(move || discover_scout_devices_with_root(use_simulator, data_root.as_deref()))
+        .await
 }
 
 fn discover_scout_devices_with_root(
@@ -405,7 +415,7 @@ fn run_discovery(
 
 /// Pairs with a wireless ADB endpoint using a 6-digit pairing code and connects via mDNS/endpoint.
 #[tauri::command]
-fn pair_wireless_with_code(
+async fn pair_wireless_with_code(
     app: tauri::AppHandle,
     endpoint: String,
     pairing_code: String,
@@ -413,13 +423,16 @@ fn pair_wireless_with_code(
     use_simulator: bool,
 ) -> Result<PairingOutcome, String> {
     let data_root = app.path().app_local_data_dir().ok();
-    pair_wireless_with_code_with_root(
-        endpoint,
-        pairing_code,
-        connect_endpoint,
-        use_simulator,
-        data_root.as_deref(),
-    )
+    run_blocking(move || {
+        pair_wireless_with_code_with_root(
+            endpoint,
+            pairing_code,
+            connect_endpoint,
+            use_simulator,
+            data_root.as_deref(),
+        )
+    })
+    .await
 }
 
 fn pair_wireless_with_code_with_root(
@@ -467,14 +480,17 @@ fn pair_wireless_with_code_with_root(
 
 /// Discovers a pairing service via mDNS matching `service_name` and pairs/connects wirelessly.
 #[tauri::command]
-fn pair_wireless_from_qr(
+async fn pair_wireless_from_qr(
     app: tauri::AppHandle,
     service_name: String,
     passcode: String,
     use_simulator: bool,
 ) -> Result<PairingOutcome, String> {
     let data_root = app.path().app_local_data_dir().ok();
-    pair_wireless_from_qr_with_root(service_name, passcode, use_simulator, data_root.as_deref())
+    run_blocking(move || {
+        pair_wireless_from_qr_with_root(service_name, passcode, use_simulator, data_root.as_deref())
+    })
+    .await
 }
 
 fn pair_wireless_from_qr_with_root(
@@ -511,7 +527,7 @@ fn pair_wireless_from_qr_with_root(
 
 /// Runs a read-only v0.1 Scout scan and returns the redacted report alongside JSON and Markdown.
 #[tauri::command]
-fn run_scout_scan(
+async fn run_scout_scan(
     app: tauri::AppHandle,
     target: Option<String>,
     transport_mode: Option<TransportMode>,
@@ -519,13 +535,16 @@ fn run_scout_scan(
     use_simulator: bool,
 ) -> Result<ScoutScanResultDto, String> {
     let data_root = app.path().app_local_data_dir().ok();
-    run_scout_scan_with_root(
-        target,
-        transport_mode,
-        pairing_method,
-        use_simulator,
-        data_root.as_deref(),
-    )
+    run_blocking(move || {
+        run_scout_scan_with_root(
+            target,
+            transport_mode,
+            pairing_method,
+            use_simulator,
+            data_root.as_deref(),
+        )
+    })
+    .await
 }
 
 fn run_scout_scan_with_root(
@@ -1481,12 +1500,15 @@ fn run_sim_rehearsal_matrix() -> Result<SimRehearsalMatrixReport, String> {
 
 /// Inspects attached USB bootloader/fastboot devices strictly read-only for v0.5 Lifeline.
 #[tauri::command]
-fn inspect_usb_fastboot_devices(
+async fn inspect_usb_fastboot_devices(
     app: tauri::AppHandle,
     use_simulator: bool,
 ) -> Result<UsbFastbootSnapshotDto, String> {
     let data_root = app.path().app_local_data_dir().ok();
-    inspect_usb_fastboot_devices_with_root(use_simulator, data_root.as_deref())
+    run_blocking(move || {
+        inspect_usb_fastboot_devices_with_root(use_simulator, data_root.as_deref())
+    })
+    .await
 }
 
 fn inspect_usb_fastboot_devices_with_root(
