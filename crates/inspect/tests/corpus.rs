@@ -754,6 +754,39 @@ set_progress(1.0);
     );
     assert_eq!(http_only.trust_level, TrustLevel::L1FitsUnknownOrigin);
 
+    // ADR D-011: L2 needs a known origin. A matching hash from any other HTTPS host stays L1.
+    for url in [
+        "https://evil.example/x",
+        "https://download.lineageos.org.evil.com/x",
+        "https://download.lineageos.org@evil.com/",
+        "https://evil.com/?u=download.lineageos.org",
+        "https://download.lineageos.org:8443/x",
+    ] {
+        let report = inspect_memory_bytes(
+            &dir,
+            "c03_unknown_origin.zip",
+            &valid_ota_v1,
+            dev.clone(),
+            None,
+            None,
+            Some(OfficialSourceHashMatch {
+                project: "LineageOS".to_string(),
+                version: "22.2".to_string(),
+                source_url: url.to_string(),
+                expected_sha256: valid_ota_sha.clone(),
+            }),
+        );
+        assert_eq!(report.trust_level, TrustLevel::L1FitsUnknownOrigin, "{url}");
+        assert!(!report.may_flash_guided, "{url}");
+        assert!(
+            report
+                .warnings
+                .iter()
+                .any(|w| w.contains("not a known official origin")),
+            "{url}"
+        );
+    }
+
     // Real Edify is_substring + ZIP directory entry handling.
     let mut dir_legacy = std::io::Cursor::new(Vec::new());
     {

@@ -1,19 +1,31 @@
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { CheckCircleIcon, CopyIcon, ExternalLinkIcon, ShieldCheckIcon } from '../components/Icons';
 import { t, type UiLocale } from '../i18n';
-import { defaultPreviewPlatformToolsStatus, hasTauriRuntime, toErrorMessage } from '../preview';
+import {
+  copyTextToClipboard,
+  defaultPreviewPlatformToolsStatus,
+  hasTauriRuntime,
+  toErrorMessage,
+} from '../preview';
 import type { PlatformToolsStatus, RuntimeModeDto } from '../types';
 
 export interface PlatformToolsBannerProps {
   locale: UiLocale;
   runtimeInfo: RuntimeModeDto;
+  onStatusChange?: (status: PlatformToolsStatus) => void;
 }
 
-export function PlatformToolsBanner({ locale, runtimeInfo }: PlatformToolsBannerProps) {
+export function PlatformToolsBanner({
+  locale,
+  runtimeInfo,
+  onStatusChange,
+}: PlatformToolsBannerProps) {
   const [status, setStatus] = useState<PlatformToolsStatus>(defaultPreviewPlatformToolsStatus);
   const [licenseAccepted, setLicenseAccepted] = useState(false);
   const [isInstalling, setIsInstalling] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
 
   useEffect(() => {
     if (!hasTauriRuntime()) {
@@ -24,6 +36,7 @@ export function PlatformToolsBanner({ locale, runtimeInfo }: PlatformToolsBanner
       .then((nextStatus) => {
         if (active && nextStatus && typeof nextStatus.revision === 'string') {
           setStatus(nextStatus);
+          onStatusChange?.(nextStatus);
           if (nextStatus.license_accepted) {
             setLicenseAccepted(true);
           }
@@ -33,17 +46,21 @@ export function PlatformToolsBanner({ locale, runtimeInfo }: PlatformToolsBanner
     return () => {
       active = false;
     };
-  }, []);
+  }, [onStatusChange]);
 
   async function handleRefreshStatus() {
     setError(null);
+    setCopyStatus(null);
     if (!hasTauriRuntime()) {
-      setStatus(defaultPreviewPlatformToolsStatus());
+      const next = defaultPreviewPlatformToolsStatus();
+      setStatus(next);
+      onStatusChange?.(next);
       return;
     }
     try {
       const nextStatus = await invoke<PlatformToolsStatus>('get_platform_tools_status');
       setStatus(nextStatus);
+      onStatusChange?.(nextStatus);
       if (nextStatus.license_accepted) {
         setLicenseAccepted(true);
       }
@@ -70,6 +87,7 @@ export function PlatformToolsBanner({ locale, runtimeInfo }: PlatformToolsBanner
         licenseAccepted: true,
       });
       setStatus(nextStatus);
+      onStatusChange?.(nextStatus);
     } catch (err: unknown) {
       setError(`Platform-tools install failed: ${toErrorMessage(err)}`);
     } finally {
@@ -79,40 +97,65 @@ export function PlatformToolsBanner({ locale, runtimeInfo }: PlatformToolsBanner
 
   return (
     <section className="card" aria-labelledby="platform-tools-heading">
-      <h2 id="platform-tools-heading">{t(locale, 'platformToolsHeading')}</h2>
+      <div className="section-header-row">
+        <h2 id="platform-tools-heading">
+          <ShieldCheckIcon size={17} />
+          <span>{t(locale, 'platformToolsHeading')}</span>
+        </h2>
 
-      <div className="pills-row" style={{ marginTop: 0 }}>
-        <span className="pill">App Version: {runtimeInfo.app_version}</span>
-        <span className="pill">
-          Platform-Tools ({status.revision}):{' '}
-          {status.installed ? 'Installed & Verified' : 'Not Installed'}
-        </span>
-        <span className="pill">
-          Release Keys:{' '}
-          {runtimeInfo.release_keys_provisioned ? 'Pinned' : 'Unprovisioned (Fail-Closed)'}
-        </span>
-        <span className="pill">
-          Simulator Build Feature:{' '}
-          {runtimeInfo.dev_sim_enabled ? 'Enabled (dev-sim)' : 'Compiled Out (Release Safe)'}
-        </span>
+        <div className="pills-row" style={{ marginTop: 0 }}>
+          <span className="pill">v{runtimeInfo.app_version}</span>
+          <span className={status.installed ? 'pill pill-safe' : 'pill pill-warn'}>
+            {status.installed && <CheckCircleIcon size={12} />}
+            <span>
+              Platform-Tools ({status.revision}):{' '}
+              {status.installed ? 'Installed & Verified' : 'Not Installed'}
+            </span>
+          </span>
+          <span className={runtimeInfo.release_keys_provisioned ? 'pill pill-safe' : 'pill'}>
+            Release Keys:{' '}
+            {runtimeInfo.release_keys_provisioned ? 'Pinned' : 'Unprovisioned (Fail-Closed)'}
+          </span>
+          <span className={runtimeInfo.dev_sim_enabled ? 'pill pill-warn' : 'pill pill-safe'}>
+            Simulator:{' '}
+            {runtimeInfo.dev_sim_enabled ? 'Enabled (dev-sim)' : 'Compiled Out (Release Safe)'}
+          </span>
+        </div>
       </div>
 
       {!runtimeInfo.release_keys_provisioned && (
-        <p className="notice notice-preview" style={{ marginTop: '0.65rem' }}>
-          Production registry &amp; release update public keys have not been committed yet (owner
-          key ceremony pending in <code>docs/security/key-ceremony.md</code>). Bundle verification
-          fails closed (<code>UnknownDevice</code>) until pinned public keys are compiled in.
-        </p>
+        <details className="disclosure-card" style={{ marginTop: '0.65rem' }}>
+          <summary className="disclosure-summary">
+            Production signing keys not yet provisioned (bundle evaluation stays fail-closed)
+          </summary>
+          <p className="panel-hint" style={{ marginBottom: 0, marginTop: '0.45rem' }}>
+            Production registry &amp; release update public keys await the repository owner&rsquo;s
+            offline key ceremony (<code>docs/security/key-ceremony.md</code> +{' '}
+            <code>crates/signer</code>). Registry bundle verification fails closed (
+            <code>UnknownDevice</code>) until pinned public keys are compiled in.
+          </p>
+        </details>
       )}
 
       {status.installed ? (
-        <div className="subblock" style={{ marginTop: '0.75rem' }}>
-          <p className="notice notice-live">
-            Google <code>platform-tools</code> verified locally under accepted{' '}
-            <code>android-sdk-license</code>. Subprocesses execute exclusively by canonical absolute
-            path.
-          </p>
-          <dl className="scan-grid">
+        <div className="subblock" style={{ marginTop: '0.7rem' }}>
+          <div className="actions-row" style={{ justifyContent: 'space-between', marginTop: 0 }}>
+            <span className="pill pill-safe">
+              <CheckCircleIcon size={13} />
+              <span>
+                Verified under <code>android-sdk-license</code> (canonical absolute paths only)
+              </span>
+            </span>
+            <button
+              type="button"
+              className="secondary-button button-sm"
+              onClick={() => void handleRefreshStatus()}
+              disabled={isInstalling}
+            >
+              Re-check Local Platform-Tools
+            </button>
+          </div>
+          <dl className="scan-grid" style={{ marginTop: '0.65rem' }}>
             <div className="scan-field">
               <dt>adb Binary</dt>
               <dd>
@@ -128,27 +171,37 @@ export function PlatformToolsBanner({ locale, runtimeInfo }: PlatformToolsBanner
             <div className="scan-field">
               <dt>adb SHA-256</dt>
               <dd>
-                <code className="hash-code">{status.adb_sha256 ?? 'Unavailable'}</code>
+                <div className="build-sha-row">
+                  <code className="hash-code">{status.adb_sha256 ?? 'Unavailable'}</code>
+                  {status.adb_sha256 && (
+                    <button
+                      type="button"
+                      className="secondary-button button-sm"
+                      onClick={() =>
+                        void copyTextToClipboard(
+                          status.adb_sha256 ?? '',
+                          'adb SHA-256',
+                          setCopyStatus,
+                        )
+                      }
+                    >
+                      <CopyIcon size={12} />
+                      <span>{t(locale, 'copyLabel')}</span>
+                    </button>
+                  )}
+                </div>
               </dd>
             </div>
           </dl>
-          <div className="actions-row" style={{ marginTop: '0.65rem' }}>
-            <button
-              type="button"
-              className="secondary-button"
-              onClick={() => void handleRefreshStatus()}
-              disabled={isInstalling}
-            >
-              Re-check Local Platform-Tools
-            </button>
-          </div>
+          {copyStatus && <p className="panel-hint" style={{ marginBottom: 0 }}>{copyStatus}</p>}
         </div>
       ) : (
-        <div className="subblock" style={{ marginTop: '0.75rem' }}>
-          <p className="panel-hint">
+        <div className="subblock" style={{ marginTop: '0.7rem' }}>
+          <p className="panel-hint" style={{ marginTop: 0 }}>
             {status.license_notice}{' '}
             <a href={status.license_terms_url} target="_blank" rel="noreferrer noopener">
-              Review Google Android SDK Terms ({status.license_terms_url})
+              Review Google Android SDK Terms ({status.license_terms_url}){' '}
+              <ExternalLinkIcon size={12} style={{ verticalAlign: 'text-bottom' }} />
             </a>
             .
           </p>
@@ -159,7 +212,7 @@ export function PlatformToolsBanner({ locale, runtimeInfo }: PlatformToolsBanner
               gap: '0.6rem',
               alignItems: 'flex-start',
               cursor: 'pointer',
-              marginTop: '0.6rem',
+              marginTop: '0.55rem',
             }}
           >
             <input
@@ -169,7 +222,7 @@ export function PlatformToolsBanner({ locale, runtimeInfo }: PlatformToolsBanner
             />
             <span>{t(locale, 'platformToolsLicenseLabel')}</span>
           </label>
-          <div className="actions-row" style={{ marginTop: '0.75rem' }}>
+          <div className="actions-row" style={{ marginTop: '0.7rem' }}>
             <button
               type="button"
               className="primary-button"

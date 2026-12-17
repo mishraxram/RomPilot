@@ -1,8 +1,11 @@
 import { type FormEvent, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
+import { CheckCircleIcon, CopyIcon, ShieldCheckIcon } from '../components/Icons';
 import { t, type UiLocale } from '../i18n';
 import {
   buildOfflinePreviewOracle,
+  copyTextToClipboard,
+  formatBytesDisplay,
   formatUnlockPolicy,
   hasTauriRuntime,
   toErrorMessage,
@@ -60,10 +63,12 @@ export function VerdictScreen({
   const [gaRegistryCompat, setGaRegistryCompat] = useState<RegistryCompatibilityReport | null>(null);
   const [gaVerifierError, setGaVerifierError] = useState<string | null>(null);
   const [isGaVerifying, setIsGaVerifying] = useState(false);
+  const [copyStatus, setCopyStatus] = useState<string | null>(null);
 
   if (prevResetCounter !== resetCounter) {
     setPrevResetCounter(resetCounter);
     setOracleError(null);
+    setCopyStatus(null);
   }
 
   async function handleEvaluateSignedRegistry() {
@@ -117,6 +122,7 @@ export function VerdictScreen({
     }
     setIsVaultBusy(true);
     setVaultError(null);
+    setCopyStatus(null);
     if (!hasTauriRuntime()) {
       setArtifactVerifyResult({
         verified: false,
@@ -208,7 +214,10 @@ export function VerdictScreen({
   return (
     <>
       <section className="card" aria-labelledby="oracle-heading">
-        <h2 id="oracle-heading">{t(locale, 'oracleHeading')}</h2>
+        <h2 id="oracle-heading">
+          <ShieldCheckIcon size={17} />
+          <span>{t(locale, 'oracleHeading')}</span>
+        </h2>
         <p className="panel-hint">
           Verifies an offline Ed25519-signed registry bundle exclusively against compiled-in pinned
           production public keys (invariants S1, S2, S3, S11). Unpinned keys are rejected in
@@ -251,7 +260,8 @@ export function VerdictScreen({
               onClick={() => void handleEvaluateSignedRegistry()}
               disabled={isOracleBusy || !scanResult}
             >
-              {isOracleBusy ? 'Verifying…' : 'Evaluate Scanned Device'}
+              <CheckCircleIcon size={15} />
+              <span>{isOracleBusy ? 'Verifying…' : 'Evaluate Scanned Device'}</span>
             </button>
           </div>
         </div>
@@ -275,7 +285,7 @@ export function VerdictScreen({
               <div className={verdictBannerClass(oracleView.dto.assessment.verdict_kind)}>
                 <div className="pills-row" style={{ marginTop: 0 }}>
                   <span className="pill">Verdict: {oracleView.dto.assessment.verdict_kind}</span>
-                  <span className="pill">
+                  <span className={oracleView.dto.assessment.registry_verified ? 'pill pill-safe' : 'pill pill-danger'}>
                     Registry Signature:{' '}
                     {oracleView.dto.assessment.registry_verified
                       ? `Verified${oracleView.dto.assessment.registry_key_id ? ` (${oracleView.dto.assessment.registry_key_id})` : ''}`
@@ -365,7 +375,10 @@ export function VerdictScreen({
       </section>
 
       <section className="card" aria-labelledby="vault-heading">
-        <h2 id="vault-heading">{t(locale, 'vaultHeading')}</h2>
+        <h2 id="vault-heading">
+          <CheckCircleIcon size={17} />
+          <span>{t(locale, 'vaultHeading')}</span>
+        </h2>
         <p className="notice notice-preview">{VAULT_BACKUP_LIMITATION_NOTICE}</p>
 
         <div className="oracle-grid" style={{ marginTop: '0.85rem' }}>
@@ -410,16 +423,36 @@ export function VerdictScreen({
               </p>
             )}
             {artifactVerifyResult && (
-              <p
+              <div
                 className={
                   artifactVerifyResult.verified ? 'notice notice-live' : 'notice notice-error'
                 }
                 role={artifactVerifyResult.verified ? undefined : 'alert'}
                 style={{ marginTop: '0.65rem' }}
               >
-                {artifactVerifyResult.message}
-              </p>
+                <p style={{ margin: 0 }}>{artifactVerifyResult.message}</p>
+                {artifactVerifyResult.actual_sha256 && (
+                  <div className="build-sha-row" style={{ marginTop: '0.4rem' }}>
+                    <code className="hash-code">{artifactVerifyResult.actual_sha256}</code>
+                    <button
+                      type="button"
+                      className="secondary-button button-sm"
+                      onClick={() =>
+                        void copyTextToClipboard(
+                          artifactVerifyResult.actual_sha256 ?? '',
+                          'Verified SHA-256',
+                          setCopyStatus,
+                        )
+                      }
+                    >
+                      <CopyIcon size={12} />
+                      <span>{t(locale, 'copyLabel')}</span>
+                    </button>
+                  </div>
+                )}
+              </div>
             )}
+            {copyStatus && <p className="panel-hint" style={{ marginBottom: 0 }}>{copyStatus}</p>}
           </div>
 
           <div className="pairing-panel">
@@ -428,7 +461,7 @@ export function VerdictScreen({
               {t(locale, 'gaUpdaterManifestLabel')}
               <textarea
                 id="ga-manifest-input"
-                className="text-input"
+                className="textarea-input"
                 rows={4}
                 value={gaManifestInput}
                 onChange={(e) => setGaManifestInput(e.target.value)}
@@ -483,8 +516,10 @@ export function VerdictScreen({
               <div style={{ marginTop: '0.7rem' }}>
                 <p className="notice notice-tauri">
                   Verified Update Plan: v{gaUpdatePlan.app_version} ({gaUpdatePlan.channel}, key{' '}
-                  {gaUpdatePlan.key_id}, trust tier {gaUpdatePlan.trust_tier}) — explicit
-                  confirmation {gaUpdatePlan.needs_user_confirmation ? 'required' : 'granted'}.
+                  {gaUpdatePlan.key_id}, trust tier {gaUpdatePlan.trust_tier}) — artifact{' '}
+                  <code>{gaUpdatePlan.artifact.filename}</code> (
+                  {formatBytesDisplay(gaUpdatePlan.artifact.bytes)}), explicit confirmation{' '}
+                  {gaUpdatePlan.needs_user_confirmation ? 'required' : 'granted'}.
                 </p>
               </div>
             )}

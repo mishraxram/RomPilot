@@ -25,7 +25,7 @@
 </div>
 
 > [!IMPORTANT]
-> **RomPilot is an early `v0.0.1` pre-alpha tool. There is no production release yet.** What works today is strictly **read-only / offline verification**: first-run Google Android SDK `platform-tools` (`r37.0.3`) provisioning over HTTPS after explicit license acceptance (`SHA-256` verified); wired **USB cable** (`UsbAdb`) and **Wi-Fi** (`WirelessAdb` QR / 6-digit pairing) discovery with 2-second polling, USB-preferred deduplication, and redacted/shareable `Scout` diagnostic reports (`1/10` real devices scanned: `SM-T225`/`gta7lite` on Linux; `9/10` more devices, `< Android 11` & dual USB+Wi-Fi hardware tests, and clean Windows check open); read-only USB `fastboot` probes; **Drop & Check** local inspection (`crates/inspect`, [D-011](docs/adr/0011-drop-and-check-trust-levels-and-expert-lane.md)) across OTA, fastboot, legacy `updater-script`, bare `.img`, and add-on files with honest `L3`/`L2`/`L1`/`L0` trust tiers and local `SHA-256` checks; and **Official ROM Sources** (`crates/sources`) for LineageOS, crDroid, `/e/OS`, GrapheneOS/CalyxOS links, resumable allowlisted HTTPS downloads, and fail-closed Telegram Path B `rompilot.json` manifests (no scraping). **Bootloader unlocking, device backup/restore, and ROM flashing on real phones are NOT implemented yet** (they exist only as in-memory `crates/sim` developer simulators, compiled out of release builds). Production keys await the owner's offline key ceremony, and all real-device flashing work stays frozen until Step 2 (`10` physical phones) passes.
+> **RomPilot is an early `v0.0.1` pre-alpha tool. There is no production release yet.** What works today is strictly **read-only / offline verification**: first-run Google Android SDK `platform-tools` (`r37.0.3`) provisioning over HTTPS after explicit license acceptance (`SHA-256` verified); wired **USB cable** (`UsbAdb`) and **Wi-Fi** (`WirelessAdb` QR / 6-digit pairing) discovery with 2-second polling, USB-preferred deduplication, and redacted/shareable `Scout` diagnostic reports (`1/10` real devices scanned: `SM-T225`/`gta7lite` on Linux; `9/10` more devices, `< Android 11` & dual USB+Wi-Fi hardware tests, and clean Windows check open); read-only USB `fastboot` probes; **Drop & Check** local inspection (`crates/inspect`, [D-011](docs/adr/0011-drop-and-check-trust-levels-and-expert-lane.md)) across OTA, fastboot, legacy `updater-script`, bare `.img`, and add-on files with honest `L3`/`L2`/`L1`/`L0` trust tiers and local `SHA-256` checks; **Official ROM Sources** (`crates/sources`) for LineageOS, crDroid, `/e/OS`, GrapheneOS/CalyxOS links, resumable allowlisted HTTPS downloads, and fail-closed Telegram Path B `rompilot.json` manifests rendered with a `"Signed by <publisher> — NOT vouched safe"` badge (no scraping); and the desktop-isolated offline Ed25519 signing/verification CLI ([`crates/signer`](crates/signer/Cargo.toml), never compiled into release desktop binaries). **Bootloader unlocking, device backup/restore, and ROM flashing on real phones are NOT implemented yet** (they exist only as in-memory `crates/sim` developer simulators, compiled out of release builds). Production keys await the owner's offline key ceremony, and all real-device flashing work stays frozen until Step 2 (`10` physical phones) passes.
 
 ## What is RomPilot?
 
@@ -125,7 +125,7 @@ The full set (S1 to S12) is in [`roadmap.md`](roadmap.md#2-safety-invariants-nev
 |---|---|---|---|
 | v0.0 | Bedrock | Workspace, CI, simulator | Merged (`PR #1`); `Protect main` ruleset `required_status_checks` still pending owner setup |
 | v0.1 + Step 2A/2 | Scout & Wired USB | Licensed `platform-tools`, USB cable (`UsbAdb`) & Wi-Fi ADB discovery, fastboot read-only probe, shareable redacted report | Software + simulator verified; `1/10` physical read-only scan complete (`SM-T225`/`gta7lite`, Linux); `9/10` devices, `< Android 11` USB, dual USB+Wi-Fi, reference phone, & Windows check open |
-| Step 3 + Step 4 | Drop & Check + ROM Sources | `crates/inspect` (`L3`/`L2`/`L1`/`L0`, `D-011`), private `0700` staging, LineageOS/crDroid/`/e/OS`/Pixel links, resumable allowlisted downloads, Telegram Path B `rompilot.json` verifier | Pure parser + corpus/fuzz + live LineageOS API v2 check + bilingual UI merged in `dev` (`PR #30`, `PR #31`); consenting Path B maintainer key onboarding open |
+| Step 3 + Step 4 | Drop & Check + ROM Sources | `crates/inspect` (`L3`/`L2`/`L1`/`L0`, `D-011`), private `0700` staging, LineageOS/crDroid/`/e/OS`/Pixel links, resumable allowlisted downloads, Telegram Path B `rompilot.json` verifier (`Signed by <publisher> — NOT vouched safe`), & isolated offline CLI [`crates/signer`](crates/signer/Cargo.toml) | Pure parser + corpus/fuzz + live LineageOS API v2 check + bilingual UI + isolated signer CLI merged (`PR #30`–`PR #34`); consenting Path B maintainer key onboarding open |
 | v0.2 | Oracle | Audited Ed25519 pinned-key verification & verdict engine | Software + golden fixtures ready (`ed25519-dalek` strict mode); **owner offline public keys & signed recipes pending** |
 | v0.3–v1.0 | Vault, Rehearsal, Lifeline, First Flight, Fleet, Armor, Beta, GA | Planning journals, recovery & install workflows, updater, bilingual UI | **Simulator & local crypto/file checks only (`crates/sim` compiled out of release builds); real-device execution NOT implemented yet** |
 
@@ -141,6 +141,7 @@ crates/registry/     signed device and ROM recipes + revocable pinned key tables
 crates/vault/        verified artifact downloads, SHA-256 checks, private staging, and local backups
 crates/inspect/      pure read-only local ROM/image/add-on parser (L3/L2/L1/L0 under S3 / D-011)
 crates/sources/      official HTTPS ROM source connectors and signed Telegram Path B manifest verifier
+crates/signer/       isolated offline Ed25519 signing/verification CLI (never linked into rompilot-desktop)
 crates/verdict/      (profile, registry) -> verdict
 crates/planner/      verdict + trust tier + choice -> flash plan
 crates/executor/     journaled state machine (rehearsal/sim until Step 5 physical gate)
@@ -148,7 +149,7 @@ crates/sim/          fake phone with fault injection (dev-sim only, excluded fro
 registry/            recipe data and schema
 ```
 
-This is the current 10-crate workspace layout (`crates/sim` is gated out of release desktop builds; Step 5 hardware execution stays frozen until Step 2 exits).
+This is the current 11-crate workspace layout (`crates/sim` is gated out of release desktop builds and `crates/signer` is never linked into `rompilot-desktop`; Step 5 hardware execution stays frozen until Step 2 exits).
 
 ## Getting involved
 

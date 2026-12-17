@@ -7,12 +7,14 @@ use std::fmt;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::mpsc::{Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 use thiserror::Error;
 
 const DEFAULT_COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 const LIFELINE_COMMAND_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
+const PIPE_DRAIN_GRACE: Duration = Duration::from_millis(100);
 
 /// State token reported by `adb devices -l` when the device is in recovery sideload mode.
 pub const ADB_SIDELOAD_STATE_LABEL: &str = "sideload";
@@ -1065,8 +1067,10 @@ impl Transport for ProcessTransport {
 
         let stdout_pipe = child.stdout.take();
         let stderr_pipe = child.stderr.take();
-        let stdout_handle = std::thread::spawn(move || read_pipe(stdout_pipe));
-        let stderr_handle = std::thread::spawn(move || read_pipe(stderr_pipe));
+        // shortcut: a reader stays alive while a grandchild holds its pipe; use non-blocking
+        // reads if such leftover threads ever pile up.
+        let stdout_rx = spawn_pipe_reader(stdout_pipe);
+        let stderr_rx = spawn_pipe_reader(stderr_pipe);
 
         let deadline = Instant::now() + self.timeout;
         let status = loop {
@@ -1075,16 +1079,14 @@ impl Transport for ProcessTransport {
                 None if Instant::now() >= deadline => {
                     let _ = child.kill();
                     let _ = child.wait();
-                    let _ = stdout_handle.join();
-                    let _ = stderr_handle.join();
                     return Err(TransportError::Timeout);
                 }
                 None => std::thread::sleep(POLL_INTERVAL),
             }
         };
 
-        let stdout_bytes = join_pipe_reader(stdout_handle)?;
-        let stderr_bytes = join_pipe_reader(stderr_handle)?;
+        let stdout_bytes = recv_pipe(&stdout_rx, deadline)?;
+        let stderr_bytes = recv_pipe(&stderr_rx, deadline)?;
         let status_code = status.code().unwrap_or(-1);
         let stdout = String::from_utf8_lossy(&stdout_bytes).into_owned();
         let stderr = String::from_utf8_lossy(&stderr_bytes).into_owned();
@@ -1113,13 +1115,32 @@ fn read_pipe<R: Read>(pipe: Option<R>) -> std::io::Result<Vec<u8>> {
     Ok(buf)
 }
 
-fn join_pipe_reader(
-    handle: std::thread::JoinHandle<std::io::Result<Vec<u8>>>,
+fn spawn_pipe_reader<R: Read + Send + 'static>(
+    pipe: Option<R>,
+) -> Receiver<std::io::Result<Vec<u8>>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        // The receiver is gone if the command already timed out.
+        let _ = tx.send(read_pipe(pipe));
+    });
+    rx
+}
+
+fn recv_pipe(
+    rx: &Receiver<std::io::Result<Vec<u8>>>,
+    deadline: Instant,
 ) -> Result<Vec<u8>, TransportError> {
-    let result = handle.join().map_err(|_| {
-        TransportError::Io(std::io::Error::other("transport output reader panicked"))
-    })?;
-    Ok(result?)
+    // A command that exits right at the deadline still gets a moment to drain.
+    let wait = deadline
+        .saturating_duration_since(Instant::now())
+        .max(PIPE_DRAIN_GRACE);
+    match rx.recv_timeout(wait) {
+        Ok(result) => Ok(result?),
+        Err(RecvTimeoutError::Timeout) => Err(TransportError::Timeout),
+        Err(RecvTimeoutError::Disconnected) => Err(TransportError::Io(std::io::Error::other(
+            "transport output reader panicked",
+        ))),
+    }
 }
 
 fn reject_common_bad_chars(value: &str, label: &str) -> Result<(), TransportError> {
@@ -1317,6 +1338,42 @@ mod tests {
         TransportAction, TransportError, TransportProgram,
     };
     use std::time::Duration;
+
+    #[cfg(unix)]
+    fn assert_fake_adb_times_out(name: &str, script: &str) {
+        use std::os::unix::fs::PermissionsExt;
+
+        let dir = std::env::temp_dir().join(format!("rompilot-{name}-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).expect("temp dir");
+        let adb = dir.join("adb");
+        std::fs::write(&adb, script).expect("fake adb");
+        std::fs::set_permissions(&adb, std::fs::Permissions::from_mode(0o755)).expect("chmod");
+
+        let transport = ProcessTransport {
+            timeout: Duration::from_millis(200),
+            scout_only: false,
+            managed_platform_tools_dir: Some(dir.clone()),
+        };
+        let started = std::time::Instant::now();
+        let result = transport.execute(&CommandSpec::adb_devices());
+        let elapsed = started.elapsed();
+        let _ = std::fs::remove_dir_all(&dir);
+
+        assert!(matches!(result, Err(TransportError::Timeout)), "{result:?}");
+        assert!(elapsed < Duration::from_secs(3), "blocked for {elapsed:?}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_returns_even_when_a_grandchild_holds_the_pipes() {
+        assert_fake_adb_times_out("hung", "#!/bin/sh\nsleep 6 &\nsleep 6\n");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn timeout_applies_after_exit_while_a_grandchild_holds_the_pipes() {
+        assert_fake_adb_times_out("exited", "#!/bin/sh\nsleep 6 &\nexit 0\n");
+    }
 
     #[test]
     fn process_transport_configures_non_zero_timeout_and_scout_mode() {
