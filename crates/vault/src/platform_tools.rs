@@ -85,6 +85,11 @@ struct LicenseAcceptanceMarker {
     revision: String,
     platform: String,
     archive_sha256: String,
+    /// Absent in markers written by older installs, which then require reinstall.
+    #[serde(default)]
+    adb_sha256: Option<String>,
+    #[serde(default)]
+    fastboot_sha256: Option<String>,
 }
 
 /// Returns the user-facing Google Android SDK license prompt for first-run provisioning.
@@ -354,6 +359,11 @@ impl DownloadFetcher for ReqwestBlockingFetcher {
     }
 }
 
+fn sha256_of(path: &Path) -> Option<String> {
+    let mut file = File::open(path).ok()?;
+    hash_open_file(&mut file).ok().map(|(sha, _)| sha)
+}
+
 /// Inspects `<data_root>/platform-tools` for Google SDK license acceptance and valid executables.
 pub fn check_platform_tools_status(data_root: &Path) -> Result<PlatformToolsStatus, VaultError> {
     if data_root.as_os_str().is_empty() || !data_root.is_absolute() {
@@ -391,6 +401,8 @@ pub fn check_platform_tools_status(data_root: &Path) -> Result<PlatformToolsStat
     let canonical_install = fs::canonicalize(&install_dir)?;
     status.install_dir = canonical_install.display().to_string();
 
+    let mut pinned_adb = None;
+    let mut pinned_fastboot = None;
     let marker_path = canonical_install.join(LICENSE_MARKER_FILENAME);
     if let Ok(marker_meta) = fs::symlink_metadata(&marker_path) {
         if !marker_meta.file_type().is_symlink() && marker_meta.file_type().is_file() {
@@ -400,6 +412,8 @@ pub fn check_platform_tools_status(data_root: &Path) -> Result<PlatformToolsStat
                         && marker.revision == PLATFORM_TOOLS_REVISION
                     {
                         status.license_accepted = true;
+                        pinned_adb = marker.adb_sha256;
+                        pinned_fastboot = marker.fastboot_sha256;
                     }
                 }
             }
@@ -409,15 +423,16 @@ pub fn check_platform_tools_status(data_root: &Path) -> Result<PlatformToolsStat
     let adb_path = resolve_trusted_executable(TransportProgram::Adb, Some(&canonical_install)).ok();
     let fastboot_path =
         resolve_trusted_executable(TransportProgram::Fastboot, Some(&canonical_install)).ok();
-    if let Some(ref adb) = adb_path {
-        if let Ok(mut file) = File::open(adb) {
-            if let Ok((sha, _)) = hash_open_file(&mut file) {
-                status.adb_sha256 = Some(sha);
-            }
-        }
-    }
+    status.adb_sha256 = adb_path.as_deref().and_then(sha256_of);
+    let fastboot_sha256 = fastboot_path.as_deref().and_then(sha256_of);
 
-    status.installed = status.license_accepted && adb_path.is_some() && fastboot_path.is_some();
+    // shortcut: hashes cover adb and fastboot (not their libraries) and are checked here,
+    // not at exec time; move pinning into ProcessTransport if local tampering is in scope.
+    status.installed = status.license_accepted
+        && pinned_adb.is_some()
+        && pinned_adb == status.adb_sha256
+        && pinned_fastboot.is_some()
+        && pinned_fastboot == fastboot_sha256;
     status.adb_path = adb_path.map(|p| p.display().to_string());
     status.fastboot_path = fastboot_path.map(|p| p.display().to_string());
     Ok(status)
@@ -528,6 +543,23 @@ fn install_platform_tools_with_params(
         return Err(err);
     }
 
+    // Verify both required binaries exist as valid executables inside staging.
+    let staged_sha256 = |program| {
+        resolve_trusted_executable(program, Some(&canonical_staging))
+            .ok()
+            .as_deref()
+            .and_then(sha256_of)
+    };
+    let adb_sha256 = staged_sha256(TransportProgram::Adb);
+    let fastboot_sha256 = staged_sha256(TransportProgram::Fastboot);
+    if adb_sha256.is_none() || fastboot_sha256.is_none() {
+        let _ = fs::remove_dir_all(&canonical_staging);
+        return Err(VaultError::UnsafeArchiveEntry(
+            "extracted platform-tools archive is missing executable adb or fastboot binary"
+                .to_string(),
+        ));
+    }
+
     // Write license marker inside staging before atomic promotion; drop handle before rename (required on Windows).
     {
         let marker = LicenseAcceptanceMarker {
@@ -536,6 +568,8 @@ fn install_platform_tools_with_params(
             revision: revision.to_string(),
             platform: platform.as_str().to_string(),
             archive_sha256: verified.sha256,
+            adb_sha256,
+            fastboot_sha256,
         };
         let marker_json = serde_json::to_string_pretty(&marker).map_err(|err| {
             VaultError::InvalidUpdateManifest(format!("license marker serialize error: {err}"))
@@ -547,17 +581,6 @@ fn install_platform_tools_with_params(
         marker_file.write_all(marker_json.as_bytes())?;
         marker_file.write_all(b"\n")?;
         marker_file.sync_all()?;
-    }
-
-    // Verify both required binaries exist as valid executables inside staging.
-    if resolve_trusted_executable(TransportProgram::Adb, Some(&canonical_staging)).is_err()
-        || resolve_trusted_executable(TransportProgram::Fastboot, Some(&canonical_staging)).is_err()
-    {
-        let _ = fs::remove_dir_all(&canonical_staging);
-        return Err(VaultError::UnsafeArchiveEntry(
-            "extracted platform-tools archive is missing executable adb or fastboot binary"
-                .to_string(),
-        ));
     }
 
     let final_dir = canonical_root.join("platform-tools");
@@ -878,6 +901,11 @@ mod tests {
                 .expect("resolved adb"),
             PathBuf::from(adb_path)
         );
+
+        // 3b. A binary swapped after install must not count as installed.
+        fs::write(adb_path, b"tampered").expect("overwrite adb");
+        let tampered = check_platform_tools_status(&root).expect("status check");
+        assert!(!tampered.installed, "swapped adb must not be trusted");
 
         // 4. Archive containing zip-slip traversal or symlink is rejected even if hash matches.
         let traversal_zip = build_zip_bytes(
