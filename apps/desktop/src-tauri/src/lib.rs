@@ -219,17 +219,23 @@ fn resolve_app_data_root(app: &tauri::AppHandle) -> Result<PathBuf, String> {
         .map_err(|err| format!("failed to resolve app data directory: {err}"))
 }
 
-fn scout_transport_for_data_root(data_root: Option<&Path>) -> ProcessTransport {
+/// Falls back to PATH only when no managed install exists, never when one fails verification.
+fn scout_transport_for_data_root(data_root: Option<&Path>) -> Result<ProcessTransport, String> {
     if let Some(root) = data_root {
-        if let Ok(status) = check_platform_tools_status(root) {
-            if status.installed {
-                return ProcessTransport::scout_readonly_with_dir(PathBuf::from(
-                    status.install_dir,
-                ));
+        if std::fs::symlink_metadata(root.join("platform-tools")).is_ok() {
+            let status = check_platform_tools_status(root).map_err(|err| err.to_string())?;
+            if !status.installed {
+                return Err(
+                    "Managed platform-tools failed verification. Reinstall them from the app."
+                        .to_string(),
+                );
             }
+            return Ok(ProcessTransport::scout_readonly_with_dir(PathBuf::from(
+                status.install_dir,
+            )));
         }
     }
-    ProcessTransport::scout_readonly()
+    Ok(ProcessTransport::scout_readonly())
 }
 
 fn get_platform_tools_status_in_dir(data_root: &Path) -> Result<PlatformToolsStatus, String> {
@@ -348,7 +354,7 @@ fn discover_scout_devices_with_root(
         }
     }
 
-    let transport = scout_transport_for_data_root(data_root);
+    let transport = scout_transport_for_data_root(data_root)?;
     run_discovery(&transport, false)
 }
 
@@ -455,7 +461,7 @@ fn pair_wireless_with_code_with_root(
         }
     }
 
-    let transport = scout_transport_for_data_root(data_root);
+    let transport = scout_transport_for_data_root(data_root)?;
     pair_and_connect_with_code(
         &transport,
         endpoint.trim(),
@@ -505,7 +511,7 @@ fn pair_wireless_from_qr_with_root(
         }
     }
 
-    let transport = scout_transport_for_data_root(data_root);
+    let transport = scout_transport_for_data_root(data_root)?;
     pair_from_qr_mdns(&transport, &qr).map_err(|err| err.to_string())
 }
 
@@ -589,7 +595,7 @@ fn run_scout_scan_with_root(
         }
     }
 
-    let transport = scout_transport_for_data_root(data_root);
+    let transport = scout_transport_for_data_root(data_root)?;
     run_live_scout_scan_with_transport(
         transport,
         normalized_target,
@@ -1512,7 +1518,7 @@ fn inspect_usb_fastboot_devices_with_root(
         }
     }
 
-    let transport = scout_transport_for_data_root(data_root);
+    let transport = scout_transport_for_data_root(data_root)?;
     let devices = discover_fastboot_devices(&transport).map_err(|err| err.to_string())?;
     let probe = if let Some(first) = devices.first() {
         Some(
@@ -2546,6 +2552,15 @@ mod tests {
             Some("linux".to_string())
         )
         .is_err());
+    }
+
+    #[test]
+    fn broken_managed_platform_tools_never_fall_back_to_path() {
+        let root = std::env::temp_dir().join(format!("rp-broken-tools-{}", std::process::id()));
+        std::fs::create_dir_all(root.join("platform-tools")).expect("create");
+        let transport = super::scout_transport_for_data_root(Some(&root));
+        std::fs::remove_dir_all(&root).ok();
+        assert!(transport.is_err(), "silently fell back to PATH");
     }
 
     #[test]
