@@ -23,24 +23,11 @@ pub const DEFAULT_SOURCE_API_HOSTS: &[&str] = &[
 ];
 
 /// Allowlisted HTTPS download hosts for official builds and verified CDN mirrors.
-pub const DEFAULT_SOURCE_DOWNLOAD_HOSTS: &[&str] = &[
-    "download.lineageos.org",
-    "mirrorbits.lineageos.org",
-    "mirrors.ocf.berkeley.edu",
-    "mirror.accum.se",
-    "mirror.kumi.systems",
-    "lineageos.tetaneutral.net",
-    "ftp.fau.de",
-    "mirrors.dotsrc.org",
-    "lineageos.mirror.karneval.cz",
-    "mirror.selfnet.de",
-    "sourceforge.net",
-    "downloads.sourceforge.net",
-    "images.ecloud.global",
-];
-
-/// Explicit leading-dot subdomain suffixes allowed when resolving SourceForge mirror redirects.
-pub const DEFAULT_SOURCE_DOWNLOAD_SUFFIXES: &[&str] = &[".dl.sourceforge.net"];
+/// Defined in `inspect` so the L2 trust check and the downloader share one list.
+pub use inspect::{
+    KNOWN_SOURCE_HOSTS as DEFAULT_SOURCE_DOWNLOAD_HOSTS,
+    KNOWN_SOURCE_SUFFIXES as DEFAULT_SOURCE_DOWNLOAD_SUFFIXES,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HttpResponse {
