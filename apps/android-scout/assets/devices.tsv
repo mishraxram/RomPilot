@@ -1,0 +1,808 @@
+G	10.or G	G	G	0	20
+quartz	Amazon Fire 7 (2022)	quartz	KFQUWI	1	24.0
+tungsten	Amazon Fire HD 10 (2023)	tungsten	KFTUWI	1	24.0
+onix_variant1	Amazon Fire HD 8 (2020)	onix	KFONWI	1	24.0
+raspite_variant1	Amazon Fire HD 8 (2022)	raspite	KFRAWI	1	24.0
+raspite_variant3	Amazon Fire HD 8 (2024)	raspite	KFRAPWI|KFRASWI	1	24.0
+onix_variant2	Amazon Fire HD 8 Plus (2020)	onix	KFONWI	1	24.0
+raspite_variant2	Amazon Fire HD 8 Plus (2022)	raspite	KFRAPWI	1	24.0
+sunstone	Amazon Fire Max 11	sunstone	KFSNWI	1	24.0
+peach	ARK Benefit A3	peach		0	14.1
+I001D	ASUS ROG Phone 2 (ZS660KL)	I001D		0	17.1
+obiwan	ASUS ROG Phone 3	obiwan	ZS661KS	0	18.1
+Z00A	ASUS Zenfone 2 (1080p)	Z00A		0	14.1
+Z008	ASUS Zenfone 2 (720p)	Z008		0	14.1
+Z00D	ASUS Zenfone 2 (ZE500CL)	Z00D		0	14.1
+Z00T_variant1	ASUS Zenfone 2 Laser (1080p)	Z00T		0	15.1
+Z00L	ASUS Zenfone 2 Laser (720p)	Z00L	ZE500KL|ZE550KL	0	15.1
+Z00T_variant2	ASUS Zenfone 2 Selfie (1080p)	Z00T		0	15.1
+zenfone3	ASUS Zenfone 3	zenfone3	ZE520KL|ZE552KL	0	16.0
+Z01R	ASUS Zenfone 5Z (ZS620KL)	Z01R		1	22.2
+I01WD	ASUS Zenfone 6 (ZS630KL)	I01WD		0	17.1
+sake	ASUS ZenFone 8	sake	I006D|ZS590KS	1	24.0
+X00P	ASUS Zenfone Max M1	X00P		0	18.1
+X01AD	ASUS Zenfone Max M2	X01AD		0	18.1
+X00TD	ASUS Zenfone Max Pro M1	X00TD		1	24.0
+X01BD	ASUS Zenfone Max Pro M2	X01BD		0	18.1
+P024	ASUS ZenPad 8.0 (Z380KL)	P024		0	14.1
+odin_m0	AYN Odin (M0)	odin_m0	odin_m0	1	22.2
+odin_m2	AYN Odin (M2)	odin_m2	odin_m2	1	22.2
+odin2	AYN Odin 2	odin2	Odin 2	1	24.0
+odin3	AYN Odin 3	odin3	Odin 3	1	24.0
+odin2mini	AYN Odin2 Mini	odin2mini	Odin2 Mini	1	24.0
+odin2portal	AYN Odin2 Portal	odin2portal	Odin2Portal	1	24.0
+odin3portal	AYN Odin3 Portal	odin3portal	Odin3Portal	1	24.0
+odin2thor	AYN Thor	odin2thor	Thor	1	24.0
+m5	Banana Pi M5 (S905X3, eMMC Only) [Android TV]	m5		1	24.0
+m5_tab	Banana Pi M5 (S905X3, eMMC Only) [Tablet]	m5_tab		1	24.0
+vegetalte_variant1	BQ Aquaris E5 4G	vegetalte		0	14.1
+vegetalte_variant2	BQ Aquaris E5s	vegetalte		0	14.1
+piccolo	BQ Aquaris M5	piccolo		0	14.1
+chaozu	BQ Aquaris U	chaozu		0	14.1
+tenshi	BQ Aquaris U Plus	tenshi		0	14.1
+bardock	BQ Aquaris X	bardock		0	20
+bardockpro	BQ Aquaris X Pro	bardockpro		0	20
+zangya	BQ Aquaris X2	zangya		0	20
+zangyapro	BQ Aquaris X2 Pro	zangyapro		0	20
+paella	BQ Aquaris X5	paella		0	14.1
+gohan	BQ Aquaris X5 Plus	gohan		0	14.1
+jagar	Daylight DC-1	jagar		1	24.0
+ohm_variant2	DroidLogic ADT-4/4+/4 (Low Ram)	ohm		1	24.0
+ohm_variant1	DroidLogic Developer Kit (S905X4-B/K)	ohm		1	24.0
+oppen	DroidLogic Developer Kit (S905Y4)	oppen		1	24.0
+wade	Dynalink TV Box 4K (2021)	wade		1	24.0
+mata	Essential PH-1	mata		1	22.2
+pro1	F(x)tec Pro¹	pro1		1	22.2
+pro1x	F(x)tec Pro¹ X	pro1x		1	24.0
+FP2	Fairphone 2	FP2	FP2	0	18.1
+FP3_variant1	Fairphone 3	FP3		1	22.2
+FP3_variant2	Fairphone 3+	FP3		1	22.2
+FP4	Fairphone 4	FP4	FP4	1	24.0
+FP5	Fairphone 5	FP5	FP5	1	24.0
+FP6_variant1	Fairphone The Fairphone (Gen. 6)	FP6	FP6	1	24.0
+FP6_variant2	Fairphone The Fairphone (Gen. 6+)	FP6	FP6	1	24.0
+nicepool	Freebox Pop / TV (Broadcom Wi-Fi/Bluetooth)	nicepool		1	24.0
+nicepool_rtk	Freebox Pop / TV (Realtek Wi-Fi/Bluetooth)	nicepool_rtk		1	24.0
+beast	Google ADT-2	beast		1	24.0
+deadpool	Google ADT-3	deadpool		1	24.0
+seed	Google Android One 2nd Gen	seed		0	14.1
+sabrina	Google Chromecast with Google TV (4K)	sabrina		1	24.0
+maguro	Google Galaxy Nexus GSM	maguro		0	13.0
+toroplus	Google Galaxy Nexus LTE (Sprint)	toroplus		0	13.0
+toro	Google Galaxy Nexus LTE (Verizon)	toro		0	13.0
+baracus	Google Jamboard [Android TV]	baracus		1	22.2
+baracus_tab	Google Jamboard [Tablet]	baracus_tab		1	22.2
+manta	Google Nexus 10	manta		0	13.0
+mako	Google Nexus 4	mako		0	15.1
+hammerhead	Google Nexus 5	hammerhead		0	14.1
+bullhead	Google Nexus 5X	bullhead		0	15.1
+shamu	Google Nexus 6	shamu		0	18.1
+angler	Google Nexus 6P	angler		0	15.1
+flo	Google Nexus 7 (Wi-Fi, 2013 version)	flo		0	14.1
+deb	Google Nexus 7 2013 (LTE)	deb		0	14.1
+debx	Google Nexus 7 2013 (LTE, Repartitioned)	debx		0	18.1
+flox	Google Nexus 7 2013 (Wi-Fi, Repartitioned)	flox		0	18.1
+flounder_lte	Google Nexus 9 (LTE)	flounder_lte		0	14.1
+flounder	Google Nexus 9 (Wi-Fi)	flounder		0	14.1
+fugu	Google Nexus Player	fugu		0	15.1
+sailfish	Google Pixel	sailfish		1	22.2
+frankel	Google Pixel 10	frankel		1	24.0
+blazer	Google Pixel 10 Pro	blazer		1	24.0
+rango	Google Pixel 10 Pro Fold	rango		1	24.0
+mustang	Google Pixel 10 Pro XL	mustang		1	24.0
+stallion	Google Pixel 10a	stallion		1	24.0
+walleye	Google Pixel 2	walleye		1	22.2
+taimen	Google Pixel 2 XL	taimen		1	22.2
+blueline	Google Pixel 3	blueline		1	22.2
+crosshatch	Google Pixel 3 XL	crosshatch		1	22.2
+sargo	Google Pixel 3a	sargo	G020F|G020G|G020H	1	22.2
+bonito	Google Pixel 3a XL	bonito	G020B|G020C|G020D	1	22.2
+flame	Google Pixel 4	flame		1	24.0
+coral	Google Pixel 4 XL	coral		1	24.0
+sunfish	Google Pixel 4a	sunfish		1	24.0
+bramble	Google Pixel 4a 5G	bramble		1	24.0
+redfin	Google Pixel 5	redfin		1	24.0
+barbet	Google Pixel 5a	barbet		1	24.0
+oriole	Google Pixel 6	oriole		1	24.0
+raven	Google Pixel 6 Pro	raven		1	24.0
+bluejay	Google Pixel 6a	bluejay		1	24.0
+panther	Google Pixel 7	panther		1	24.0
+cheetah	Google Pixel 7 Pro	cheetah		1	24.0
+lynx	Google Pixel 7a	lynx		1	24.0
+shiba	Google Pixel 8	shiba		1	24.0
+husky	Google Pixel 8 Pro	husky		1	24.0
+akita	Google Pixel 8a	akita		1	24.0
+tokay	Google Pixel 9	tokay		1	24.0
+caiman	Google Pixel 9 Pro	caiman		1	24.0
+comet	Google Pixel 9 Pro Fold	comet		1	24.0
+komodo	Google Pixel 9 Pro XL	komodo		1	24.0
+tegu	Google Pixel 9a	tegu		1	24.0
+dragon	Google Pixel C	dragon		1	22.2
+sphynx	Google Pixel C (Linux 4.9)	sphynx	dragon	1	22.2
+felix	Google Pixel Fold	felix		1	24.0
+tangorpro	Google Pixel Tablet	tangorpro		1	24.0
+marlin	Google Pixel XL	marlin		1	22.2
+odroidc4	HardKernel ODROID-C4 (S905X3, eMMC Only) [Android TV]	odroidc4		1	24.0
+odroidc4_tab	HardKernel ODROID-C4 (S905X3, eMMC Only) [Tablet]	odroidc4_tab		1	24.0
+pme	HTC 10	pme		0	14.1
+m7	HTC One (GSM)	m7		0	14.1
+m8	HTC One (M8)	m8		0	17.1
+m8d	HTC One (M8) Dual SIM	m8d		0	17.1
+m7vzw	HTC One (Verizon)	m7vzw		0	14.1
+hiae	HTC One A9	hiae	2PQ9120|2PQ9100	0	15.1
+himaul	HTC One M9 (GSM)	himaul		0	14.1
+himawl	HTC One M9 (Verizon)	himawl		0	14.1
+t6	HTC One Max (GSM)	t6		0	14.1
+t6vzw	HTC One Max (Verizon)	t6vzw		0	14.1
+mt2	Huawei Ascend Mate 2 4G	mt2		0	14.1
+cherry_variant1	Huawei Honor 4	cherry		0	15.1
+cherry_variant2	Huawei Honor 4X	cherry		0	15.1
+che10	Huawei Honor 4x (China Telecom)	che10		0	15.1
+kiwi	Huawei Honor 5X	kiwi	KIW-L24|KIW-L23|KIW-L22|KIW-L21|KIW-AL10|KIW-AL20|KIW-CL00|KIW-UL00|KIW-TL00|KIW-TL00H|KII-L05|KII-L22|KII-L21	0	17.1
+berkeley	Huawei Honor View 10	berkeley	BKL-AL00|BKL-AL10|BKL-AL20|BKL-L09|BKL-TL10|BKL-TL20	0	16.0
+figo	Huawei P Smart	figo	FIG-LX1|FIG-LA1|FIG-LX2|FIG-LX3|FIG-TL10|FIG-AL10	0	16.0
+anne	Huawei P20 Lite	anne	ANE-LX1|ANE-LX2|ANE-LX3|ANE-LX2J|ANE-AL00|ANE-L23|ANE-L22|ANE-L21	0	16.0
+charlotte	Huawei P20 Pro	charlotte	CLT-AL00|CLT-AL01|CLT-L04|CLT-L09|CLT-L29|CLT-TL00|CLT-TL01	0	16.0
+s2	LeEco Le 2	s2	X520|X522|X526|X527	0	17.1
+x2	LeEco Le Max2	x2	LEX820|LEX821|LEX822|LEX829	0	18.1
+zl1_variant1	LeEco Le Pro3	zl1	LEX720|LEX722|LEX727	0	18.1
+zl1_variant2	LeEco Le Pro3 Elite	zl1	LEX720|LEX722|LEX727	0	18.1
+guam_variant2	Lenovo K12	guam	XT2081-4	1	24.0
+guamp_variant3	Lenovo K12 Note	guamp	XT2083-4	1	24.0
+cebu_variant2	Lenovo K12 Pro	cebu	XT2091-7|XT2091-8	1	24.0
+capri_variant3	Lenovo K13 Note	capri	XT2127-3	1	24.0
+caprip_variant2	Lenovo K13 Pro	caprip	XT2129-3	1	24.0
+kuntao	Lenovo P2	kuntao	P2a42	0	18.1
+A6020_variant1	Lenovo Vibe K5	A6020	A6020a40|A6020a41|A6020a46|A6020l36|A6020l37	0	14.1
+A6020_variant2	Lenovo Vibe K5 Plus	A6020	A6020a40|A6020a41|A6020a46|A6020l36|A6020l37	0	14.1
+kingdom	Lenovo Vibe Z2 Pro	kingdom	kingdom_row (ROW)|kingdomt (CN)	0	14.1
+YTX703L	Lenovo Yoga Tab 3 Plus LTE	YTX703L	YTX703L|YTX703X	0	18.1
+YTX703F	Lenovo Yoga Tab 3 Plus Wi-Fi	YTX703F	YTX703F	0	18.1
+heart	Lenovo Z5 Pro GT	heart	L78032	1	24.0
+zippo	Lenovo Z6 Pro	zippo	L78051	1	24.0
+v410	LG G Pad 7.0 (LTE)	v410		0	14.1
+v400	LG G Pad 7.0 WiFi	v400		0	14.1
+v480	LG G Pad 8.0 (Wi-Fi)	v480		0	14.1
+v500	LG G Pad 8.3	v500		0	14.1
+v521	LG G Pad X (T-Mobile)	v521		0	14.1
+d800	LG G2 (AT&T)	d800		0	18.1
+d803	LG G2 (Canadian)	d803		0	18.1
+d802	LG G2 (International)	d802		0	18.1
+d801	LG G2 (T-Mobile)	d801		0	18.1
+g2m	LG G2 Mini	g2m		0	14.1
+d850	LG G3 (AT&T)	d850		0	18.1
+d852	LG G3 (Canada)	d852		0	18.1
+d855	LG G3 (International)	d855		0	18.1
+f400	LG G3 (Korea)	f400		0	18.1
+ls990	LG G3 (Sprint)	ls990		0	18.1
+d851	LG G3 (T-Mobile)	d851		0	18.1
+vs985	LG G3 (Verizon)	vs985		0	18.1
+jagnm	LG G3 Beat	jagnm		0	14.1
+jag3gds	LG G3 S	jag3gds		0	14.1
+h815	LG G4 (International)	h815		0	14.1
+h811	LG G4 (T-Mobile)	h811		0	14.1
+h850	LG G5 (International)	h850		1	22.2
+h830	LG G5 (T-Mobile)	h830		1	22.2
+rs988	LG G5 (US Unlocked)	rs988		1	22.2
+h873	LG G6 (Canada - ENG BL)	h873		1	22.2
+h870d	LG G6 (EU Unlocked - ENG BL)	h870d		1	22.2
+h870	LG G6 (EU Unlocked)	h870		1	22.2
+h872	LG G6 (T-Mobile)	h872		1	22.2
+us997	LG G6 (US Unlocked)	us997		1	22.2
+judyln_variant1	LG G7 ThinQ (G710AWM/EM/EMW)	judyln	LM-G710AWM|LM-G710EM|LM-G710EMW	1	22.2
+g710n	LG G7 ThinQ (G710N)	g710n	LM-G710N	1	22.2
+g710ulm	LG G7 ThinQ (G710ULM/VMX)	g710ulm	LM-G710ULM|LM-G710VMX	1	22.2
+judyln_variant2	LG G7+ ThinQ	judyln	LM-G710EAW	1	22.2
+alphaplus_variant1	LG G8 ThinQ	alphaplus	LM-G820UM|LM-G820QM	0	21
+alphaplus_variant2	LG G8 ThinQ (Korea)	alphaplus	LM-G820N	0	21
+betalm	LG G8s ThinQ	betalm	LM-G810EA|LM-G810EAW|LM-G810RA	0	21
+mh2lm_variant1	LG G8X ThinQ (G850EM/EMW)	mh2lm	LM-G850EM|LM-G850EMW	0	21
+mh2lm_variant2	LG G8X ThinQ (G850QM/UM)	mh2lm	LM-G850QM|LM-G850UM	0	21
+m216	LG K10	m216	K420N|K420DS	0	14.1
+w7	LG L90	w7	D410|D410hn|D405|D405n|D415	0	14.1
+w5	LG Optimus L70	w5		0	14.1
+style3lm	LG Style3	style3lm	L-41A	1	22.2
+h910	LG V20 (AT&T)	h910		1	22.2
+h990	LG V20 (Global)	h990		1	22.2
+us996d	LG V20 (GSM Unlocked - DirtySanta)	us996d		1	22.2
+us996	LG V20 (GSM Unlocked)	us996		1	22.2
+ls997	LG V20 (Sprint)	ls997		1	22.2
+h918	LG V20 (T-Mobile)	h918		1	22.2
+vs995	LG V20 (Verizon)	vs995		1	22.2
+l01k	LG V30 (Japan)	l01k	L-01K|LGV35	1	22.2
+joan_variant3	LG V30 (Other)	joan	H931|H933|LS998|V300L|V300K|V300S|VS996	1	22.2
+joan_variant2	LG V30 (T-Mobile)	joan	H932	1	22.2
+h932	LG V30 (T-Mobile)	h932	H932	1	22.2
+joan_variant1	LG V30 (Unlocked)	joan	H930|H930DS|US998	1	22.2
+judyp	LG V35 ThinQ	judyp	LM-V350AWM|LM-V350N	1	22.2
+judypn	LG V40 ThinQ	judypn	LM-V405QA7|LM-V405UA|LM-V405UA0|LM-V405EBW|LM-V405EAW|LM-V409N	1	22.2
+flashlmdd	LG V50 ThinQ	flashlmdd	LM-V500EM|LM-V500N	0	21
+mh2lm_variant3	LG V50S ThinQ	mh2lm	LM-V510N	0	21
+timelm	LG V60 ThinQ	timelm	L-51A|LM-V600EA|LM-V600VM|LM-V600TM|LM-V600N	1	23.2
+caymanslm	LG Velvet 4G	caymanslm	LM-G910EMW|LM-G910HM|LM-G910HMW	1	22.2
+caymanlm	LG Velvet 5G	caymanlm	LM-G900EM|LM-G900UM|LM-G900N|LM-G910N	1	24.0
+winglm	LG Wing	winglm	LM-F100EM|LM-F100N	1	24.0
+bathena	Motorola defy 2021	bathena	XT2083-8|XT2083-9	1	24.0
+maserati	Motorola DROID 4	maserati	XT894	0	14.1
+targa	Motorola DROID BIONIC	targa	XT875	0	14.1
+spyder_variant1	Motorola DROID RAZR (CDMA)	spyder	XT912	0	14.1
+umts_spyder_variant1	Motorola DROID RAZR (GSM)	umts_spyder	XT910	0	14.1
+spyder_variant2	Motorola DROID RAZR MAXX (CDMA)	spyder	XT912	0	14.1
+umts_spyder_variant2	Motorola DROID RAZR MAXX (GSM)	umts_spyder	XT910	0	14.1
+racer	Motorola edge	racer	XT2063-2|XT2063-3	1	23.2
+berlin	Motorola edge 20	berlin	XT2143-1	1	24.0
+pstar	Motorola edge 20 pro	pstar	XT2153-1	1	24.0
+berlna	Motorola edge 2021	berlna	XT2141-2	1	24.0
+avatrn	Motorola edge 2024	avatrn	XT2405-1|XT2405V	1	24.0
+dubai	Motorola edge 30	dubai	XT2203-1	1	24.0
+tundra_variant1	Motorola edge 30 fusion	tundra	XT2243-1	1	24.0
+miami	Motorola edge 30 neo	miami	XT2245-1	1	24.0
+eqs	Motorola edge 30 ultra	eqs	XT2241-1|XT2241-2	1	24.0
+lyriq	Motorola edge 40	lyriq	XT2303-1|XT2303-2|XT2303-3	1	24.0
+manaus	Motorola edge 40 neo	manaus	XT2307-1|XT2307-2|XT2307-3	0	23.2
+rtwo_variant1	Motorola edge 40 pro	rtwo	XT2301-4	1	24.0
+roadstr_variant1	Motorola edge 70	roadstr	XT2601-2|XT2601-3	1	24.0
+roadstr_variant3	Motorola edge 70 (India)	roadstr	XT2601-4	1	24.0
+nio_variant1	Motorola edge s	nio	XT2125-4	1	24.0
+xpeng_variant2	Motorola Edge S30	xpeng	XT2175-2	1	24.0
+rtwo_variant3	Motorola edge+ (2023)	rtwo	XT2301-1	1	24.0
+condor	Motorola moto e	condor	XT1021|XT1022|XT1023	0	14.1
+otus	Motorola moto e (2015)	otus	XT1505|XT1506|XT1511	0	14.1
+surnia	Motorola moto e LTE (2015)	surnia	XT1514|XT1521|XT1523|XT1524|XT1526|XT1527	0	17.1
+rhannah	Motorola moto e5 plus (XT1924-1/2/4/5)	rhannah	XT1924-1|XT1924-2|XT1924-4|XT1924-5	0	18.1
+ahannah	Motorola moto e5 plus (XT1924-3/9)	ahannah	XT1924-3|XT1924-9	0	18.1
+hannah	Motorola moto e5 plus (XT1924-6/7/8)	hannah	XT1924-6|XT1924-7|XT1924-8	0	18.1
+guam_variant1	Motorola moto e7 plus	guam	XT2081-1|XT2081-2|XT2081-3	1	24.0
+falcon	Motorola moto g	falcon	XT1031|XT1032|XT1033|XT1034	0	14.1
+titan	Motorola moto g (2014)	titan	XT1063|XT1064|XT1068|XT1069	0	14.1
+osprey	Motorola moto g (2015)	osprey	XT1540|XT1541|XT1542|XT1543|XT1544|XT1548|XT1550	0	17.1
+peregrine	Motorola moto g 4G	peregrine	XT1039|XT1040|XT1042|XT1045	0	14.1
+kiev_variant1	Motorola moto g 5G	kiev	XT2113-3	1	23.2
+fogo	Motorola moto g 5G - 2024	fogo	XT2417-1	1	24.0
+nairo_variant1	Motorola moto g 5G plus	nairo	XT2075-3	1	23.2
+thea	Motorola moto g LTE (2014)	thea	XT1072|XT1077|XT1078|XT1079	0	14.1
+guamna	Motorola moto g play (2021)	guamna	XT2093-3|XT2093-4	1	24.0
+borneo	Motorola moto g power 2021	borneo	XT2117-1|XT2117-2|XT2117-3|XT2117-4	1	24.0
+ellis	Motorola moto g pure	ellis	XT2163-1|XT2163-2|XT2163-4|XT2163-6|XT2163-7|XT2163DL	1	24.0
+denver	Motorola moto g stylus 5G	denver	XT2131-1	1	24.0
+milanf	Motorola moto g stylus 5G (2022)	milanf	XT2215-1|XT2215-3|XT2215-4	1	24.0
+genevn	Motorola moto g stylus 5G (2023)	genevn	XT2315-1|XT2315-4|XT2315-5	1	24.0
+lamu_variant3	Motorola moto g05	lamu	XT2523-2|XT2523-3|XT2523-4|XT2523-5|XT2523-9|XT2523-10|XT2523-11	1	24.0
+capri_variant1	Motorola moto g10	capri	XT2127-1|XT2127-2	1	24.0
+capri_variant2	Motorola moto g10 power	capri	XT2127-4	1	24.0
+nio_variant2	Motorola moto g100	nio	XT2125-4	1	24.0
+lamu_variant1	Motorola moto g15	lamu	XT2521-2|XT2521-3|XT2521-4	1	24.0
+lamu_variant2	Motorola moto g15 power	lamu	XT2521-5|XT2521-6	1	24.0
+xpeng_variant1	Motorola moto g200 5G	xpeng	XT2175-1	1	24.0
+merlin	Motorola moto g3 turbo	merlin	XT1556|XT1557	0	17.1
+caprip_variant1	Motorola moto g30	caprip	XT2129-1|XT2129-2	1	24.0
+devon	Motorola moto g32	devon	XT2235-1|XT2235-2|XT2235-3	1	24.0
+fogos_variant1	Motorola moto g34 5G	fogos	XT2363-1|XT2363-2|XT2363-3|XT2363-4|XT2363-5	1	24.0
+athene	Motorola moto g4	athene	XT1622|XT1624|XT1625|XT1626|XT1640|XT1641|XT1642|XT1643|XT1644	0	14.1
+harpia	Motorola moto g4 play	harpia	XT1600|XT1601|XT1602|XT1603|XT1604|XT1607	0	17.1
+hawao	Motorola moto g42	hawao	XT2233-1|XT2233-2	1	24.0
+fogos_variant2	Motorola moto g45 5G	fogos	XT2363-8|XT2363-9	1	24.0
+cedric	Motorola moto g5	cedric	XT1670|XT1671|XT1672|XT1675|XT1676|XT1677	0	18.1
+ibiza	Motorola moto g50	ibiza	XT2137-1	1	24.0
+rhode	Motorola moto g52	rhode	XT2221-1|XT2221-2	1	24.0
+montana	Motorola moto g5s	montana	XT1790|XT1791|XT1792|XT1793|XT1794|XT1795|XT1797|XT1799-2	0	18.1
+evert	Motorola moto g6 plus	evert	XT1926-2|XT1926-3|XT1926-5|XT1926-6|XT1926-7|XT1926-8|XT1926-9	1	22.2
+river	Motorola moto g7	river	XT1962-01|XT1962-04|XT1962-05|XT1962-06	1	22.2
+channel	Motorola moto g7 play	channel	XT1952-1|XT1952-2|XT1952-3	1	22.2
+lake	Motorola moto g7 plus	lake	XT1965-2|XT1965-3|XT1965-6|XT1965-T	1	22.2
+ocean	Motorola moto g7 power	ocean	XT1955-1|XT1955-2|XT1955-4|XT1955-5|XT1955-7	1	22.2
+rhodep_variant2	Motorola moto g71s	rhodep	XT2225-2	1	24.0
+rhodep_variant1	Motorola moto g82 5G	rhodep	XT2225-1	1	24.0
+bangkk	Motorola moto g84 5G	bangkk	XT2347-1|XT2347-2	1	24.0
+guamp_variant2	Motorola moto g9	guamp	XT2083-3	1	24.0
+guamp_variant1	Motorola moto g9 play	guamp	XT2083-1|XT2083-3|XT2083-5|XT2083-6|XT2083-7	1	24.0
+cebu_variant1	Motorola moto g9 power	cebu	XT2091-3|XT2091-4	1	24.0
+nairo_variant2	Motorola moto one 5G	nairo	XT2075-5	1	23.2
+kiev_variant2	Motorola moto one 5G ace	kiev	XT2113-2	1	23.2
+tundra_variant2	Motorola moto S30 Pro	tundra	XT2243-2	1	24.0
+ghost	Motorola moto x	ghost	xt1052|xt1053|xt1055|xt1056|xt1058|xt1060	0	13.0
+victara	Motorola moto x (2014)	victara	XT1092|XT1093|XT1094|XT1095|XT1096|XT1097|XT1098	0	18.1
+lux	Motorola moto x play	lux	XT1562|XT1563	0	17.1
+clark_variant1	Motorola moto x pure edition (2015)	clark	XT1570|XT1572|XT1575	0	14.1
+clark_variant2	Motorola moto x style (2015)	clark	XT1570|XT1572|XT1575	0	14.1
+payton	Motorola moto x4	payton	XT1900-1|XT1900-2|XT1900-3|XT1900-4|XT1900-5|XT1900-6|XT1900-7	1	22.2
+rtwo_variant2	Motorola moto X40	rtwo	XT2301-5	1	24.0
+roadstr_variant2	Motorola moto x70 air	roadstr	XT2601-1	1	24.0
+griffin	Motorola moto z	griffin	XT1650-03|XT1650-05	0	18.1
+nash_variant2	Motorola moto z (2018)	nash	XT1789-02|XT1789-03|XT1789-04|XT1789-05|XT1789-06|XT1789-07	1	22.2
+addison	Motorola moto z play	addison	XT1635-01|XT1635-02|XT1635-03	0	18.1
+nash_variant1	Motorola moto z2 force	nash	XT1789-02|XT1789-03|XT1789-04|XT1789-05|XT1789-06|XT1789-07	1	22.2
+albus	Motorola moto z2 play	albus	XT1710-01|XT1710-02|XT1710-07|XT1710-08|XT1710-09|XT1710-10|XT1710-11	0	18.1
+messi	Motorola moto z3	messi	XT1929-15|XT1929-17	1	22.2
+beckham	Motorola moto z3 play	beckham	XT1929-2|XT1929-3|XT1929-4|XT1929-5|XT1929-6	1	22.2
+troika	Motorola one action	troika	XT2013-1|XT2013-2|XT2013-3|XT2013-4	1	24.0
+liber_variant1	Motorola one fusion+	liber	XT2067-2	0	20
+liber_variant2	Motorola one fusion+ (India)	liber	XT2067-2	0	20
+chef	Motorola one power	chef	XT1942-1|XT1942-2	0	19.1
+kane_variant1	Motorola one vision	kane	XT1970-1|XT1970-2|XT1970-3	1	24.0
+parker	Motorola one zoom	parker	XT2010-1	0	20
+kane_variant2	Motorola p50	kane	XT1970-5	1	24.0
+xt897	Motorola PHOTON Q 4G LTE	xt897	XT897	0	14.1
+bronco	Motorola ThinkPhone by motorola	bronco	XT2309-2|XT2309-3	1	24.0
+ether	Nextbit Robin	ether		0	18.1
+nx_variant3	Nintendo Switch Lite [Android TV]	nx	Lite (vali)	1	22.2
+nx_tab_variant3	Nintendo Switch Lite [Tablet]	nx_tab	Lite (vali)	1	22.2
+nx_variant4	Nintendo Switch OLED [Android TV]	nx	OLED (fric)	1	22.2
+nx_tab_variant4	Nintendo Switch OLED [Tablet]	nx_tab	OLED (fric)	1	22.2
+nx_variant1	Nintendo Switch v1 [Android TV]	nx	v1 (odin)	1	22.2
+nx_tab_variant1	Nintendo Switch v1 [Tablet]	nx_tab	v1 (odin)	1	22.2
+nx_variant2	Nintendo Switch v2 [Android TV]	nx	v2 (modin)	1	22.2
+nx_tab_variant2	Nintendo Switch v2 [Tablet]	nx_tab	v2 (modin)	1	22.2
+PL2	Nokia 6.1 (2018)	PL2	TA-1043|TA-1089	1	22.2
+DRG	Nokia 6.1 Plus	DRG	TA-1083	0	22.2
+B2N	Nokia 7 plus	B2N	TA-1041|TA-1062|TA-1046	1	22.2
+NB1	Nokia 8	NB1	TA-1004|TA-1012|TA-1052	1	22.2
+Spacewar	Nothing Phone (1)	Spacewar	A063	1	24.0
+Pong	Nothing Phone (2)	Pong	A065|AIN065	1	23.2
+TP1803	Nubia Mini 5G	TP1803		1	24.0
+nx651j_variant1	Nubia Play 5G	nx651j	NX651J	0	21
+nx609j	Nubia Red Magic	nx609j	NX609J	0	21
+nx659j_variant2	Nubia Red Magic 5G (China)	nx659j	NX659J|NX659J-EEA|NX659J-UN	1	23.2
+nx659j_variant1	Nubia Red Magic 5G (Global)	nx659j	NX659J|NX659J-EEA|NX659J-UN	1	23.2
+nx651j_variant2	Nubia Red Magic 5G Lite	nx651j	NX651J-EEA	0	21
+nx659j_variant4	Nubia Red Magic 5S (China)	nx659j	NX659J|NX659J-EEA|NX659J-UN	1	23.2
+nx659j_variant3	Nubia Red Magic 5S (Global)	nx659j	NX659J|NX659J-EEA|NX659J-UN	1	23.2
+nx619j	Nubia Red Magic Mars	nx619j	NX619J	1	22.2
+nx616j	Nubia X	nx616j	NX616J	1	22.2
+nx563j	Nubia Z17	nx563j		1	22.2
+nx606j	Nubia Z18	nx606j	NX606J	1	22.2
+nx611j	Nubia Z18 Mini	nx611j	NX611J|M3	0	21
+nx512j	Nubia Z9 Max	nx512j		0	14.1
+porg_variant2	NVIDIA Jetson Nano 2GB [Android TV]	porg	batuu	1	22.2
+porg_tab_variant2	NVIDIA Jetson Nano 2GB [Tablet]	porg_tab	batuu	1	22.2
+porg_variant1	NVIDIA Jetson Nano [Android TV]	porg	porg	1	22.2
+porg_tab_variant1	NVIDIA Jetson Nano [Tablet]	porg_tab	porg	1	22.2
+foster_variant2	NVIDIA Jetson TX1 [Android TV]	foster	jetson_cv	1	22.2
+foster_tab_variant2	NVIDIA Jetson TX1 [Tablet]	foster_tab	jetson_cv	1	22.2
+quill_variant1	NVIDIA Jetson TX2 [Android TV]	quill	quill	1	22.2
+quill_tab_variant1	NVIDIA Jetson TX2 [Tablet]	quill_tab	quill	1	22.2
+quill_variant2	NVIDIA Jetson TX2 NX [Android TV]	quill	lanai	1	22.2
+quill_tab_variant2	NVIDIA Jetson TX2 NX [Tablet]	quill_tab	lanai	1	22.2
+roth	NVIDIA Shield Portable	roth		0	13.0
+shieldtablet	NVIDIA Shield Tablet	shieldtablet		0	15.1
+foster_variant1	NVIDIA Shield TV (2015 / 2015 Pro / 2017 / 2019 Pro) [Android TV]	foster	darcy|foster_e|foster_e_hdd|mdarcy	1	22.2
+foster_tab_variant1	NVIDIA Shield TV (2015 / 2015 Pro / 2017 / 2019 Pro) [Tablet]	foster_tab	darcy|foster_e|foster_e_hdd|mdarcy	1	22.2
+sif	NVIDIA Shield TV (2019) [Android TV]	sif		1	22.2
+mdarcy	NVIDIA Shield TV 2019 Pro [Android TV]	mdarcy	mdarcy	1	22.2
+mdarcy_tab	NVIDIA Shield TV 2019 Pro [Tablet]	mdarcy_tab	mdarcy	1	22.2
+salami	OnePlus 11 5G	salami	CPH2447|CPH2449|CPH2451|PHB110	1	24.0
+waffle	OnePlus 12	waffle	CPH2573|CPH2581|CPH2583|PJD110	1	24.0
+aston	OnePlus 12R	aston	CPH2585|CPH2609|CPH2611	1	24.0
+dodge	OnePlus 13	dodge	CPH2649|CPH2653|CPH2655|PJZ110	1	24.0
+giulia	OnePlus 13R	giulia	CPH2691|CPH2647|CPH2645	1	23.2
+infiniti	OnePlus 15	infiniti	CPH2745|CPH2747|CPH2749|PLK110	1	24.0
+fairlady	OnePlus 15T	fairlady	PLZ110	1	24.0
+oneplus2	OnePlus 2	oneplus2		0	17.1
+oneplus3_variant1	OnePlus 3	oneplus3	A3000|A3003	0	18.1
+oneplus3_variant2	OnePlus 3T	oneplus3	A3000|A3003	0	18.1
+cheeseburger	OnePlus 5	cheeseburger		1	22.2
+dumpling	OnePlus 5T	dumpling		1	22.2
+enchilada	OnePlus 6	enchilada		1	22.2
+fajita_variant1	OnePlus 6T	fajita		1	22.2
+fajita_variant2	OnePlus 6T (T-Mobile)	fajita		1	22.2
+guacamoleb	OnePlus 7	guacamoleb	GM1900|GM1901|GM1903|GM1905	1	24.0
+guacamole_variant1	OnePlus 7 Pro	guacamole	GM1910|GM1911|GM1913|GM1917	1	24.0
+guacamole_variant2	OnePlus 7 Pro (T-Mobile)	guacamole	GM1915	1	24.0
+hotdogb_variant1	OnePlus 7T	hotdogb	HD1900|HD1901|HD1903|HD1905	1	24.0
+hotdogb_variant2	OnePlus 7T (T-Mobile)	hotdogb	HD1907	1	24.0
+hotdog	OnePlus 7T Pro	hotdog	HD1910|HD1911|HD1913|HD1917	1	24.0
+instantnoodle_variant1	OnePlus 8	instantnoodle	IN2010|IN2011|IN2013|IN2015	1	24.0
+instantnoodle_variant2	OnePlus 8 (T-Mobile)	instantnoodle	IN2017	1	24.0
+instantnoodlep	OnePlus 8 Pro	instantnoodlep	IN2020|IN2021|IN2023|IN2025	1	24.0
+kebab_variant1	OnePlus 8T	kebab	KB2000|KB2001|KB2003|KB2005	1	24.0
+kebab_variant2	OnePlus 8T (T-Mobile)	kebab	KB2007	1	24.0
+lemonade_variant1	OnePlus 9	lemonade	LE2110|LE2111|LE2113|LE2115	1	24.0
+lemonade_variant2	OnePlus 9 (T-Mobile)	lemonade	LE2117	1	24.0
+lemonadep_variant1	OnePlus 9 Pro	lemonadep	LE2120|LE2121|LE2123|LE2125	1	24.0
+lemonadep_variant2	OnePlus 9 Pro (T-Mobile)	lemonadep	LE2127	1	24.0
+lemonades	OnePlus 9R	lemonades	LE2100|LE2101	1	24.0
+martini	OnePlus 9RT	martini	MT2110|MT2111	1	24.0
+astonc	OnePlus Ace 3	astonc	PJE110	1	24.0
+corvette	OnePlus Ace 3 Pro	corvette	PJX110	1	23.2
+audi	OnePlus Ace 3V	audi	PJF110	1	23.2
+giuliac	OnePlus Ace 5	giuliac	PKG110	1	23.2
+hummer	OnePlus Ace 5 Pro	hummer	PKR110	1	24.0
+ktm	OnePlus Ace 6	ktm	PLQ110	1	24.0
+avicii	OnePlus Nord	avicii	AC2001|AC2003	1	24.0
+avalon	OnePlus Nord 4	avalon	CPH2661|CPH2663	1	24.0
+lexus	OnePlus Nord 5	lexus	CPH2707|CPH2709	1	24.0
+oscaro	OnePlus Nord CE 2 Lite 5G	oscaro	CPH2381|CPH2409	1	24.0
+larry_variant1	OnePlus Nord CE 3 Lite 5G	larry	CPH2467|CPH2465	1	24.0
+ebba	OnePlus Nord CE 5G	ebba	EB2101|EB2103	1	24.0
+benz	OnePlus Nord CE4	benz	CPH2613	1	24.0
+billie	OnePlus Nord N10	billie	BE2029|BE2025|BE2026|BE2028	1	24.0
+gunnar	OnePlus Nord N20	gunnar	CPH2459	1	24.0
+dre	OnePlus Nord N200	dre	DE2117	1	24.0
+larry_variant2	OnePlus Nord N30 5G	larry	CPH2513	1	24.0
+bacon	OnePlus One	bacon		0	18.1
+xueying	OnePlus Open	xueying	CPH2551	1	24.0
+caihong_variant2	OnePlus Pad 2	caihong	OPD2403	1	24.0
+erhai_variant1	OnePlus Pad 2 Pro	erhai	OPD2413	1	24.0
+erhai_variant2	OnePlus Pad 3	erhai	OPD2415	1	24.0
+iceland_variant1	OnePlus Pad 3 Pro	iceland	OPD2513	1	24.0
+iceland_variant2	OnePlus Pad 4	iceland	OPD2514	1	24.0
+caihong_variant1	OnePlus Pad Pro	caihong	OPD2404	1	24.0
+onyx	OnePlus X	onyx		0	14.1
+SNA	onn. 4K Pro Streaming Device	SNA		1	24.0
+dopinder	onn. onn. TV Box 4K (2021)	dopinder		1	24.0
+f1f	OPPO F1 (International)	f1f	F1f	0	16.0
+find7_variant1	OPPO Find 7a	find7		0	16.0
+find7_variant2	OPPO Find 7s	find7		0	16.0
+n3	OPPO N3	n3		0	14.1
+r5_variant1	OPPO R5 (International)	r5	R8106|R8106s	0	16.0
+r5_variant2	OPPO R5s (International)	r5	R8106|R8106s	0	16.0
+r7plus	OPPO R7 Plus (International)	r7plus	R7plusf	0	16.0
+r7sf	OPPO R7s (International)	r7sf	R7sf	0	16.0
+pyrite	OSOM OV1	pyrite		1	24.0
+radxa0	Radxa Zero (S905Y2, eMMC Only) [Android TV]	radxa0		1	24.0
+radxa0_tab	Radxa Zero (S905Y2, eMMC Only) [Tablet]	radxa0_tab		1	24.0
+radxa02	Radxa Zero 2 (S905D3, eMMC Only) [Android TV]	radxa02		1	24.0
+radxa02_tab	Radxa Zero 2 (S905D3, eMMC Only) [Tablet]	radxa02_tab		1	24.0
+radxa02pro	Radxa Zero 2 Pro (A311D, eMMC Only) [Android TV]	radxa02pro		1	24.0
+radxa02pro_tab	Radxa Zero 2 Pro (A311D, eMMC Only) [Tablet]	radxa02pro_tab		1	24.0
+nicole_variant1	Razer Edge 5G	nicole	RZ80-0460	1	24.0
+nicole_variant2	Razer Edge WiFi	nicole	RZ80-0461	1	24.0
+cheryl	Razer Phone	cheryl		1	22.2
+aura	Razer Phone 2	aura		1	22.2
+luigi	Realme 10 Pro 5G	luigi	RMX3660|RMX3661	1	24.0
+RMX1801	Realme 2 Pro	RMX1801	RMX1801	0	17.1
+RMX1851	Realme 3 Pro	RMX1851	RMX1851	0	16.0
+oscarru	Realme 9 5G	oscarru	RMX3474	1	24.0
+oscar	Realme 9 Pro 5G	oscar	RMX3471|RMX3472	1	24.0
+bale	Realme GT Neo6	bale	RMX3852	1	24.0
+pista	Realme GT7 Pro	pista	RMX5010	1	24.0
+piloti	Realme GT7 Pro Racing Edition	piloti	RMX5090	1	24.0
+oscarc	Realme Q5	oscarc	RMX3478	1	24.0
+RP6	Retroid Pocket 6	RP6	RP6	1	24.0
+RPDuo	Retroid Pocket Retroid Pocket Duo	RPDuo	RPDuo	1	24.0
+RPN	Retroid Pocket Retroid Pocket Nova	RPN	RPN	1	24.0
+a21s	Samsung Galaxy A21s	a21s	SM-A217F|SM-A217M|SM-A217F/DS|SM-A217F/DSN|SM-A217M/DS	1	24.0
+a3xelte	Samsung Galaxy A3 (2016)	a3xelte	SM-A310F|SM-A310F/DS|SM-A310M|SM-A310N0|SM-A310Y	0	17.1
+a5xelte	Samsung Galaxy A5 (2016)	a5xelte	SM-A510F|SM-A510F/DS|SM-A510M|SM-A510Y|SM-A510K|SM-A510L|SM-A510S|SM-A5108	0	17.1
+a5y17lte	Samsung Galaxy A5 (2017)	a5y17lte	SM-A520F|SM-A520F/DS|SM-A520K|SM-A520L|SM-A520S|SM-A520W	0	18.1
+a52q	Samsung Galaxy A52 4G	a52q	SM-A525F|SM-A525M|SM-A525F/DS|SM-A525M/DS	1	24.0
+a52sxq	Samsung Galaxy A52s 5G	a52sxq	SM-A528B|SM-A528N|SM-A528B/DS	1	24.0
+a53x	Samsung Galaxy A53 5G	a53x	SM-A5360|SM-A536B|SM-A536B/DS|SM-A536E|SM-A536E/DS|SM-A536N	1	24.0
+a55x	Samsung Galaxy A55 5G	a55x	SM-A556B|SM-A556B/DS|SM-A556E|SM-A556E/DS	1	24.0
+a7xelte	Samsung Galaxy A7 (2016)	a7xelte	SM-A710F|SM-A710F/DS|SM-A710M|SM-A710Y|SM-A710K|SM-A710L|SM-A710S	0	17.1
+a7y17lte	Samsung Galaxy A7 (2017)	a7y17lte	SM-A720F|SM-A720F/DS|SM-A720S	0	18.1
+a71	Samsung Galaxy A71	a71	SM-A715F|SM-A715F/DS|SM-A715F/DSN|SM-A715F/DSM	1	23.2
+a72q	Samsung Galaxy A72	a72q	SM-A725F|SM-A725M|SM-A725F/DS|SM-A725M/DS	1	24.0
+a73xq	Samsung Galaxy A73 5G	a73xq	SM-A736B|SM-A736B/DS	1	24.0
+f62_variant1	Samsung Galaxy F62	f62	SM-E625F|SM-E625F/DS	1	23.2
+ms013g	Samsung Galaxy Grand 2 Duos	ms013g	SM-G7102	0	16.0
+j7elte	Samsung Galaxy J7 (2015)	j7elte	SM-J700F|SM-J700F/DS|SM-J700H|SM-J700M	0	17.1
+m20lte	Samsung Galaxy M20	m20lte	SM-M205F|SM-M205FN|SM-M205G|SM-M205M|SM-M205N	1	22.2
+m52xq	Samsung Galaxy M52 5G	m52xq	SM-M526B|SM-M526BR|SM-M526B/DS|SM-M526BR/DS	1	24.0
+f62_variant2	Samsung Galaxy M62	f62	SM-M625F|SM-M625F/DS	1	23.2
+lt03lte	Samsung Galaxy Note 10.1 2014 (LTE)	lt03lte		0	14.1
+n1awifi	Samsung Galaxy Note 10.1 Wi-Fi (2014)	n1awifi	SM-P600	0	14.1
+t0lte	Samsung Galaxy Note 2 (LTE)	t0lte	GT-N7105/N7105T|SGH-I317/I317M|SGH-T889/T889V|SHV-E250S/E250K/E250L	0	14.1
+ha3g	Samsung Galaxy Note 3 (International 3G)	ha3g	SM-N9000	0	14.1
+hlte	Samsung Galaxy Note 3 LTE (N9005/P)	hlte	SM-N9005|SM-N900P	0	18.1
+hltechn	Samsung Galaxy Note 3 LTE (N9008V)	hltechn	SM-N9008V	0	18.1
+hltekor	Samsung Galaxy Note 3 LTE (N900K/L/S)	hltekor	SM-N900K|SM-N900L|SM-N900S	0	18.1
+hltetmo	Samsung Galaxy Note 3 LTE (N900T/V/W8)	hltetmo	SM-N900T|SM-N900V|SM-N900W8	0	18.1
+n5100	Samsung Galaxy Note 8.0 (GSM)	n5100	GT-N5100	0	14.1
+n5120	Samsung Galaxy Note 8.0 (LTE)	n5120		0	14.1
+n5110	Samsung Galaxy Note 8.0 (Wi-Fi)	n5110		0	14.1
+crownlte	Samsung Galaxy Note 9	crownlte	SM-N960F|SM-N960F/DS|SM-N960N	0	20
+v1awifi	Samsung Galaxy Note Pro 12.2 Wi-Fi	v1awifi	SM-P900	0	14.1
+d1	Samsung Galaxy Note10	d1	SM-N970F|SM-N970F/DS	1	23.2
+d1x	Samsung Galaxy Note10 5G	d1x	SM-N971N	1	23.2
+d2s	Samsung Galaxy Note10+	d2s	SM-N975F|SM-N975F/DS	1	23.2
+d2x	Samsung Galaxy Note10+ 5G	d2x	SM-N976B|SM-N976N	1	23.2
+c1s	Samsung Galaxy Note20 (4G/5G)	c1s	SM-N980F|SM-N980F/DS|SM-N981B|SM-N981B/DS	1	24.0
+c2s	Samsung Galaxy Note20 Ultra (4G/5G)	c2s	SM-N985F|SM-N985F/DS|SM-N986B|SM-N986B/DS	1	24.0
+i9100	Samsung Galaxy S II	i9100	GT-I9100|GT-I9100T|GT-I9100M|GT-I9100P|SC-02C	0	14.1
+d2att	Samsung Galaxy S III (AT&T)	d2att	SGH-I747|SGH-I747M	0	14.1
+i9300	Samsung Galaxy S III (International)	i9300	GT-I9300|GT-I9300T	0	14.1
+i9305	Samsung Galaxy S III (LTE / International)	i9305	GT-I9305|GT-I9305T|GT-I9305N	0	14.1
+d2spr	Samsung Galaxy S III (Sprint)	d2spr	SPH-L710	0	14.1
+d2tmo	Samsung Galaxy S III (T-Mobile)	d2tmo	SGH-T999	0	14.1
+d2vzw	Samsung Galaxy S III (Verizon)	d2vzw	SCH-I535	0	14.1
+s3ve3gds	Samsung Galaxy S III Neo (Dual SIM)	s3ve3gds	GT-I9300I	0	18.1
+s3ve3gjv	Samsung Galaxy S III Neo (Samsung Camera)	s3ve3gjv	GT-I9301I|GT-I9301Q	0	18.1
+s3ve3gxx	Samsung Galaxy S III Neo (Sony Camera)	s3ve3gxx	GT-I9301I|GT-I9301Q	0	18.1
+beyond1lte	Samsung Galaxy S10	beyond1lte	SM-G973F|SM-G973F/DS|SM-G973N	1	23.2
+beyondx	Samsung Galaxy S10 5G	beyondx	SM-G977B|SM-G977N	1	23.2
+beyond2lte	Samsung Galaxy S10+	beyond2lte	SM-G975F|SM-G975F/DS|SM-G975N	1	23.2
+beyond0lte	Samsung Galaxy S10e	beyond0lte	SM-G970F|SM-G970F/DS|SM-G970N	1	23.2
+x1s	Samsung Galaxy S20 (4G/5G)	x1s	SM-G980F|SM-G980F/DS|SM-G981B|SM-G981B/DS	1	24.0
+r8s	Samsung Galaxy S20 FE (Exynos)	r8s	SM-G780F|SM-G780F/DS	1	24.0
+r8q_variant1	Samsung Galaxy S20 FE (Snapdragon)	r8q	SM-G780G|SM-G780G/DS	1	24.0
+r8q_variant2	Samsung Galaxy S20 FE 5G	r8q	SM-G781B|SM-G781B/DS|SM-G781N|SM-G7810	1	24.0
+z3s	Samsung Galaxy S20 Ultra (5G)	z3s	SM-G988B|SM-G988B/DS	1	24.0
+y2s	Samsung Galaxy S20+ (4G/5G)	y2s	SM-G985F|SM-G985F/DS|SM-G986B|SM-G986B/DS	1	24.0
+r0s	Samsung Galaxy S22	r0s	SM-S901B|SM-S901B/DS	1	24.0
+b0s	Samsung Galaxy S22 Ultra	b0s	SM-S908B|SM-S908B/DS	1	24.0
+g0s	Samsung Galaxy S22+	g0s	SM-S906B|SM-S906B/DS	1	24.0
+dm1q	Samsung Galaxy S23	dm1q	SM-S911B|SM-S911B/DS	1	24.0
+dm3q	Samsung Galaxy S23 Ultra	dm3q	SM-S918B|SM-S918B/DS	1	24.0
+jfltexx	Samsung Galaxy S4 (GT-I9505, SGH-I337M, SGH-M919/V)	jfltexx	GT-I9505|SGH-I337M|SGH-M919|SGH-M919V	0	18.1
+jfltevzw	Samsung Galaxy S4 (SCH-I545)	jfltevzw	SCH-I545	0	18.1
+jfltespr	Samsung Galaxy S4 (SCH-R970, SPH-L720)	jfltespr	SCH-R970/C/X|SPH-L720	0	18.1
+jflteatt	Samsung Galaxy S4 (SGH-I337)	jflteatt	SGH-I337	0	18.1
+jactivelte	Samsung Galaxy S4 Active	jactivelte	GT-I9295	0	18.1
+ks01lte	Samsung Galaxy S4 LTE-A (GT-I9506)	ks01lte	GT-I9506	0	13.0
+serrano3gxx	Samsung Galaxy S4 Mini (International 3G)	serrano3gxx	GT-I9190	0	14.1
+serranodsdd	Samsung Galaxy S4 Mini (International Dual SIM)	serranodsdd	GT-I9192	0	14.1
+serranoltexx	Samsung Galaxy S4 Mini (International LTE)	serranoltexx	GT-I9195|SGH-I257M|SHV-E370K	0	14.1
+jfvelte	Samsung Galaxy S4 Value Edition (GT-I9515/L)	jfvelte	GT-I9515|GT-I9515L	0	18.1
+k3gxx	Samsung Galaxy S5 (International 3G)	k3gxx	SM-G900H	0	14.1
+klteactivexx	Samsung Galaxy S5 Active (G870F)	klteactivexx	SM-G870F	0	18.1
+kltechn	Samsung Galaxy S5 LTE (G9006V/8V)	kltechn	SM-G9006V|SM-G9008V	0	18.1
+klteaio	Samsung Galaxy S5 LTE (G900AZ/S902L)	klteaio	SM-G900AZ|SM-S902L	0	18.1
+klte	Samsung Galaxy S5 LTE (G900F/M/R4/R7/T/T3/V/W8)	klte	SM-G900F|SM-G900M|SM-G900R4|SM-G900R7|SM-G900T|SM-G900T3|SM-G900V|SM-G900W8	0	18.1
+kltedv	Samsung Galaxy S5 LTE (G900I/P)	kltedv	SM-G900I|SM-G900P	0	18.1
+kltekor	Samsung Galaxy S5 LTE (G900K/L/S)	kltekor	SM-G900K|SM-G900L|SM-G900S	0	18.1
+kltekdi	Samsung Galaxy S5 LTE (SC-04F/SCL23)	kltekdi	SC-04F|SCL23	0	18.1
+kltechnduo	Samsung Galaxy S5 LTE Duos (G9006W/8W)	kltechnduo	SM-G9006W|SM-G9008W|SM-G9009W	0	18.1
+klteduos	Samsung Galaxy S5 LTE Duos (G900FD/MD)	klteduos	SM-G900FD|SM-G900MD	0	18.1
+lentislte	Samsung Galaxy S5 LTE-A	lentislte	SM-G906S|SM-G906K|SM-G906L	0	16.0
+s5neolte	Samsung Galaxy S5 Neo	s5neolte	SM-G903F|SM-G903F/DS|SM-G903M|SM-G903W	0	17.1
+kccat6	Samsung Galaxy S5 Plus	kccat6	SM-G901F	0	16.0
+kltesprsports	Samsung Galaxy S5 Sport	kltesprsports	SM-G860P	0	14.1
+zerofltexx	Samsung Galaxy S6	zerofltexx	SM-G920F	0	14.1
+zeroltexx	Samsung Galaxy S6 Edge	zeroltexx	SM-G925F	0	14.1
+herolte	Samsung Galaxy S7	herolte	SM-G930F|SM-G930FD|SM-G930S|SM-G930K|SM-G930L|SM-G930W8	0	14.1
+hero2lte	Samsung Galaxy S7 Edge	hero2lte	SM-G935F|SM-G935FD|SM-G935S|SM-G935K|SM-G935L|SM-G935W8	0	14.1
+starlte	Samsung Galaxy S9	starlte	SM-G960F|SM-G960F/DS|SM-G960N	0	20
+star2lte	Samsung Galaxy S9+	star2lte	SM-G965F|SM-G965F/DS|SM-G965N	0	20
+espresso3g_variant2	Samsung Galaxy Tab 2 10.1 (GSM)	espresso3g	P3100|P5100	0	13.0
+espressowifi_variant2	Samsung Galaxy Tab 2 10.1 (Wi-Fi / Wi-Fi + IR)	espressowifi	P3110|P3113|P5110|P5113	0	13.0
+espresso3g_variant1	Samsung Galaxy Tab 2 7.0 (GSM)	espresso3g	P3100|P5100	0	13.0
+espressowifi_variant1	Samsung Galaxy Tab 2 7.0 (Wi-Fi / Wi-Fi + IR)	espressowifi	P3110|P3113|P5110|P5113	0	13.0
+lt02ltespr	Samsung Galaxy Tab 3 7.0 LTE	lt02ltespr	SM-T217S	0	14.1
+gtowifi	Samsung Galaxy Tab A 8.0 (2019)	gtowifi	SM-T290	1	22.2
+gta4l	Samsung Galaxy Tab A7 10.4 2020 (LTE)	gta4l	SM-T505|SM-T505C|SM-T505N|SM-T507	1	24.0
+gta4lwifi	Samsung Galaxy Tab A7 10.4 2020 (Wi-Fi)	gta4lwifi	SM-T500	1	24.0
+gtesqltespr	Samsung Galaxy Tab E 8.0 LTE (Sprint)	gtesqltespr	SM-T377P	0	14.1
+gtelwifiue	Samsung Galaxy Tab E 9.6 (WiFi)	gtelwifiue	SM-T560NU	0	14.1
+n2awifi	Samsung Galaxy Tab PRO 10.1	n2awifi	SM-T520	0	14.1
+mondrianwifi	Samsung Galaxy Tab Pro 8.4	mondrianwifi		0	13.0
+chagalllte	Samsung Galaxy Tab S 10.5 LTE	chagalllte	SM-T805	0	14.1
+chagallwifi	Samsung Galaxy Tab S 10.5 Wi-Fi	chagallwifi	SM-T800	0	14.1
+klimtwifi	Samsung Galaxy Tab S 8.4 Wi-Fi	klimtwifi	SM-T700	0	14.1
+gts28vewifi	Samsung Galaxy Tab S2 8.0 Wi-Fi (2016)	gts28vewifi	SM-T713	0	16.0
+gts210ltexx	Samsung Galaxy Tab S2 9.7 (LTE)	gts210ltexx	SM-T815	0	14.1
+gts210wifi	Samsung Galaxy Tab S2 9.7 (Wi-Fi)	gts210wifi	SM-T810	0	14.1
+gts210vewifi	Samsung Galaxy Tab S2 9.7 Wi-Fi (2016)	gts210vewifi	SM-T813	0	16.0
+gts4lv	Samsung Galaxy Tab S5e (LTE)	gts4lv	SM-T725|SM-T725C|SM-T725N|SM-T727	1	22.2
+gts4lvwifi	Samsung Galaxy Tab S5e (Wi-Fi)	gts4lvwifi	SM-T720|SM-T720N	1	22.2
+gta4xl	Samsung Galaxy Tab S6 Lite (LTE)	gta4xl	SM-P615	1	23.2
+gta4xlwifi	Samsung Galaxy Tab S6 Lite (Wi-Fi)	gta4xlwifi	SM-P610	1	23.2
+gta4xlswifi	Samsung Galaxy Tab S6 Lite 2024 (Wi-Fi)	gta4xlswifi	SM-P620	1	23.2
+gts7l	Samsung Galaxy Tab S7 (LTE)	gts7l	SM-T875	1	24.0
+gts7lwifi	Samsung Galaxy Tab S7 (Wi-Fi)	gts7lwifi	SM-T870	1	24.0
+gts7xl	Samsung Galaxy Tab S7+ (LTE/5G)	gts7xl	SM-T975|SM-T976B	1	24.0
+gts7xlwifi	Samsung Galaxy Tab S7+ (Wi-Fi)	gts7xlwifi	SM-T970	1	24.0
+q5q	Samsung Galaxy Z Fold5	q5q	SM-F946B|SM-F946B/DS	1	24.0
+tifa	SDMC DV9135	tifa		1	24.0
+axolotl	SHIFT SHIFT6mq	axolotl		1	22.2
+otter_variant1	SHIFT SHIFTphone 8.0	otter		1	24.0
+otter_variant2	SHIFT SHIFTphone 8.1	otter		1	24.0
+trident	Smartisan R1	trident	DE106	1	22.2
+ingot	Solana Saga	ingot		1	24.0
+pdx203	Sony Xperia 1 II	pdx203	XQ-AT72|XQ-AT52|XQ-AT51|XQ-AT42	1	24.0
+pdx215	Sony Xperia 1 III	pdx215	XQ-BC72|XQ-BC62|XQ-BC52|XQ-BC42	1	24.0
+pdx223	Sony Xperia 1 IV	pdx223	XQ-CT44|XQ-CT54|XQ-CT72	1	24.0
+pdx234	Sony Xperia 1 V	pdx234	XQ-DQ54|XQ-DQ72	1	24.0
+pdx245	Sony Xperia 1 VI	pdx245	XQ-EC54|XQ-EC72	1	24.0
+kirin	Sony Xperia 10	kirin	I3113|I3123|I4113|I4193	1	24.0
+pdx225	Sony Xperia 10 IV	pdx225	XQ-CC54|XQ-CC72	1	24.0
+mermaid	Sony Xperia 10 Plus	mermaid	I3213|I3223|I4213|I4293	1	23.2
+pdx235	Sony Xperia 10 V	pdx235	XQ-DC54|XQ-DC72	1	24.0
+pdx257	Sony Xperia 10 VII	pdx257	XQ-FE44|XQ-FE54|XQ-FE72	1	24.0
+pdx268	Sony Xperia 10 VIII	pdx268	XQ-GH44|XQ-GH54|XQ-GH74	1	24.0
+pdx206	Sony Xperia 5 II	pdx206	XQ-AS72|XQ-AS62|XQ-AS52|XQ-AS42	1	24.0
+pdx214	Sony Xperia 5 III	pdx214	XQ-BQ72|XQ-BQ62|XQ-BQ52|XQ-BQ42	1	24.0
+pdx224	Sony Xperia 5 IV	pdx224	XQ-CQ44|XQ-CQ54|XQ-CQ72	1	24.0
+pdx237	Sony Xperia 5 V	pdx237	XQ-DE44|XQ-DE54|XQ-DE72	1	24.0
+taoshan	Sony Xperia L	taoshan		0	14.1
+nicki	Sony Xperia M	nicki		0	14.1
+huashan	Sony Xperia SP	huashan		0	15.1
+mint	Sony Xperia T	mint		0	15.1
+pollux	Sony Xperia Tablet Z LTE	pollux		0	15.1
+pollux_windy	Sony Xperia Tablet Z Wi-Fi	pollux_windy		0	15.1
+castor	Sony Xperia Tablet Z2 LTE	castor	SGP521|SGP541|SGP551	0	18.1
+castor_windy	Sony Xperia Tablet Z2 Wi-Fi	castor_windy	SGP511|SGP512	0	18.1
+hayabusa	Sony Xperia TX	hayabusa		0	15.1
+tsubasa	Sony Xperia V	tsubasa		0	15.1
+suzu	Sony Xperia X	suzu	F5122|F5121	0	18.1
+kugo	Sony Xperia X Compact	kugo	SO-02J|F5321	0	18.1
+pioneer	Sony Xperia XA2	pioneer	H3113|H4113|H3133|H4133|H3123	1	24.0
+voyager	Sony Xperia XA2 Plus	voyager	H3413|H4413|H4493	1	24.0
+discovery	Sony Xperia XA2 Ultra	discovery	H3213|H4213|H4233|H3223	1	24.0
+akari	Sony Xperia XZ2	akari	H8216|H8266|H8276|H8296	1	22.2
+xz2c	Sony Xperia XZ2 Compact	xz2c	H8314|H8324	1	22.2
+aurora	Sony Xperia XZ2 Premium	aurora	H8116|H8166	1	22.2
+akatsuki	Sony Xperia XZ3	akatsuki	H8416|H9436|H9493	1	22.2
+yuga	Sony Xperia Z	yuga		0	15.1
+sirius	Sony Xperia Z2	sirius	D6502|D6503	0	18.1
+z3	Sony Xperia Z3	z3	D6603	0	18.1
+z3c	Sony Xperia Z3 Compact	z3c	D5803|D5833	0	18.1
+ivy	Sony Xperia Z3+	ivy		0	14.1
+karin	Sony Xperia Z4 Tablet LTE	karin		0	14.1
+karin_windy	Sony Xperia Z4 Tablet WiFi	karin_windy		0	14.1
+sumire	Sony Xperia Z5	sumire	E6653|E6683|E6633	0	14.1
+suzuran	Sony Xperia Z5 Compact	suzuran	E5803|E5823	0	14.1
+odin	Sony Xperia ZL	odin		0	15.1
+dogo	Sony Xperia ZR	dogo		0	15.1
+casuarina_variant1	Vsmart Joy 3	casuarina	V430A	1	22.2
+casuarina_variant2	Vsmart Joy 3+	casuarina	V430E	1	22.2
+kipper	Wileyfox Storm	kipper		0	16.0
+crackling	Wileyfox Swift	crackling		0	17.1
+wt88047	Wingtech Redmi 2	wt88047		0	17.1
+lisa_variant1	Xiaomi 11 Lite 5G NE	lisa	2109119DG	1	24.0
+lisa_variant2	Xiaomi 11 Lite NE 5G	lisa	2109119DI	1	24.0
+cupid	Xiaomi 12	cupid	2201123C|2201123G	1	24.0
+zeus	Xiaomi 12 Pro	zeus	2201122C|2201122G	1	24.0
+mayfly	Xiaomi 12S	mayfly	2206123SC	1	24.0
+unicorn	Xiaomi 12S Pro	unicorn	2206122SC	1	24.0
+thor	Xiaomi 12S Ultra	thor	2203121C	1	24.0
+diting_variant1	Xiaomi 12T Pro	diting	22081212UG|22081212R|22200414R|A201XM	1	24.0
+fuxi	Xiaomi 13	fuxi	2211133G|2211133C	1	24.0
+nuwa	Xiaomi 13 Pro	nuwa	2210132G|2210132C	1	24.0
+shark	Xiaomi Black Shark	shark	SKR-A0|SKR-H0	1	22.2
+umi	Xiaomi Mi 10	umi	M2001J2G|M2001J2I	1	24.0
+monet	Xiaomi Mi 10 Lite 5G	monet	M2002J9G	0	22.1
+cmi	Xiaomi Mi 10 Pro	cmi	M2001J1G	1	24.0
+cas	Xiaomi Mi 10 Ultra	cas	M2007J1SC	1	24.0
+gauguin_variant2	Xiaomi Mi 10i 5G	gauguin	M2007J17I	1	24.0
+thyme	Xiaomi Mi 10S	thyme	M2102J2SC	1	24.0
+apollon_variant1	Xiaomi Mi 10T	apollon	M2007J3SY	1	24.0
+gauguin_variant1	Xiaomi Mi 10T Lite 5G	gauguin	M2007J17G	1	24.0
+apollon_variant2	Xiaomi Mi 10T Pro	apollon	M2007J3SG	1	24.0
+venus	Xiaomi Mi 11	venus	M2011K2C|M2011K2G	1	24.0
+lisa_variant3	Xiaomi Mi 11 LE	lisa	2107119DC	1	24.0
+renoir	Xiaomi Mi 11 Lite 5G	renoir	M2101K9G|M2101K9C|M2101K9R	1	24.0
+mars	Xiaomi Mi 11 Pro	mars	M2102K1AC	1	24.0
+haydn_variant1	Xiaomi Mi 11i	haydn	M2012K11G	1	24.0
+alioth_variant3	Xiaomi Mi 11X	alioth	M2012K11AI	1	24.0
+haydn_variant4	Xiaomi Mi 11X Pro	haydn	M2012K11I	1	24.0
+cancro_variant1	Xiaomi Mi 3	cancro		0	14.1
+cancro_variant2	Xiaomi Mi 4	cancro		0	14.1
+libra	Xiaomi Mi 4c	libra		0	14.1
+gemini	Xiaomi Mi 5	gemini		1	22.2
+capricorn	Xiaomi Mi 5s	capricorn		0	16.0
+natrium	Xiaomi Mi 5s Plus	natrium		1	22.2
+sagit	Xiaomi Mi 6	sagit		1	22.2
+wayne	Xiaomi Mi 6X	wayne		0	18.1
+dipper	Xiaomi Mi 8	dipper		1	22.2
+ursa	Xiaomi Mi 8 Explorer Edition	ursa		1	22.2
+platina	Xiaomi Mi 8 Lite	platina		0	18.1
+equuleus	Xiaomi Mi 8 Pro	equuleus		1	22.2
+xmsirius	Xiaomi Mi 8 SE	xmsirius	M1805E2A	0	20
+cepheus	Xiaomi Mi 9	cepheus	M1902F1G|M1902F1A|M1902F1T|M1902F1C	1	24.0
+pyxis_variant2	Xiaomi Mi 9 Lite	pyxis	M1904F3BG	1	22.2
+grus	Xiaomi Mi 9 SE	grus	M1903F2G|M1903F2A	1	22.2
+davinci_variant1	Xiaomi Mi 9T	davinci	M1903F10G	1	23.2
+raphael_variant1	Xiaomi Mi 9T Pro	raphael	M1903F11G	1	24.0
+tissot	Xiaomi Mi A1	tissot		0	20
+jasmine_sprout	Xiaomi Mi A2	jasmine_sprout		0	18.1
+laurel_sprout	Xiaomi Mi A3	laurel_sprout	M1906F9SH|M1906F9SI	1	24.0
+pyxis_variant1	Xiaomi Mi CC9	pyxis	M1904F3BC	1	22.2
+vela	Xiaomi Mi CC9 Meitu Edition	vela	M1904F3BT	1	22.2
+tucana_variant3	Xiaomi Mi CC9 Pro	tucana	M1910F4E	1	23.2
+hydrogen	Xiaomi Mi Max	hydrogen		0	14.1
+lithium	Xiaomi Mi MIX	lithium		0	18.1
+chiron	Xiaomi Mi MIX 2	chiron		1	22.2
+polaris	Xiaomi Mi MIX 2S	polaris		1	22.2
+perseus	Xiaomi Mi MIX 3	perseus		1	22.2
+tucana_variant1	Xiaomi Mi Note 10	tucana	M1910F4G	1	23.2
+tucana_variant2	Xiaomi Mi Note 10 Pro	tucana	M1910F4S	1	23.2
+scorpio	Xiaomi Mi Note 2	scorpio		1	22.2
+jason	Xiaomi Mi Note 3	jason		0	18.1
+zizhan	Xiaomi MIX Fold 2	zizhan	22061218C	1	24.0
+earth_variant3	Xiaomi POCO C55	earth		1	24.0
+gale_variant2	Xiaomi POCO C65	gale		1	24.0
+beryllium	Xiaomi POCO F1	beryllium		1	22.2
+lmi_variant1	Xiaomi POCO F2 Pro	lmi	M2004J11G	1	23.2
+alioth_variant1	Xiaomi POCO F3	alioth	M2012K11AG	1	24.0
+munch_variant1	Xiaomi POCO F4	munch	22021211RG|22021211RI	1	23.2
+marble_variant1	Xiaomi POCO F5 (Global)	marble	23049PCD8G	1	24.0
+marble_variant2	Xiaomi POCO F5 (India)	marble	23049PCD8I	1	24.0
+mondrian_variant1	Xiaomi POCO F5 Pro	mondrian	23013PC75G	1	24.0
+peridot_variant1	Xiaomi POCO F6	peridot	24069PC21G|24069PC21I	1	24.0
+vermeer_variant1	Xiaomi POCO F6 Pro	vermeer	23113RKC6G	1	24.0
+miatoll_variant1	Xiaomi POCO M2 Pro	miatoll	M2003J6CI	1	22.2
+rosemary_variant4	Xiaomi POCO M5s	rosemary		1	24.0
+surya	Xiaomi POCO X3 NFC	surya	M2007J20CG|M2007J20CI	1	22.2
+vayu	Xiaomi POCO X3 Pro	vayu	M2102J20SG|M2102J20SI	1	24.0
+xaga_variant1	Xiaomi POCO X4 GT	xaga	22041216G	1	24.0
+garnet_variant4	Xiaomi POCO X6 5G	garnet	23122PCD1G	1	24.0
+garnet_variant5	Xiaomi POCO X6 5G (India)	garnet	23122PCD1I	1	24.0
+earth_variant1	Xiaomi Redmi 12C	earth		1	24.0
+earth_variant2	Xiaomi Redmi 12C NFC	earth		1	24.0
+gale_variant1	Xiaomi Redmi 13C	gale		1	24.0
+gale_variant3	Xiaomi Redmi 13C NFC	gale		1	24.0
+armani	Xiaomi Redmi 1S	armani		0	14.1
+ido_variant1	Xiaomi Redmi 3	ido		0	14.1
+ido_variant2	Xiaomi Redmi 3 Prime	ido		0	14.1
+Mi8937_variant1	Xiaomi Redmi 3S	Mi8937	2016031|2016037|2016032|2016030	0	23.2
+land	Xiaomi Redmi 3S / 3X	land		0	16.0
+Mi8937_variant2	Xiaomi Redmi 3X	Mi8937	2016036|2016035|2016033	0	23.2
+Mi8937_variant3	Xiaomi Redmi 4 (India)	Mi8937	MAI132	0	23.2
+santoni	Xiaomi Redmi 4(X)	santoni		0	16.0
+Mi8917_variant1	Xiaomi Redmi 4A	Mi8917	2016111|2016112|2016116|2016117	0	23.2
+Mi8937_variant4	Xiaomi Redmi 4X	Mi8937	MAG138|MAE136|MAT136	0	23.2
+Mi8917_variant2	Xiaomi Redmi 5A	Mi8917	MCE3B|MCG3B|MCI3B|MCT3B	0	23.2
+onclite_variant1	Xiaomi Redmi 7	onclite		0	21
+Mi439_variant1	Xiaomi Redmi 7A	Mi439	M1903C3EC|M1903C3EE|M1903C3EG|M1903C3EH|M1903C3EI|M1903C3ET	0	23.2
+Mi439_variant2	Xiaomi Redmi 8	Mi439	M1908C3IC|M1908C3IE|M1908C3IG|M1908C3IH|M1908C3II	0	23.2
+Mi439_variant3	Xiaomi Redmi 8A	Mi439	M1908C3KE|M1908C3KG|M1908C3KH|M1908C3KI	0	23.2
+Mi439_variant4	Xiaomi Redmi 8A Dual	Mi439	M2001C3K3I	0	23.2
+lancelot	Xiaomi Redmi 9	lancelot		1	24.0
+davinci_variant2	Xiaomi Redmi K20 (China)	davinci	M1903F10A|M1903F10C	1	23.2
+davinci_variant3	Xiaomi Redmi K20 (India)	davinci	M1903F10I	1	23.2
+raphael_variant2	Xiaomi Redmi K20 Pro (China)	raphael	M1903F11A|M1903F11C	1	24.0
+raphael_variant3	Xiaomi Redmi K20 Pro (India)	raphael	M1903F11I	1	24.0
+lmi_variant2	Xiaomi Redmi K30 Pro	lmi	M2001J11C	1	23.2
+lmi_variant3	Xiaomi Redmi K30 Pro Zoom Edition	lmi	M2001J11C|M2001J11E	0	23.2
+apollon_variant3	Xiaomi Redmi K30S Ultra	apollon	M2007J3SC	1	24.0
+alioth_variant2	Xiaomi Redmi K40	alioth	M2012K11AC	1	24.0
+haydn_variant2	Xiaomi Redmi K40 Pro	haydn	M2012K11C	1	24.0
+haydn_variant3	Xiaomi Redmi K40 Pro+	haydn	M2012K11C	1	24.0
+munch_variant2	Xiaomi Redmi K40S	munch	22021211RC	1	23.2
+diting_variant2	Xiaomi Redmi K50 Ultra	diting	22081212C	1	24.0
+xaga_variant4	Xiaomi Redmi K50i	xaga	22041216I	1	24.0
+mondrian_variant2	Xiaomi Redmi K60	mondrian	23013RK75C	1	24.0
+socrates	Xiaomi Redmi K60 Pro	socrates	22127RK46C	1	24.0
+vermeer_variant2	Xiaomi Redmi K70	vermeer	23113RKC6C	1	24.0
+miatoll_variant6	Xiaomi Redmi Note 10 Lite	miatoll	2109106A1I	1	22.2
+sweet_variant1	Xiaomi Redmi Note 10 Pro	sweet	M2101K6G|M2101K6R	1	23.2
+sweet_variant2	Xiaomi Redmi Note 10 Pro (India)	sweet	M2101K6P	1	23.2
+sweet_variant3	Xiaomi Redmi Note 10 Pro Max (India)	sweet	M2101K6I	1	23.2
+rosemary_variant1	Xiaomi Redmi Note 10S	rosemary		1	24.0
+rosemary_variant3	Xiaomi Redmi Note 10S Latin America	rosemary		1	24.0
+rosemary_variant2	Xiaomi Redmi Note 10S NFC	rosemary		1	24.0
+xaga_variant2	Xiaomi Redmi Note 11T Pro	xaga	22041216C	1	24.0
+xaga_variant3	Xiaomi Redmi Note 11T Pro+	xaga	22041216UC	1	24.0
+marble_variant3	Xiaomi Redmi Note 12 Turbo	marble	23049RAD8C	1	24.0
+garnet_variant1	Xiaomi Redmi Note 13 Pro 5G	garnet	2312DRA50G|XIG05	1	24.0
+garnet_variant3	Xiaomi Redmi Note 13 Pro 5G (China)	garnet	2312DRA50C|2312CRAD3C	1	24.0
+garnet_variant2	Xiaomi Redmi Note 13 Pro 5G (India)	garnet	2312DRA50I	1	24.0
+kenzo	Xiaomi Redmi Note 3	kenzo		0	14.1
+mido	Xiaomi Redmi Note 4	mido		0	16.0
+whyred	Xiaomi Redmi Note 5 Pro	whyred		0	18.1
+Mi8917_variant3	Xiaomi Redmi Note 5A Lite	Mi8917	MDE6|MDG6|MDT6	0	23.2
+Mi8937_variant5	Xiaomi Redmi Note 5A Prime	Mi8937	MDE6S|MDG6S|MDT6S	0	23.2
+twolip	Xiaomi Redmi Note 6 Pro	twolip		0	18.1
+lavender	Xiaomi Redmi Note 7	lavender		0	18.1
+violet	Xiaomi Redmi Note 7 Pro	violet	M1901F7S|M1901F7BE	1	23.2
+ginkgo_variant1	Xiaomi Redmi Note 8	ginkgo		1	24.0
+ginkgo_variant2	Xiaomi Redmi Note 8T	ginkgo		1	24.0
+merlinx	Xiaomi Redmi Note 9	merlinx		1	24.0
+miatoll_variant3	Xiaomi Redmi Note 9 Pro (Global)	miatoll	M2003J6B2G	1	22.2
+miatoll_variant4	Xiaomi Redmi Note 9 Pro (India)	miatoll	M2003J6A1I	1	22.2
+gauguin_variant3	Xiaomi Redmi Note 9 Pro 5G	gauguin	M2007J17C	1	24.0
+miatoll_variant5	Xiaomi Redmi Note 9 Pro Max	miatoll	M2003J6B1I	1	22.2
+miatoll_variant2	Xiaomi Redmi Note 9S	miatoll	M2003J6A1G|M2003J6A1R	1	22.2
+peridot_variant2	Xiaomi Redmi Turbo 3	peridot	24069RA21C	1	24.0
+Mi8917_variant4	Xiaomi Redmi Y1 Lite	Mi8917	MDI6	0	23.2
+Mi8937_variant6	Xiaomi Redmi Y1 Prime	Mi8937	MDI6S	0	23.2
+onclite_variant2	Xiaomi Redmi Y3	onclite		0	21
+plato	Xiaomi Xiaomi 12T	plato	22071212AG	1	24.0
+nabu	Xiaomi Xiaomi Pad 5	nabu	21051182G|21051182C	1	24.0
+elish	Xiaomi Xiaomi Pad 5 Pro	elish	M2105K81AC	1	24.0
+enuma	Xiaomi Xiaomi Pad 5 Pro 5G	enuma	M2105K81C	1	24.0
+jaws	Xiaomi Xiaomi TV Box S (2nd gen)	jaws		1	24.0
+Amber	Yandex Phone	Amber		0	17.1
+jalebi	YU Yunique	jalebi		0	14.1
+lettuce	YU Yuphoria	lettuce		0	16.0
+tomato_variant1	YU Yureka	tomato	AO5510|YU5510	0	14.1
+tomato_variant2	YU Yureka Plus	tomato	AO5510|YU5510	0	14.1
+P26	Zinwa P26	P26		1	24.0
+Q25	Zinwa Q25 Pro	Q25		1	24.0
+jasmine	ZTE AT&T Trek 2 HD	jasmine		0	14.1
+axon7	ZTE Axon 7	axon7		0	15.1
+tulip	ZTE Axon 7 Mini	tulip		0	14.1
+akershus	ZTE Axon 9 Pro	akershus	P845A01|P845A02	1	22.2
+ham	ZUK Z1	ham		0	16.0
+z2_plus	ZUK Z2 Plus	z2_plus		0	20
