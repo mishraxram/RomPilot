@@ -18,6 +18,6 @@ if [ ! -f "$key" ]; then
     keytool -genkeypair -keystore "$key" -storepass android -keypass android -alias androiddebugkey \
         -keyalg RSA -validity 10000 -dname "CN=Android Debug"
 fi
-"$bt/apksigner" sign --ks "$key" --ks-pass pass:android --out build/rompilot-scout.apk build/aligned.apk
-"$bt/apksigner" verify build/rompilot-scout.apk
-echo "APK: $(pwd)/build/rompilot-scout.apk"
+"$bt/apksigner" sign --ks "$key" --ks-pass pass:android --out build/caniflash.apk build/aligned.apk
+"$bt/apksigner" verify build/caniflash.apk
+echo "APK: $(pwd)/build/caniflash.apk"

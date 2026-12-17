@@ -1,4 +1,4 @@
-# RomPilot Scout (Android)
+# CanIFlash (RomPilot Android Scout)
 
 Install it on the phone and it scans that phone: identity, bootloader lock (hardware key attestation), battery,
 Treble and A/B, then says what the custom ROM situation is. Zero permissions, offline, read-only.
@@ -6,9 +6,9 @@ It does not flash; flashing still needs a PC over USB.
 
     ./test.sh        # logic tests, JDK only
     ./setup-sdk.sh   # once
-    ./build.sh       # build/rompilot-scout.apk
+    ./build.sh       # build/caniflash.apk
 
-Install: `adb install -r build/rompilot-scout.apk` (USB debugging on).
+Install: `adb install -r build/caniflash.apk` (USB debugging on).
 
 ## Limits
 
