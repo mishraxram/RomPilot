@@ -37,6 +37,59 @@ SHA256_LINE_RE = re.compile(r"^(?P<digest>[a-fA-F0-9]{64})\s+\*?(?P<filename>.+?
 BREAKING_FOOTER_RE = re.compile(r"^BREAKING[ -]CHANGE:", re.MULTILINE)
 GITHUB_SSH_OR_HTTPS_RE = re.compile(r"github\.com[:/](?P<repo>[^/]+/[^/.]+?)(?:\.git)?$")
 
+PR_MERGE_SUBJECT_RE = re.compile(
+    r"^Merge pull request #(?P<num>\d+) from (?P<owner>[^/\s]+)/(?P<branch>.+)$"
+)
+PR_LINE_URL_RE = re.compile(
+    r"^\s*[*-]\s+(?P<title>.+?)\s+by\s+@(?P<author>[A-Za-z0-9-]+)\s+in\s+(?P<url>https://\S+/pull/(?P<num>\d+))\s*$"
+)
+GITHUB_NOTES_TAIL_SPLIT_RE = re.compile(
+    r"\n##\s+New Contributors\b[\s\S]*$|\n\*\*Full Changelog\*\*:[\s\S]*$",
+    re.MULTILINE,
+)
+
+HIGHLIGHT_THEMES: tuple[tuple[str, str, set[str]], ...] = (
+    (
+        "### 🛡️ Safety, Signing & Trust Architecture",
+        "Safety-critical enforcement, offline Ed25519 signing, and verified trust boundaries.",
+        {
+            "registry",
+            "verdict",
+            "signer",
+            "planner",
+            "executor",
+            "armor",
+            "ga",
+            "lifeline",
+            "oracle",
+            "security",
+            "safety",
+            "first-flight",
+            "rehearsal",
+        },
+    ),
+    (
+        "### 🔍 Device Discovery, Transport & Android Scout",
+        "Read-only ADB/fastboot transport hardening, wireless/USB discovery, and on-device probing.",
+        {"scout", "probe", "transport", "fleet", "adb", "fastboot"},
+    ),
+    (
+        "### 📦 Drop & Check, Vault & ROM Sources",
+        "Offline artifact inspection, TOCTOU staging, and official allowlisted ROM connectors.",
+        {"inspect", "vault", "sources"},
+    ),
+    (
+        "### 🎨 Desktop UI, Localization & Accessibility",
+        "Workspace redesign, bilingual EN/हिन्दी support, and safer guided workflows.",
+        {"ui", "desktop", "beta"},
+    ),
+    (
+        "### 🧱 Build, Release Tooling & Documentation",
+        "Cross-platform CI pipelines, release automation, security guides, and documentation.",
+        {"ci", "release", "cross-platform", "macos", "docs", "readme", "mind", "chore", "stabilize", "test"},
+    ),
+)
+
 MAX_FALLBACK_COMMITS = 200
 
 
@@ -187,7 +240,7 @@ def fetch_release_info(repo_root: Path, gh_repo: str, target_tag: str) -> dict |
             "--repo",
             gh_repo,
             "--json",
-            "tagName,name,body,isDraft,isPrerelease,url,assets",
+            "tagName,name,body,isDraft,isPrerelease,url,assets,targetCommitish",
         ],
         cwd=repo_root,
     )
@@ -286,6 +339,537 @@ def fetch_github_generated_notes(
     if not body or not has_pr_entries(body):
         return None
     return body
+
+
+def git_reachable_shas(repo_root: Path, ref: str | None) -> set[str]:
+    """Return all commit SHAs reachable from `ref`, or empty set when unresolved."""
+    if not ref:
+        return set()
+    res = run_cmd(["git", "rev-list", ref], cwd=repo_root, timeout=60)
+    if res.returncode != 0:
+        return set()
+    return {line.strip() for line in res.stdout.splitlines() if line.strip()}
+
+
+def is_bot_login(login: str, user_type: str = "") -> bool:
+    """Return True for GitHub bot accounts."""
+    clean = login.strip().lower()
+    return (
+        not clean
+        or user_type.strip().lower() == "bot"
+        or clean.endswith("[bot]")
+        or clean in {"copilot", "coderabbitai", "dependabot"}
+    )
+
+
+def parse_conventional_title(title: str) -> tuple[str, str, str]:
+    """Return (type, scope, clean_description) for a PR or commit title."""
+    cleaned = " ".join(title.split())
+    match = CONVENTIONAL_RE.match(cleaned)
+    if not match:
+        return "", "", cleaned
+    return (
+        match.group("type").lower(),
+        (match.group("scope") or "").lower(),
+        match.group("desc").strip(),
+    )
+
+
+def normalize_pr_title_key(title: str) -> str:
+    """Normalize PR/commit titles to detect identical promotion pairs across branches."""
+    lower = " ".join(title.split()).lower()
+    return re.sub(r"\s*\((dev|pvt)\s*->\s*(main|dev)\)\s*$", "", lower).strip()
+
+
+def is_branch_promotion_wrapper(pr: dict) -> bool:
+    """Identify bare dev->main wrapper PRs such as 'Dev' or 'Merge pull request'."""
+    if pr.get("base") != "main" or pr.get("head") != "dev":
+        return False
+    norm = normalize_pr_title_key(str(pr.get("title") or ""))
+    return norm in {"dev", "main", "dev to main", "sync dev to main"} or norm.startswith(
+        ("merge branch", "chore(release):")
+    )
+
+
+def deduplicate_prs(prs: list[dict]) -> list[dict]:
+    """Remove branch-promotion duplicates while preserving original contributor PRs."""
+    non_promo = [
+        pr for pr in prs if not (pr.get("base") == "main" and pr.get("head") == "dev")
+    ]
+    non_promo_titles = {normalize_pr_title_key(str(pr.get("title") or "")) for pr in non_promo}
+    deduped: list[dict] = []
+    seen_title_author: set[tuple[str, str]] = set()
+    for pr in prs:
+        norm = normalize_pr_title_key(str(pr.get("title") or ""))
+        if is_branch_promotion_wrapper(pr) and non_promo:
+            continue
+        if (
+            pr.get("base") == "main"
+            and pr.get("head") == "dev"
+            and norm in non_promo_titles
+        ):
+            continue
+        key = (norm, str(pr.get("author") or "").lower())
+        if key in seen_title_author:
+            continue
+        seen_title_author.add(key)
+        deduped.append(pr)
+    return deduped
+
+
+def fetch_merged_prs_rest(repo_root: Path, gh_repo: str) -> list[dict]:
+    """Fetch closed+merged non-bot PRs via GitHub REST API sorted oldest-first."""
+    if not gh_repo:
+        return []
+
+    raw_items: list[dict] = []
+    for page in range(1, 21):
+        res = run_cmd(
+            [
+                "gh",
+                "api",
+                f"repos/{gh_repo}/pulls?state=closed&sort=created&direction=asc&per_page=100&page={page}",
+            ],
+            cwd=repo_root,
+            timeout=45,
+        )
+        if res.returncode != 0 or not res.stdout.strip():
+            break
+        try:
+            page_items = json.loads(res.stdout)
+        except json.JSONDecodeError:
+            break
+        if not isinstance(page_items, list) or not page_items:
+            break
+        raw_items.extend(item for item in page_items if isinstance(item, dict))
+        if len(page_items) < 100:
+            break
+
+    prs: list[dict] = []
+    for item in raw_items:
+        if not item.get("merged_at"):
+            continue
+        user = item.get("user") or {}
+        login = str(user.get("login") or "").strip()
+        user_type = str(user.get("type") or "")
+        if is_bot_login(login, user_type):
+            continue
+        number = item.get("number")
+        if not isinstance(number, int):
+            continue
+        base_ref = str((item.get("base") or {}).get("ref") or "")
+        head_ref = str((item.get("head") or {}).get("ref") or "")
+        labels = [
+            str(lbl.get("name") or "").lower()
+            for lbl in (item.get("labels") or [])
+            if isinstance(lbl, dict) and lbl.get("name")
+        ]
+        prs.append(
+            {
+                "number": number,
+                "title": " ".join(str(item.get("title") or "").split()),
+                "author": login,
+                "base": base_ref,
+                "head": head_ref,
+                "merge_commit_sha": str(item.get("merge_commit_sha") or "").strip(),
+                "url": str(item.get("html_url") or f"https://github.com/{gh_repo}/pull/{number}"),
+                "merged_at": str(item.get("merged_at") or ""),
+                "labels": labels,
+            }
+        )
+    prs.sort(key=lambda pr: pr["number"])
+    return prs
+
+
+def collect_git_merge_prs(
+    repo_root: Path, gh_repo: str, target_ref: str, prior_shas: set[str]
+) -> tuple[list[dict], list[dict]]:
+    """Offline git-log fallback extracting PR merges and first-seen handles without emails."""
+    log_res = run_cmd(
+        [
+            "git",
+            "log",
+            "--merges",
+            "--reverse",
+            "--format=%H%x1f%s%x1f%an",
+            target_ref,
+            "--",
+        ],
+        cwd=repo_root,
+    )
+    if log_res.returncode != 0:
+        return [], []
+
+    in_range: list[dict] = []
+    before_range: list[dict] = []
+    for raw_line in log_res.stdout.splitlines():
+        parts = raw_line.split("\x1f")
+        if len(parts) < 3:
+            continue
+        sha, subject, _author_name = parts[0].strip(), parts[1].strip(), parts[2].strip()
+        match = PR_MERGE_SUBJECT_RE.match(subject)
+        if not match:
+            continue
+        num = int(match.group("num"))
+        login = match.group("owner").strip()
+        branch = match.group("branch").strip()
+        if is_bot_login(login):
+            continue
+        first_line_res = run_cmd(
+            ["git", "log", "--no-merges", "-n", "1", "--format=%s", f"{sha}^1..{sha}^2"],
+            cwd=repo_root,
+        )
+        title = (
+            " ".join(first_line_res.stdout.strip().split())
+            if first_line_res.returncode == 0 and first_line_res.stdout.strip()
+            else subject
+        )
+        entry = {
+            "number": num,
+            "title": title,
+            "author": login,
+            "base": "main" if branch == "dev" else "dev",
+            "head": branch,
+            "merge_commit_sha": sha,
+            "url": (
+                f"https://github.com/{gh_repo}/pull/{num}"
+                if gh_repo
+                else f"#{num}"
+            ),
+            "merged_at": "",
+            "labels": [],
+        }
+        if sha in prior_shas:
+            before_range.append(entry)
+        else:
+            in_range.append(entry)
+
+    return in_range, before_range
+
+
+def select_release_prs(
+    repo_root: Path,
+    gh_repo: str,
+    git_target_ref: str,
+    previous_tag: str | None,
+    can_use_gh: bool,
+) -> tuple[list[dict], list[dict]]:
+    """Return (deduped_prs_in_range, all_human_prs_before_previous_tag)."""
+    target_shas = git_reachable_shas(repo_root, git_target_ref)
+    prior_shas = git_reachable_shas(repo_root, previous_tag) if previous_tag else set()
+
+    if can_use_gh:
+        all_merged = fetch_merged_prs_rest(repo_root, gh_repo)
+        if all_merged:
+            before_prs: list[dict] = []
+            in_range_prs: list[dict] = []
+            for pr in all_merged:
+                msha = pr.get("merge_commit_sha") or ""
+                if not msha or msha not in target_shas:
+                    continue
+                if msha in prior_shas:
+                    before_prs.append(pr)
+                else:
+                    in_range_prs.append(pr)
+            return deduplicate_prs(in_range_prs), before_prs
+
+    in_range, before_prs = collect_git_merge_prs(
+        repo_root, gh_repo, git_target_ref, prior_shas
+    )
+    return deduplicate_prs(in_range), before_prs
+
+
+def theme_for_pr_or_commit(title: str, labels: list[str] | None = None) -> str:
+    """Assign a single cohesive highlight theme heading from PR title/scope/labels."""
+    ctype, scope, desc = parse_conventional_title(title)
+    label_set = {lbl.lower() for lbl in (labels or [])}
+    lower_desc = desc.lower()
+
+    if "safety-critical" in label_set or "breaking-change" in label_set:
+        return HIGHLIGHT_THEMES[0][0]
+    if scope in {"registry", "verdict", "signer", "planner", "executor", "armor", "ga", "lifeline", "oracle", "security", "safety"}:
+        return HIGHLIGHT_THEMES[0][0]
+    if scope in {"scout", "probe", "transport", "fleet", "adb", "fastboot"} or (
+        scope == "desktop"
+        and any(word in lower_desc for word in ("adb", "fastboot", "scout", "usb", "wifi", "wi-fi", "mdns"))
+    ):
+        return HIGHLIGHT_THEMES[1][0]
+    if scope in {"inspect", "vault", "sources"}:
+        return HIGHLIGHT_THEMES[2][0]
+    if scope in {"ui", "desktop", "beta"}:
+        return HIGHLIGHT_THEMES[3][0]
+    if scope in {"ci", "release", "cross-platform", "macos", "docs", "readme", "mind", "chore", "stabilize", "test"}:
+        return HIGHLIGHT_THEMES[4][0]
+    if any(word in lower_desc for word in ("ed25519", "pinned", "signing", "crypto", "rollback", "trust")):
+        return HIGHLIGHT_THEMES[0][0]
+    if any(word in lower_desc for word in ("adb", "fastboot", "scout", "usb", "wifi", "wi-fi", "mdns", "caniflash")):
+        return HIGHLIGHT_THEMES[1][0]
+    if any(word in lower_desc for word in ("drop", "inspect", "source", "lineage", "telegram", "sha-256", "l2", "l3")):
+        return HIGHLIGHT_THEMES[2][0]
+    if any(word in lower_desc for word in ("ui", "desktop", "bilingual", "hindi", "badge", "theme")):
+        return HIGHLIGHT_THEMES[3][0]
+    if ctype in {"docs", "ci", "chore", "build", "test", "style", "refactor"}:
+        return HIGHLIGHT_THEMES[4][0]
+    return HIGHLIGHT_THEMES[1][0] if ctype == "fix" else HIGHLIGHT_THEMES[4][0]
+
+
+def pr_ref_link(pr: dict) -> str:
+    """Render concise `[#12](url)` or `#12` reference for a PR dict."""
+    num = pr["number"]
+    url = str(pr.get("url") or "")
+    if url.startswith("https://"):
+        return f"[#{num}]({url})"
+    return f"#{num}"
+
+
+def clean_pr_summary(title: str) -> str:
+    """Strip conventional prefix from PR titles for clean readable bullet summaries."""
+    _ctype, scope, desc = parse_conventional_title(title)
+    text = desc or title.strip()
+    if text:
+        text = text[0].upper() + text[1:]
+    if scope and scope not in text.lower():
+        return f"**{scope}:** {text}"
+    return text
+
+
+def format_highlights_section(
+    prs_in_range: list[dict],
+    fallback_commits: list[dict],
+    release_label: str,
+) -> str:
+    """Render themed ✨ Highlights with per-section Contributors attribution lines."""
+    items: list[dict] = list(prs_in_range)
+    if not items and fallback_commits:
+        items = [
+            {
+                "number": c["short_sha"],
+                "title": c["subject"],
+                "author": c["author"],
+                "url": "",
+                "labels": [],
+                "is_commit": True,
+            }
+            for c in fallback_commits
+        ]
+
+    if not items:
+        return ""
+
+    grouped: dict[str, list[dict]] = {heading: [] for heading, _, _ in HIGHLIGHT_THEMES}
+    for item in items:
+        theme = theme_for_pr_or_commit(item["title"], item.get("labels"))
+        grouped[theme].append(item)
+
+    authors_ordered: list[str] = []
+    for item in items:
+        author = str(item.get("author") or "").strip()
+        if author and author not in authors_ordered:
+            authors_ordered.append(author)
+
+    count_noun = "PRs" if prs_in_range else "commits"
+    contrib_count = len(authors_ordered)
+    intro = (
+        f"**{release_label}** brings **{len(items)} {count_noun}** across "
+        f"**{contrib_count} contributor{'s' if contrib_count != 1 else ''}**, "
+        "combining safety-critical hardening, device inspection, official source verification, "
+        "desktop workspace redesign, and cross-platform CI stability."
+    )
+
+    lines: list[str] = [intro, "", "## ✨ Highlights"]
+    theme_meta = {heading: subtitle for heading, subtitle, _ in HIGHLIGHT_THEMES}
+
+    for heading, _subtitle, _scopes in HIGHLIGHT_THEMES:
+        group = grouped[heading]
+        if not group:
+            continue
+        lines.extend(["", heading, "", theme_meta[heading], ""])
+        for entry in reversed(group):
+            summary = clean_pr_summary(entry["title"])
+            ref = f"(`{entry['number']}`)" if entry.get("is_commit") else f"({pr_ref_link(entry)})"
+            lines.append(f"- {summary} {ref}")
+
+        section_authors: list[str] = []
+        for entry in group:
+            author = str(entry.get("author") or "").strip()
+            if not author:
+                continue
+            handle = author if entry.get("is_commit") and " " in author else f"@{author}"
+            if handle not in section_authors:
+                section_authors.append(handle)
+        if section_authors:
+            lines.extend(["", f"Contributors: {' '.join(section_authors)}"])
+
+    return "\n".join(lines).strip()
+
+
+def format_pr_highlights_and_contributors(
+    prs_in_range: list[dict],
+    prior_prs: list[dict],
+    fallback_commits: list[dict],
+    gh_repo: str,
+    release_label: str,
+) -> str:
+    """Render 🔀 Pull Request Highlights, 🆕 New Contributors, and ❤️ Contributors thank-you block."""
+    sections: list[str] = []
+
+    if prs_in_range:
+        by_author: dict[str, list[dict]] = {}
+        for pr in prs_in_range:
+            by_author.setdefault(pr["author"], []).append(pr)
+
+        pr_hl_lines = ["### 🔀 Pull Request Highlights", ""]
+        for author, author_prs in sorted(
+            by_author.items(), key=lambda kv: (-len(kv[1]), kv[1][0]["number"])
+        ):
+            refs = ", ".join(pr_ref_link(p) for p in author_prs)
+            summaries = "; ".join(
+                clean_pr_summary(p["title"]).rstrip(".")
+                for p in author_prs[-5:]
+            )
+            extra = f" _(plus {len(author_prs) - 5} earlier PRs)_" if len(author_prs) > 5 else ""
+            pr_hl_lines.append(f"- **@{author}:**")
+            pr_hl_lines.append(f"  - {summaries}{extra} ({refs}).")
+        sections.append("\n".join(pr_hl_lines))
+
+        prior_authors = {p["author"] for p in prior_prs}
+        first_pr_by_author: dict[str, dict] = {}
+        for pr in sorted(prs_in_range, key=lambda item: item["number"]):
+            author = pr["author"]
+            if author not in prior_authors and author not in first_pr_by_author:
+                first_pr_by_author[author] = pr
+
+        if first_pr_by_author:
+            new_lines = ["## 🆕 New Contributors", ""]
+            for author, first_pr in sorted(
+                first_pr_by_author.items(), key=lambda kv: kv[1]["number"]
+            ):
+                new_lines.append(
+                    f"- @{author} made their first contribution in {first_pr['url']}"
+                )
+            sections.append("\n".join(new_lines))
+
+        thank_lines = [
+            "## ❤️ Contributors",
+            "",
+            f"Thank you to everyone who contributed code, testing, security hardening, translations, and feedback for {release_label}:",
+            "",
+        ]
+        ordered_authors = sorted(
+            by_author.items(), key=lambda kv: (-len(kv[1]), kv[1][0]["number"])
+        )
+        for author, author_prs in ordered_authors:
+            recent = author_prs[-5:]
+            highlights_text = ", ".join(
+                parse_conventional_title(p["title"])[2].rstrip(".")
+                for p in recent
+            )
+            refs = ", ".join(pr_ref_link(p) for p in author_prs[-6:])
+            more = f" (+{len(author_prs) - 6} earlier PRs)" if len(author_prs) > 6 else ""
+            thank_lines.append(
+                f"- **@{author}** — {highlights_text}{more} ({refs})."
+            )
+
+        roster = " · ".join(f"@{author}" for author, _ in ordered_authors)
+        thank_lines.extend(["", roster])
+        sections.append("\n".join(thank_lines))
+        return "\n\n".join(sections)
+
+    # Pure offline commit-only fallback (never leaks emails).
+    by_git_author: dict[str, list[dict]] = {}
+    for commit in fallback_commits:
+        name = str(commit.get("author") or "").strip()
+        if name:
+            by_git_author.setdefault(name, []).append(commit)
+
+    if by_git_author:
+        thank_lines = [
+            "## ❤️ Contributors",
+            "",
+            f"Thank you to everyone who contributed code, testing, and feedback for {release_label}:",
+            "",
+        ]
+        for author, auth_commits in by_git_author.items():
+            refs = ", ".join(f"`{c['short_sha']}`" for c in auth_commits[:5])
+            thank_lines.append(
+                f"- **{author}** — {len(auth_commits)} commit(s) ({refs})."
+            )
+        sections.append("\n".join(thank_lines))
+    _ = gh_repo
+    return "\n\n".join(sections)
+
+
+def strip_github_notes_footer(changelog_body: str, deduped_prs: list[dict]) -> str:
+    """Strip incomplete GitHub New Contributors / Full Changelog footer and duplicate PR rows."""
+    cleaned = GENERATED_NOTES_COMMENT_RE.sub("", changelog_body).strip()
+    cleaned = GITHUB_NOTES_TAIL_SPLIT_RE.sub("", cleaned).strip()
+
+    if not deduped_prs:
+        return cleaned
+
+    keep_numbers = {pr["number"] for pr in deduped_prs}
+    out_lines: list[str] = []
+    pending_heading: str | None = None
+    section_items: list[str] = []
+
+    def flush_section() -> None:
+        nonlocal pending_heading, section_items
+        if pending_heading is not None:
+            if section_items:
+                out_lines.append(pending_heading)
+                out_lines.extend(section_items)
+        elif section_items:
+            out_lines.extend(section_items)
+        pending_heading = None
+        section_items = []
+
+    for line in cleaned.splitlines():
+        if line.startswith("## "):
+            flush_section()
+            out_lines.append(line)
+            continue
+        if line.startswith("### "):
+            flush_section()
+            pending_heading = line
+            continue
+        m = PR_LINE_URL_RE.match(line)
+        if m:
+            pr_num = int(m.group("num"))
+            if pr_num not in keep_numbers:
+                continue
+            section_items.append(line)
+            continue
+        if line.strip() or section_items:
+            section_items.append(line)
+    flush_section()
+
+    # Trim trailing blank lines.
+    while out_lines and not out_lines[-1].strip():
+        out_lines.pop()
+    return "\n".join(out_lines).strip()
+
+
+def format_full_changelog_link(
+    repo_root: Path,
+    gh_repo: str,
+    target_tag: str,
+    git_target_ref: str,
+    previous_tag: str | None,
+) -> str:
+    """Return canonical GitHub compare or commits link footer."""
+    if not gh_repo:
+        return ""
+    if previous_tag:
+        compare_end = (
+            target_tag
+            if target_tag != "HEAD"
+            else git_rev_parse_commit(repo_root, git_target_ref) or git_target_ref
+        )
+        if compare_end and compare_end != previous_tag:
+            return f"**Full Changelog**: https://github.com/{gh_repo}/compare/{previous_tag}...{compare_end}"
+    if target_tag and target_tag != "HEAD":
+        return f"**Full Changelog**: https://github.com/{gh_repo}/commits/{quote(target_tag, safe='')}"
+    return ""
 
 
 def collect_git_commits(
@@ -874,11 +1458,33 @@ def main(argv: list[str] | None = None) -> int:
     release_info = (
         fetch_release_info(repo_root, gh_repo, target_tag) if can_use_gh else None
     )
+    if (
+        target_tag == "nightly"
+        and not release_target
+        and release_info
+        and isinstance(release_info.get("targetCommitish"), str)
+    ):
+        rel_commitish = validate_git_ref(str(release_info["targetCommitish"]), "release targetCommitish")
+        if git_rev_parse_commit(repo_root, rel_commitish):
+            git_target_ref = rel_commitish
+            target_sha = git_rev_parse_commit(repo_root, git_target_ref)
+
     is_prerelease = release_prerelease or bool(
         release_info and release_info.get("isPrerelease")
     )
     if not release_name and release_info:
         release_name = str(release_info.get("name") or "").strip()
+
+    prs_in_range, prior_prs = select_release_prs(
+        repo_root=repo_root,
+        gh_repo=gh_repo,
+        git_target_ref=git_target_ref,
+        previous_tag=previous_tag,
+        can_use_gh=can_use_gh,
+    )
+    commits, total_count, truncated = collect_git_commits(
+        repo_root, git_target_ref, previous_tag
+    )
 
     changelog_source = "git-log-fallback"
     changelog_body = None
@@ -890,21 +1496,18 @@ def main(argv: list[str] | None = None) -> int:
             changelog_source = "github-generate-notes-api"
 
     if not changelog_body:
-        commits, total_count, truncated = collect_git_commits(
-            repo_root, git_target_ref, previous_tag
-        )
         changelog_body = format_fallback_changelog(
             repo_root=repo_root,
             commits=commits,
             total_count=total_count,
             truncated=truncated,
-            gh_repo=gh_repo,
+            gh_repo="",
             target_tag=target_tag,
             git_target_ref=git_target_ref,
             previous_tag=previous_tag,
         )
 
-    changelog_body = GENERATED_NOTES_COMMENT_RE.sub("", changelog_body).strip()
+    changelog_body = strip_github_notes_footer(changelog_body, prs_in_range)
     checksums_text = (
         download_release_checksums(repo_root, gh_repo, target_tag, release_info)
         if can_use_gh
@@ -920,6 +1523,11 @@ def main(argv: list[str] | None = None) -> int:
     has_sig = os.environ.get("HAS_CHECKSUM_SIG", "").strip().lower() == "true"
 
     repo_ctx = read_repo_context(repo_root)
+    release_label = (
+        release_name
+        if release_name
+        else (f"{repo_ctx['app_name']} Nightly" if target_tag == "nightly" else f"{repo_ctx['app_name']} {target_tag}")
+    )
     header_section = format_release_header(
         ctx=repo_ctx,
         target_tag=target_tag,
@@ -928,6 +1536,11 @@ def main(argv: list[str] | None = None) -> int:
         previous_tag=previous_tag,
         release_name=release_name,
         is_prerelease=is_prerelease,
+    )
+    highlights_section = format_highlights_section(
+        prs_in_range=prs_in_range,
+        fallback_commits=commits,
+        release_label=release_label,
     )
     checksums_section = format_checksums_section(
         checksums_text,
@@ -946,14 +1559,33 @@ def main(argv: list[str] | None = None) -> int:
         release_name=release_name,
         is_prerelease=is_prerelease,
     )
+    contributors_section = format_pr_highlights_and_contributors(
+        prs_in_range=prs_in_range,
+        prior_prs=prior_prs,
+        fallback_commits=commits,
+        gh_repo=gh_repo,
+        release_label=release_label,
+    )
+    full_changelog = format_full_changelog_link(
+        repo_root=repo_root,
+        gh_repo=gh_repo,
+        target_tag=target_tag,
+        git_target_ref=git_target_ref,
+        previous_tag=previous_tag,
+    )
 
     inner_markdown = "\n\n".join(
-        [
+        part
+        for part in (
             header_section.strip(),
+            highlights_section.strip(),
             checksums_section.strip(),
             safety_section.strip(),
             changelog_body.strip(),
-        ]
+            contributors_section.strip(),
+            full_changelog.strip(),
+        )
+        if part
     )
     marked_block = f"{START_MARKER}\n{inner_markdown}\n{END_MARKER}"
 
