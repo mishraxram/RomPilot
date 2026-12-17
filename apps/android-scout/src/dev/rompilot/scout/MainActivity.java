@@ -78,7 +78,7 @@ public final class MainActivity extends Activity {
 
     private void label() {
         String[] text = hindi
-                ? new String[] {"दोबारा स्कैन करें", "रिपोर्ट कॉपी करें", "शोधित रिपोर्ट साझा करें", "English",
+                ? new String[] {"दोबारा स्कैन करें", "रिपोर्ट कॉपी करें", "निजी जानकारी हटाकर रिपोर्ट साझा करें", "English",
                         "आधिकारिक गाइड खोलें"}
                 : new String[] {"Scan again", "Copy report", "Share redacted report", "हिन्दी", "Open official guide"};
         for (int i = 0; i < text.length; i++) buttons.get(i).setText(text[i]);
@@ -147,7 +147,7 @@ public final class MainActivity extends Activity {
             s.append("\n\nBefore you flash:");
             for (int i = 0; i < r.todo.size(); i++) s.append('\n').append(i + 1).append(". ").append(r.todo.get(i));
         }
-        return s.append("\n\nSource: LineageOS wiki (community data, not a verified recipe). "
+        return s.append("\n\nSource: LineageOS wiki, CC BY-SA 3.0 (community data, not a verified recipe). "
                 + "This app only reads. It cannot flash and has no internet access.").toString();
     }
 
